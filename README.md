@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="build/appicon.png" width="104" alt="EmTerm" />
 
@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.2.5-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.2.6-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)

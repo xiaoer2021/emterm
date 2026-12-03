@@ -1,4 +1,4 @@
-// 生成 README 用的产品截图：起一个静态服务器 + 假后端，用 Chrome 驱动界面，
+﻿// 生成 README 用的产品截图：起一个静态服务器 + 假后端，用 Chrome 驱动界面，
 // 把关键界面截到 docs/screenshots/。用法：npm run build && node shots.mjs
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -184,7 +184,7 @@ const MOCK = `
   ].join('');
 
   window.go = { main: { App: {
-    Info: async () => ({ version: '0.2.5', configPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.bin',
+    Info: async () => ({ version: '0.2.6', configPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.bin',
       knownHostsPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
     TakeAutoConnect: async () => '',
     ListSessions: async () => SESSIONS,
