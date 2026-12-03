@@ -1648,6 +1648,13 @@ select.input {
   display: flex;
   justify-content: flex-end;
 }
+.fwd-add-row {
+  display: flex;
+  gap: 8px;
+}
+.fwd-add-row .btn {
+  flex: 1;
+}
 .badge {
   font-size: 10px;
   padding: 1px 7px;
@@ -1825,7 +1832,9 @@ select.input {
 }
 .rail-btn {
   width: 42px;
-  height: 46px;
+  min-height: 54px;
+  height: auto;
+  padding: 6px 0;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-dim);
@@ -1843,11 +1852,10 @@ select.input {
 .rail-label {
   font-size: 9.5px;
   font-family: inherit;
-  line-height: 1.15;
-  max-height: 26px;
-  overflow: hidden;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
+  line-height: 1.1;
+  max-width: 40px;
+  text-align: center;
+  word-break: break-all;
   letter-spacing: 0;
 }
 .rail-btn:hover {
@@ -3677,6 +3685,54 @@ select.input {
 }
 .ver-dot:hover {
   transform: scale(1.35);
+}
+/* 后台下载进度：版本号旁边的小胶囊，底部一条进度 */
+.ver-prog {
+  --wails-draggable: no-drag;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  min-width: 44px;
+  padding: 0 7px;
+  margin-left: -3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--accent);
+  font-size: 9.5px;
+  font-weight: 600;
+  overflow: hidden;
+  cursor: pointer;
+  flex: none;
+  align-self: center;
+}
+.ver-prog.hidden {
+  display: none;
+}
+.ver-prog-fill {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+.ver-prog-text {
+  position: relative;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.ver-prog.ready {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+  animation: verBreath 1.7s ease-in-out infinite;
+}
+.ver-prog.ready .ver-prog-fill {
+  background: transparent;
 }
 .ver-dot.hidden {
   display: none;

@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.2.7-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.2.8-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -17,56 +17,50 @@
 
 </div>
 
-[![主界面](docs/screenshots/main.png)](docs/screenshots/main.png)
+![主界面](docs/screenshots/main.png)
 
 ---
 
 ## 亮点
 
-- **工具面板是"抽屉"，不是浮层**：打开时窗口自动加宽、图标条收起，**终端列数一格都不变**；收起时窗口还原。不是那种盖住半个屏幕的悬浮窗。
-- **不用装 agent 就能看服务器状态**：连上 Linux 主机点「工具」，CPU / 内存 / 磁盘 / 网络 / 负载趋势 / 分区 / 网卡 / 路由 / 监听端口 / 进程排行直接从 `/proc`、`/sys` 读，零依赖、不留文件；还带 Docker 容器、常用服务（nginx、mysql、redis、sshd、k3s…）和 K8s 概览。
-- **命令补全带中文注释**：内置 900+ 条运维命令（systemd、防火墙、Docker、K8s、MySQL/PG/Redis、LVM、NFS、日志排查…），每条都有中文说明；输入两个字符就在光标下方弹出完整列表，`↑↓` 选、`Tab` 补全、回车直接执行，自己敲过的命令也会进这台设备的历史。
-- **文件直接拖进终端就上传**：从资源管理器把文件或整个目录拖到终端画面上，松手就传到那台机器的**当前目录**（跟 `cd` 走，shell 通过 OSC 7 上报路径），走 SFTP/SSH，不用另开传输窗口。
-- **文件传输是双栏平铺**：左边本机、右边远程，都按图标铺开；双击即传，多选累加，右键复制/粘贴式传输，传完自动高亮并滚到那个文件。
-- **输出高亮一眼看到重点**：20 条可开关、可改色、可改正则的规则（URL、IPv4/IPv6、时间戳、UUID、ERROR/WARN/INFO、成功/失败、内存大小、文件路径、MAC、彩虹括号），长日志一秒扫完。
-- **端口转发像跳板机一样用**：本地 / 远程 / SOCKS5 三种，内置 MySQL、Redis、PostgreSQL、内网 Web、MongoDB 预设，点一下填好，直接「添加并启动」。流量走 SSH，不动服务器防火墙。
-- **单文件、加密、可自助更新**：整个程序只有一个 exe，配置存在 `%APPDATA%\EmTerm\config.bin`，用 Windows DPAPI 加密（换电脑解不开，也就带不走密码）。启动后静默检查新版本，只在标题栏版本号后面亮一个呼吸红点——不弹窗、不偷跑流量，点进去才看说明、才下载、才替换。
+- **工具面板是"抽屉"**：打开时窗口加宽、图标条收起，**终端列数一格不变**，不是盖住半个屏幕的悬浮窗
+- **不用装 agent 看服务器状态**：CPU / 内存 / 磁盘 / 网络 / 路由 / 端口 / 进程排行全部直接读 `/proc`、`/sys`，还带 Docker、systemd 服务和 K8s 概览
+- **命令补全带中文注释**：900+ 条运维命令，输入两个字符就在光标下方弹出，`Tab` 补全、回车执行
+- **文件拖进终端就上传**：拖到终端画面上松手，直接传到那台机器的**当前目录**（跟着 `cd` 走）
+- **端口转发像跳板机**：本地 / 远程 / SOCKS5，内置 MySQL、Redis、PG 等预设，点一下就能用，不动服务器防火墙
+- **单文件 + 加密 + 后台更新**：一个 exe，配置用 DPAPI 加密；有新版本只在版本号后亮红点，下载在后台跑，装不装你说了算
 
 ---
 
 ## 界面预览
 
-**工具面板滑出：窗口变宽，终端列数不变**
-
-[![工具面板滑出](docs/screenshots/tools-drawer.gif)](docs/screenshots/tools-drawer.gif)
-
 **把文件拖进终端：松开就传到当前目录**
 
 | 悬停时的提示 | 上传进度 |
 | --- | --- |
-| [![拖入终端](docs/screenshots/drop.png)](docs/screenshots/drop.png) | [![上传进度](docs/screenshots/drop-upload.gif)](docs/screenshots/drop-upload.gif) |
+| ![拖入终端](docs/screenshots/drop.png) | ![上传进度](docs/screenshots/drop-upload.gif) |
 
 **文件传输（本机 ⇄ 远程） / 端口转发（带常用预设）**
 
 | 文件传输 | 端口转发 |
 | --- | --- |
-| [![文件传输](docs/screenshots/transfer.png)](docs/screenshots/transfer.png) | [![端口转发](docs/screenshots/forwards.png)](docs/screenshots/forwards.png) |
+| ![文件传输](docs/screenshots/transfer.png) | ![端口转发](docs/screenshots/forwards.png) |
 
 **处理器 / 负载趋势 · 常用服务（Docker + systemd）**
 
 | 处理器 | 常用服务 |
 | --- | --- |
-| [![处理器](docs/screenshots/tools-cpu.png)](docs/screenshots/tools-cpu.png) | [![常用服务](docs/screenshots/tools-docker.png)](docs/screenshots/tools-docker.png) |
+| ![处理器](docs/screenshots/tools-cpu.png) | ![常用服务](docs/screenshots/tools-docker.png) |
 
 **外观设置 · 高亮规则**
 
 | 设置 | 高亮规则 |
 | --- | --- |
-| [![设置](docs/screenshots/settings.png)](docs/screenshots/settings.png) | [![高亮规则](docs/screenshots/highlight.png)](docs/screenshots/highlight.png) |
+| ![设置](docs/screenshots/settings.png) | ![高亮规则](docs/screenshots/highlight.png) |
 
-**版本更新：只在版本号后面亮一个红点，点开才看说明、才下载**
+**版本更新：只在版本号后面亮一个红点，下载在后台，重启由你决定**
 
-[![版本更新](docs/screenshots/update.png)](docs/screenshots/update.png)
+![版本更新](docs/screenshots/update.png)
 
 ---
 

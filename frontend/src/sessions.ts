@@ -1,7 +1,8 @@
 import type { ForwardRule, SessionInput, SessionView } from './api';
 import { api } from './api';
 import { h, clear } from './dom';
-import { confirmDialog, contextMenu, openModal, toast } from './modal';
+import { confirmDialog, contextMenu, openModal, promptText, toast } from './modal';
+import { FORWARD_PRESETS } from './forwards';
 
 export interface SidebarHandlers {
   onConnect: (s: SessionView) => void;
@@ -116,8 +117,19 @@ export class Sidebar {
     }
   }
 
-  private item(s: SessionView): HTMLElement {
-    const connected = this.active.has(s.id);
+  /** 右键「自定义分组…」：输入一个名字（不存在就新建）再移动过去 */
+  private async askCustomGroup(s: SessionView): Promise<void> {
+    const name = await promptText(
+      '移动到分组',
+      '输入分组名称（不存在的分组会自动创建）',
+      s.group || '',
+      '例如：生产环境/Esxi平台',
+    );
+    if (name === null) return;
+    this.handlers.onMove(s, name.trim());
+  }
+
+  private item(s: SessionView): HTMLElement {    const connected = this.active.has(s.id);
     const el = h('div', {
       class: `session-item${this.selected === s.id ? ' selected' : ''}${connected ? ' connected' : ''}`,
       style: `--session-color:${s.color || '#5b9dff'}`,
@@ -147,10 +159,13 @@ export class Sidebar {
           'sep',
           {
             label: '移动到分组',
-            submenu:
-              moveItems.length === 0
-                ? [{ label: '还没有其它分组', disabled: true, onClick: () => undefined }]
-                : moveItems,
+            submenu: [
+              ...(moveItems.length === 0
+                ? [{ label: '还没有其它分组', disabled: true, onClick: () => undefined } as const]
+                : moveItems),
+              'sep',
+              { label: '自定义分组…', onClick: () => void this.askCustomGroup(s) },
+            ],
           },
           'sep',
           { label: '删除', danger: true, onClick: () => this.handlers.onDelete(s) },
@@ -181,11 +196,12 @@ export class Sidebar {
 
 export const COLORS = ['#5b9dff', '#7fd88f', '#e6c07b', '#f07178', '#c792ea', '#5fd7d7', '#8b93a7'];
 
-/** 挑一个当前用得最少的颜色（用于新建会话时的自动配色） */
-export function leastUsedColor(used: string[]): string {
+/** 挑一个当前用得最少的颜色（用于新建会话时的自动配色）；exclude 是不想再选中的颜色 */
+export function leastUsedColor(used: string[], exclude = ''): string {
   let best = COLORS[0];
   let bestN = Number.POSITIVE_INFINITY;
   for (const c of COLORS) {
+    if (c === exclude) continue;
     const n = used.filter((u) => (u || '').toLowerCase() === c).length;
     if (n < bestN) {
       bestN = n;
@@ -477,6 +493,28 @@ export function sessionDialog(
       },
     }, '＋ 添加转发规则');
 
+    // 常用服务预设：和运行面板同一个列表，点一下就加好一条
+    const presetBar = h('div', { class: 'fwd-presets' });
+    for (const p of FORWARD_PRESETS) {
+      presetBar.append(
+        h('button', {
+          class: 'chip',
+          title: `本机 ${p.port + 10000} → 服务器 127.0.0.1:${p.port}`,
+          onclick: () => {
+            rules.push({
+              type: 'local',
+              listenHost: '127.0.0.1',
+              listenPort: p.port + 10000,
+              destHost: '127.0.0.1',
+              destPort: p.port,
+              enabled: true,
+            });
+            renderRules();
+          },
+        }, p.name),
+      );
+    }
+
     const authBlock = h('div', { class: 'auth-block' });
     const renderAuth = (): void => {
       clear(authBlock);
@@ -506,7 +544,8 @@ export function sessionDialog(
       h('div', { class: 'section-title' }, '端口转发'),
       h('div', { class: 'hint fwd-hint' }, '本机端口 = 你电脑上监听的端口；目标地址是服务器去连的地址，127.0.0.1 指服务器自己。'),
       rulesBody,
-      addRule,
+      h('div', { class: 'fwd-add-row' }, [addRule]),
+      presetBar,
     ]);
 
     const cancel = h('button', { class: 'btn', onclick: () => finish(null) }, '取消');

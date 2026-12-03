@@ -27,7 +27,7 @@ import { forwardsDialog } from './forwards';
 import { confirmDialog, contextMenu, modalOpen, openModal, toast, type MenuItem } from './modal';
 import { openSessionPalette } from './palette';
 import { openHighlightSettings } from './highlight-dialog';
-import { autoCheckUpdate, onUpdateState, openUpdateDialog } from './update';
+import { autoCheckUpdate, onDownloadState, onUpdateState, openUpdateDialog } from './update';
 import { recentHistory, setHistoryScope } from './history';
 import { leastUsedColor, sessionDialog, Sidebar } from './sessions';
 import { settingsDialog } from './settings';
@@ -159,6 +159,34 @@ function buildLayout(): void {
       : '检查更新';
   });
 
+  // 下载进度：版本号旁边的小进度条，点它回到更新面板
+  const verProg = h('button', {
+    class: 'ver-prog hidden',
+    title: '正在下载更新',
+    style: '--wails-draggable: no-drag',
+    onclick: () => openUpdateDialog(),
+  }, [h('span', { class: 'ver-prog-fill' }), h('span', { class: 'ver-prog-text' }, '')]);
+  onDownloadState((s) => {
+    const fill = verProg.querySelector('.ver-prog-fill') as HTMLElement;
+    const text = verProg.querySelector('.ver-prog-text') as HTMLElement;
+    if (s.stage === 'downloading') {
+      verProg.classList.remove('hidden');
+      verProg.classList.remove('ready');
+      fill.style.width = `${s.pct}%`;
+      text.textContent = s.pct > 0 ? `${s.pct}%` : '…';
+      verProg.title = `正在下载 v${s.latest}（${s.pct}%），点这里查看`;
+    } else if (s.stage === 'ready') {
+      verProg.classList.remove('hidden');
+      verProg.classList.add('ready');
+      fill.style.width = '100%';
+      text.textContent = '重启生效';
+      verProg.title = `v${s.latest} 已下载完成，点这里选择重启`;
+    } else {
+      verProg.classList.add('hidden');
+      verProg.classList.remove('ready');
+    }
+  });
+
   const winIcon = (d: string): SVGElement => {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 12 12');
@@ -188,6 +216,7 @@ function buildLayout(): void {
         onclick: () => openUpdateDialog(),
       }, `v${state.info?.version ?? '0.1.0'}`),
       verDot,
+      verProg,
     ]),
     h('div', { class: 'spacer' }),
     h('div', { class: 'win-controls' }, [
@@ -1169,7 +1198,7 @@ async function newSession(): Promise<void> {
 async function editSession(s: SessionView): Promise<void> {
   const input = await sessionDialog(s, state.sessions, { autoColor: !state.settings?.disableAutoColor });
   if (!input) return;
-  if (!input.color) input.color = leastUsedColor(state.sessions.map((x) => x.color).filter((c) => c !== s.color));
+  if (!input.color) input.color = leastUsedColor(state.sessions.map((x) => x.color), s.color);
   await api.saveSession(input);
   await reloadSessions();
 }

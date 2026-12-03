@@ -3,7 +3,8 @@ import { clear, h } from './dom';
 import { openModal, toast, type ModalHandle } from './modal';
 
 /**
- * 版本更新面板：检查 → 展示更新说明 → 下载（带进度）→ 替换并重启。
+ * 版本更新面板：检查 → 展示更新说明 → 后台下载（标题栏显示进度）→ 提示重启。
+ * 下载完成也不会自动重启：必须用户点「立即重启」才替换程序。
  */
 
 function fmtSize(n: number): string {
@@ -42,9 +43,6 @@ function renderNotes(notes: string): HTMLElement {
   }
   return box;
 }
-
-let opening = false;
-let currentHandle: ModalHandle | null = null;
 
 /* ---------- 忽略某个版本 ---------- */
 
@@ -90,33 +88,69 @@ function emit(raw: UpdateInfo | null): void {
   for (const cb of listeners) cb(info);
 }
 
-export function openUpdateDialog(): void {
-  if (opening || currentHandle) {
-    currentHandle?.el.classList.add('pulse');
-    setTimeout(() => currentHandle?.el.classList.remove('pulse'), 400);
-    return;
-  }
-  opening = true;
+/* ---------- 下载状态：面板关掉也继续下 ---------- */
 
-  const subtitle = h('div', { class: 'upd-sub' }, '正在获取版本信息…');
-  const stage = h('div', { class: 'upd-stage' });
-  const footer = h('div', { class: 'upd-foot' });
+export type DownloadStage = 'idle' | 'downloading' | 'ready' | 'error';
 
-  const body = h('div', { class: 'upd' }, [subtitle, stage]);
+export interface DownloadState {
+  stage: DownloadStage;
+  pct: number;
+  latest: string;
+  /** 下载好的 exe 路径，点「立即重启」时才用 */
+  path: string;
+  message: string;
+}
 
-  const setFooter = (btns: HTMLElement[]): void => {
-    clear(footer);
-    for (const b of btns) footer.append(b);
-  };
+let dl: DownloadState = { stage: 'idle', pct: 0, latest: '', path: '', message: '' };
+const dlListeners: Array<(s: DownloadState) => void> = [];
 
-  const closeBtn = (text = '稍后再说', primary = false): HTMLElement =>
-    h('button', {
-      class: `btn${primary ? ' primary' : ''}`,
-      onclick: () => handle.close(),
-    }, text);
+export function onDownloadState(cb: (s: DownloadState) => void): void {
+  dlListeners.push(cb);
+  cb(dl);
+}
 
-  const spinner = (text: string): HTMLElement =>
-    h('div', { class: 'upd-loading' }, [h('div', { class: 'spinner' }), h('span', null, text)]);
+function setDl(patch: Partial<DownloadState>): void {
+  dl = { ...dl, ...patch };
+  for (const cb of dlListeners) cb(dl);
+}
+
+/** 开始后台下载：进度显示在标题栏版本号旁边，面板可以关掉 */
+export function beginDownload(info: UpdateInfo): void {
+  if (dl.stage === 'downloading') return;
+  setDl({ stage: 'downloading', pct: 0, latest: info.latest, path: '', message: '' });
+
+  const off = onEvent<UpdateProgress>('update:progress', (p) => {
+    const pct = p.total > 0 ? Math.min(100, Math.floor((p.done / p.total) * 100)) : 0;
+    setDl({ pct });
+  });
+
+  void api
+    .downloadUpdate()
+    .then((path) => {
+      off();
+      setDl({ stage: 'ready', pct: 100, path, message: '' });
+      toast(`v${info.latest} 已下载完成：点标题栏的版本号重启后生效`, 'ok', 9000);
+    })
+    .catch((e) => {
+      off();
+      const msg = String(e instanceof Error ? e.message : e);
+      setDl({ stage: 'error', message: msg });
+      toast(`下载失败：${msg}`, 'error', 8000);
+    });
+}
+
+/** 用户点「立即重启」才会替换程序 */
+export function restartToApply(): void {
+  if (!dl.path) return;
+  void api.applyUpdate(dl.path);
+}
+
+/* ---------- 面板 ---------- */
+
+let opening = false;
+let currentHandle: ModalHandle | null = null;
+/** 面板开着时，下载状态变化要实时刷新它 */
+let refreshDialog: () => void = () => undefined;
 
 /** 比较两个版本号：a 比 b 新返回 1，相等 0，更旧 -1 */
 function cmpVersion(a: string, b: string): number {
@@ -134,63 +168,160 @@ function cmpVersion(a: string, b: string): number {
   return 0;
 }
 
-function showInfo(info: UpdateInfo): void {
-  const skipped = !!(info.latest && skippedVersion() === info.latest);
-  const ahead = !!(info.latest && cmpVersion(info.current, info.latest) > 0);
-  subtitle.textContent = info.latest
-    ? `当前 v${info.current} · 最新 v${info.latest}${skipped && info.hasUpdate ? ' · 已忽略' : ''}`
-    : `当前 v${info.current}`;
-
-  clear(stage);
-
-  if (info.error) {
-    stage.append(h('div', { class: 'upd-error' }, info.error));
-    setFooter([closeBtn('关闭', true)]);
+export function openUpdateDialog(): void {
+  if (opening || currentHandle) {
+    currentHandle?.el.classList.add('pulse');
+    setTimeout(() => currentHandle?.el.classList.remove('pulse'), 400);
     return;
   }
+  opening = true;
 
-  if (!info.hasUpdate) {
-    const hasNotes = !ahead && !!info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用');
-    stage.append(
-      h('div', { class: `upd-ok${hasNotes ? ' compact' : ''}` }, [
-        h('div', { class: 'upd-ok-title' }, ahead ? '当前版本比线上发布更新' : '已是最新版本'),
-        h(
-          'div',
-          { class: 'upd-ok-sub' },
-          ahead
-            ? `本地 v${info.current}，GitHub 上最新的发布还是 v${info.latest}`
-            : info.latest
-              ? `当前 v${info.latest}`
-              : '',
-        ),
+  const subtitle = h('div', { class: 'upd-sub' }, '正在获取版本信息…');
+  const stage = h('div', { class: 'upd-stage' });
+  const footer = h('div', { class: 'upd-foot' });
+  const body = h('div', { class: 'upd' }, [subtitle, stage]);
+
+  const close = (): void => currentHandle?.close();
+
+  const setFooter = (btns: HTMLElement[]): void => {
+    clear(footer);
+    for (const b of btns) footer.append(b);
+  };
+
+  const closeBtn = (text = '关闭', primary = false): HTMLElement =>
+    h('button', { class: `btn${primary ? ' primary' : ''}`, onclick: close }, text);
+
+  const bgBtn = (): HTMLElement =>
+    h('button', {
+      class: 'btn primary',
+      title: '关掉窗口，下载继续；进度显示在标题栏版本号旁边',
+      onclick: () => {
+        close();
+        toast('后台下载中，进度看标题栏版本号旁边', 'info', 4000);
+      },
+    }, '后台更新');
+
+  const spinner = (text: string): HTMLElement =>
+    h('div', { class: 'upd-loading' }, [h('div', { class: 'spinner' }), h('span', null, text)]);
+
+  const progressBox = (): HTMLElement =>
+    h('div', { class: 'upd-inline-progress' }, [
+      h('div', { class: 'upd-inline-head' }, [
+        h('span', { class: 'upd-inline-title' }, `正在下载 v${dl.latest}`),
+        h('span', { class: 'upd-inline-pct' }, dl.pct > 0 ? `${dl.pct}%` : ''),
       ]),
-    );
-    // 本地版本更新时，不把线上旧版本的说明当成"当前版本说明"展示
-    if (hasNotes) {
-      stage.append(
-        h('div', { class: 'upd-head' }, [
-          h('span', { class: 'upd-head-title' }, `v${info.latest || info.current} 更新说明`),
-          h('span', { class: 'upd-head-time' }, info.publishedAt || ''),
-        ]),
-        renderNotes(info.notes),
-      );
-    }
-    setFooter([closeBtn('关闭', true)]);
-    return;
-  }
+      h('div', { class: 'upd-bar' }, [(() => {
+        const f = h('div', { class: 'upd-fill' });
+        f.style.width = `${dl.pct}%`;
+        return f;
+      })()]),
+      h('div', { class: 'upd-progress-label' }, dl.pct > 0 ? '下载中，可以关掉窗口去干活，标题栏会显示进度' : '正在连接…'),
+    ]);
 
-    stage.append(
+  const notesBlock = (info: UpdateInfo | null): HTMLElement[] => {
+    if (!info?.notes) return [];
+    return [
       h('div', { class: 'upd-head' }, [
         h('span', { class: 'upd-head-title' }, '本次更新内容'),
         h('span', { class: 'upd-head-time' }, info.publishedAt || ''),
       ]),
       renderNotes(info.notes),
-    );
+    ];
+  };
+
+  const renderDownload = (info: UpdateInfo | null): void => {
+    clear(stage);
+    if (dl.stage === 'downloading') {
+      stage.append(progressBox(), ...notesBlock(info));
+      setFooter([bgBtn(), closeBtn('关闭')]);
+      return;
+    }
+    if (dl.stage === 'ready') {
+      stage.append(
+        h('div', { class: 'upd-ready' }, [
+          h('div', { class: 'upd-ready-title' }, `v${dl.latest} 已下载完成`),
+          h('div', { class: 'upd-ready-sub' }, '重启后才能用上新版本；重启会断开当前所有会话。'),
+        ]),
+        ...notesBlock(info),
+      );
+      setFooter([
+        closeBtn('稍后重启'),
+        h('button', { class: 'btn primary', onclick: () => restartToApply() }, '立即重启'),
+      ]);
+      return;
+    }
+    if (dl.stage === 'error') {
+      stage.append(h('div', { class: 'upd-error' }, `下载失败：${dl.message}`));
+      if (info) {
+        const size = fmtSize(info.size);
+        setFooter([
+          closeBtn('关闭'),
+          h('button', { class: 'btn primary', onclick: () => beginDownload(info) }, size ? `重新下载（${size}）` : '重新下载'),
+        ]);
+      } else {
+        setFooter([closeBtn('关闭', true)]);
+      }
+    }
+  };
+
+  const showInfo = (info: UpdateInfo): void => {
+    const skipped = !!(info.latest && skippedVersion() === info.latest);
+    const ahead = !!(info.latest && cmpVersion(info.current, info.latest) > 0);
+    subtitle.textContent = info.latest
+      ? `当前 v${info.current} · 最新 v${info.latest}${skipped && info.hasUpdate ? ' · 已忽略' : ''}`
+      : `当前 v${info.current}`;
+
+    if (dl.stage !== 'idle') {
+      renderDownload(info);
+      return;
+    }
+
+    clear(stage);
+
+    if (info.error) {
+      stage.append(h('div', { class: 'upd-error' }, info.error));
+      setFooter([closeBtn('关闭', true)]);
+      return;
+    }
+
+    if (!info.hasUpdate) {
+      const hasNotes = !ahead && !!info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用');
+      stage.append(
+        h('div', { class: `upd-ok${hasNotes ? ' compact' : ''}` }, [
+          h('div', { class: 'upd-ok-title' }, ahead ? '当前版本比线上发布更新' : '已是最新版本'),
+          h(
+            'div',
+            { class: 'upd-ok-sub' },
+            ahead
+              ? `本地 v${info.current}，GitHub 上最新的发布还是 v${info.latest}`
+              : info.latest
+                ? `当前 v${info.latest}`
+                : '',
+          ),
+        ]),
+      );
+      if (hasNotes) {
+        stage.append(
+          h('div', { class: 'upd-head' }, [
+            h('span', { class: 'upd-head-title' }, `v${info.latest || info.current} 更新说明`),
+            h('span', { class: 'upd-head-time' }, info.publishedAt || ''),
+          ]),
+          renderNotes(info.notes),
+        );
+      }
+      setFooter([closeBtn('关闭', true)]);
+      return;
+    }
+
+    stage.append(...notesBlock(info));
 
     const size = fmtSize(info.size);
     const startBtn = h('button', {
       class: 'btn primary',
-      onclick: () => void startDownload(info),
+      onclick: () => {
+        beginDownload(info);
+        renderDownload(info);
+      },
     }, size ? `立即更新（${size}）` : '立即更新');
 
     const ignoreBtn = h('button', {
@@ -199,64 +330,12 @@ function showInfo(info: UpdateInfo): void {
       onclick: () => {
         setSkipped(info.latest);
         emit(info);
-        handle.close();
+        close();
         toast(`已忽略 v${info.latest}，之后不再提示（可在「关于 → 检查更新」里查看）`, 'info', 5000);
       },
     }, '忽略本次更新');
 
     setFooter([ignoreBtn, startBtn]);
-  };
-
-  const startDownload = async (info: UpdateInfo): Promise<void> => {
-    // 不清空面板：更新说明继续留着，进度条插在说明上面（副标题下面）
-    const pctText = h('span', { class: 'upd-inline-pct' }, '0%');
-    const fill = h('div', { class: 'upd-fill' });
-    const label = h('div', { class: 'upd-progress-label' }, '正在连接…');
-    const box = h('div', { class: 'upd-inline-progress' }, [
-      h('div', { class: 'upd-inline-head' }, [
-        h('span', { class: 'upd-inline-title' }, `正在下载 v${info.latest}`),
-        pctText,
-      ]),
-      h('div', { class: 'upd-bar' }, [fill]),
-      label,
-    ]);
-    stage.prepend(box);
-    // 立即更新按钮变成「下载中…」并禁用，避免重复点击
-    const dlBtn = footer.querySelector('.btn.primary') as HTMLButtonElement | null;
-    if (dlBtn) {
-      dlBtn.disabled = true;
-      dlBtn.textContent = '下载中…';
-    }
-    setFooter([closeBtn('关闭')]);
-
-    const off = onEvent<UpdateProgress>('update:progress', (p) => {
-      const pct = p.total > 0 ? Math.min(100, Math.floor((p.done / p.total) * 100)) : 0;
-      fill.style.width = `${pct}%`;
-      pctText.textContent = p.total > 0 ? `${pct}%` : '';
-      label.textContent =
-        p.total > 0
-          ? `${fmtSize(p.done)} / ${fmtSize(p.total)}`
-          : `已下载 ${fmtSize(p.done)}`;
-    });
-
-    try {
-      const path = await api.downloadUpdate();
-      off();
-      clear(stage);
-      stage.append(
-        h('div', { class: 'upd-ok' }, [
-          h('div', { class: 'upd-ok-title' }, '下载完成，正在重启'),
-          h('div', { class: 'upd-ok-sub' }, '程序会自己替换成新版本，几秒后重新打开'),
-        ]),
-      );
-      setFooter([]);
-      await api.applyUpdate(path);
-    } catch (e) {
-      off();
-      clear(stage);
-      stage.append(h('div', { class: 'upd-error' }, String(e instanceof Error ? e.message : e)));
-      setFooter([closeBtn('关闭', true)]);
-    }
   };
 
   const handle = openModal({
@@ -268,9 +347,27 @@ function showInfo(info: UpdateInfo): void {
     onClose: () => {
       currentHandle = null;
       opening = false;
+      refreshDialog = () => undefined;
     },
   });
   currentHandle = handle;
+
+  refreshDialog = () => {
+    if (!currentHandle) return;
+    if (dl.stage === 'downloading') {
+      const fill = stage.querySelector('.upd-fill') as HTMLElement | null;
+      const pct = stage.querySelector('.upd-inline-pct') as HTMLElement | null;
+      const label = stage.querySelector('.upd-progress-label') as HTMLElement | null;
+      if (fill) fill.style.width = `${dl.pct}%`;
+      if (pct) pct.textContent = dl.pct > 0 ? `${dl.pct}%` : '';
+      if (label) label.textContent = dl.pct > 0 ? '下载中，可以关掉窗口去干活，标题栏会显示进度' : '正在连接…';
+      return;
+    }
+    renderDownload(lastInfo);
+  };
+  onDownloadState(() => {
+    if (currentHandle) refreshDialog();
+  });
 
   subtitle.textContent = '正在检查新版本…';
   stage.append(spinner('正在检查新版本…'));
@@ -280,6 +377,10 @@ function showInfo(info: UpdateInfo): void {
     .checkUpdate()
     .then((info) => {
       emit(info.error ? null : info);
+      // 之前下载的是另一个版本（例如已经重启过 / 线上又发了新版），旧的"待重启"状态就不作数了
+      if (dl.stage === 'ready' && info.latest && info.latest !== dl.latest) {
+        setDl({ stage: 'idle', pct: 0, latest: '', path: '', message: '' });
+      }
       showInfo(info);
     })
     .catch((e) => {

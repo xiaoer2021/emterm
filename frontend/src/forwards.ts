@@ -15,7 +15,7 @@ export function forwardLabel(r: ForwardRule): string {
 }
 
 /** 常用服务预设：点一下就填好本机端口和目标端口 */
-const PRESETS: Array<{ name: string; port: number }> = [
+export const FORWARD_PRESETS: Array<{ name: string; port: number }> = [
   { name: 'MySQL', port: 3306 },
   { name: 'Redis', port: 6379 },
   { name: 'PostgreSQL', port: 5432 },
@@ -51,7 +51,7 @@ export function forwardsDialog(termId: string, sessionIn: SessionView): void {
   ]);
 
   const presetBar = h('div', { class: 'fwd-presets' });
-  for (const p of PRESETS) {
+  for (const p of FORWARD_PRESETS) {
     presetBar.append(
       h('button', {
         class: 'chip',

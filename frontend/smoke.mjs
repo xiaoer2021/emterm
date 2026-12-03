@@ -834,8 +834,22 @@ report.updateNotesKept = await evaluate(
   `[...document.querySelectorAll('.upd-notes-h, .upd-notes-li')].map(e => e.textContent).join(' | ')`,
 );
 report.updatePct = await evaluate(`document.querySelector('.upd-inline-pct')?.textContent || ''`);
+report.updateDlBtns = await evaluate(
+  `[...document.querySelectorAll('.upd-foot .btn')].map(b => b.textContent).join(' | ')`,
+);
+report.verProgShown = await evaluate(
+  `(() => { const p = document.querySelector('.ver-prog'); return p && !p.classList.contains('hidden') ? p.textContent : 'hidden'; })()`,
+);
 await shot('ui-25b-update-progress.png');
-await sleep(1500);
+// 下载完成后不再自动重启：面板切到「立即重启 / 稍后重启」
+await sleep(1600);
+report.updateReadyBtns = await evaluate(
+  `[...document.querySelectorAll('.upd-foot .btn')].map(b => b.textContent).join(' | ')`,
+);
+report.verProgReady = await evaluate(
+  `(() => { const p = document.querySelector('.ver-prog'); return p ? p.className + ':' + p.textContent : 'none'; })()`,
+);
+await shot('ui-25c-update-ready.png');
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(200);
 

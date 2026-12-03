@@ -184,7 +184,7 @@ const MOCK = `
   ].join('');
 
   window.go = { main: { App: {
-    Info: async () => ({ version: '0.2.7', configPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.bin',
+    Info: async () => ({ version: '0.2.8', configPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.bin',
       knownHostsPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
     TakeAutoConnect: async () => '',
     ListSessions: async () => SESSIONS,
@@ -368,13 +368,11 @@ await shotRaw('update.png');
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(300);
 
-/* ---------------- 动图：工具面板滑出 + 拖拽上传 ---------------- */
+/* ---------------- 动图：拖拽上传 ---------------- */
 
 const frameDir = path.join(outDir, '_frames');
 fs.rmSync(frameDir, { recursive: true, force: true });
-const drawerDir = path.join(frameDir, 'drawer');
 const dropDir = path.join(frameDir, 'drop');
-fs.mkdirSync(drawerDir, { recursive: true });
 fs.mkdirSync(dropDir, { recursive: true });
 
 let frameNo = 0;
@@ -384,69 +382,17 @@ const captureFrame = async (dir, prefix) => {
   fs.writeFileSync(path.join(dir, `${prefix}-${n}.png`), Buffer.from(r.data, 'base64'));
 };
 
-// ---- 工具面板滑出：真实流程「还没连接 → 连上会话 → 面板滑出」 ----
-// 回到底层状态：清掉恢复标签的本地记录，再刷新
+// 回到底层状态再连一次，保证截图里没有历史残留
 await evaluate(`(() => { try { localStorage.clear(); } catch { /* ignore */ } })()`);
 await evaluate(`location.reload()`);
 await sleep(2000);
-// 为了拍清楚，把过渡时长临时拉长到 900ms（缓动曲线不变），拍完移除
-await evaluate(`(() => {
-  const s = document.createElement('style');
-  s.id = 'shot-slowmo';
-  s.textContent = '.tools-host, .rail { transition-duration: 900ms !important; }';
-  document.head.append(s);
-})()`);
-await sleep(200);
 await evaluate(`document.querySelectorAll('.toast').forEach(t => t.remove())`);
-
-// 未连接：只有右侧图标条
-for (let i = 0; i < 3; i++) {
-  await captureFrame(drawerDir, 'a');
-  await sleep(90);
-}
-
-// 双击会话 → 真实连接（面板由 syncToolsVisibility 打开）
+await shotRaw('empty.png');
 await evaluate(
   `[...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('web-01'))?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
 );
 await sleep(1800);
 await evaluate(`document.querySelectorAll('.toast').forEach(t => t.remove())`);
-
-// 无头 Chrome 不推进 CSS 过渡（截出来只会是首尾两帧），
-// 所以这里按同一条缓动曲线逐帧设置宽度，把滑出的过程拍出来
-const setDrawer = (w) =>
-  evaluate(`(() => {
-    const host = document.querySelector('.tools-host');
-    const rail = document.querySelector('.rail');
-    if (!window.__frozen) {
-      window.__frozen = true;
-      host.style.transition = 'none';
-      rail.style.transition = 'none';
-    }
-    const t = ${w} / 380;
-    host.style.width = '${w}px';
-    host.style.borderLeftColor = ${w} > 0 ? 'var(--border)' : 'transparent';
-    rail.style.width = (52 * (1 - t)) + 'px';
-    rail.style.opacity = String(1 - t);
-  })()`);
-const ease = (i, n) => Math.round(380 * (1 - Math.pow(1 - i / n, 3)));
-for (let i = 0; i <= 10; i++) {
-  await setDrawer(ease(i, 10));
-  await sleep(30);
-  await captureFrame(drawerDir, 'a');
-}
-for (let i = 0; i < 5; i++) {
-  await captureFrame(drawerDir, 'a');
-  await sleep(90);
-}
-await evaluate(`(() => {
-  document.querySelector('.tools-host').style.cssText = '';
-  document.querySelector('.rail').style.cssText = '';
-  window.__frozen = false;
-})()`);
-await sleep(300);
-await evaluate(`document.getElementById('shot-slowmo')?.remove()`);
-await sleep(300);
 
 // ---- 拖拽上传：悬停 → 松手 → 上传进度环 ----
 await evaluate(`(() => {
@@ -487,7 +433,6 @@ for (let i = 0; i < 20; i++) {
 const { spawnSync } = await import('node:child_process');
 const script = path.join(here, '..', 'docs', 'make_gif.py');
 for (const [dir, out, width, ms] of [
-  [drawerDir, path.join(outDir, 'tools-drawer.gif'), 720, 60],
   [dropDir, path.join(outDir, 'drop-upload.gif'), 720, 120],
 ]) {
   const r = spawnSync('python', [script, dir, out, String(width), String(ms)], { stdio: 'inherit' });
