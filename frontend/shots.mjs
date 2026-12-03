@@ -210,7 +210,22 @@ const MOCK = `
     LocalRoots: async () => [{ name: 'C:', path: 'C:\\\\', isDir: true }],
     LocalList: async () => LOCAL, LocalMkdir: async () => {}, LocalRemove: async () => {}, LocalRename: async () => {},
     UploadPaths: async () => {}, DownloadPaths: async () => {},
-    DropUpload: async () => ({ dir: '/opt', count: 0, names: [], total: 0, note: '' }),
+    DropUpload: async (t, locals, dir) => {
+      const items = locals.map((p) => {
+        const name = p.split(/[\\\\/]/).pop();
+        return { id: 'up|' + p, name: String(name), direction: 'up', done: 0, total: 18432000, status: 'queued', error: '' };
+      });
+      setTimeout(() => emit('xfer:queue', items), 30);
+      for (let i = 1; i <= 8; i++) {
+        setTimeout(() => {
+          items.forEach((it) => emit('xfer:item', { ...it, status: 'running', done: Math.round(18432000 * i / 8) }));
+        }, i * 190);
+      }
+      await new Promise((r) => setTimeout(r, 1750));
+      items.forEach((it) => emit('xfer:item', { ...it, status: 'done', done: 18432000, total: 18432000 }));
+      emit('xfer:finished', { direction: 'up' });
+      return { dir: dir || '/opt', count: locals.length, names: items.map((i) => i.name), total: 18432000, note: '' };
+    },
     StartForward: async (t, r) => ({ key: r.type + ':' + r.listenHost + ':' + r.listenPort, rule: r, listenAt: '127.0.0.1:' + r.listenPort }),
     StopForward: async () => {},
     RunningForwards: async () => [{ key: 'local:127.0.0.1:13306', rule: SESSIONS[0].forwards[0], listenAt: '127.0.0.1:13306' }],
@@ -351,7 +366,114 @@ await evaluate(`document.querySelector('.titlebar .ver')?.click()`);
 await sleep(900);
 await shotRaw('update.png');
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(300);
+
+/* ---------------- 动图：工具面板滑出 + 拖拽上传 ---------------- */
+
+const frameDir = path.join(outDir, '_frames');
+fs.rmSync(frameDir, { recursive: true, force: true });
+const drawerDir = path.join(frameDir, 'drawer');
+const dropDir = path.join(frameDir, 'drop');
+fs.mkdirSync(drawerDir, { recursive: true });
+fs.mkdirSync(dropDir, { recursive: true });
+
+let frameNo = 0;
+const captureFrame = async (dir, prefix) => {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const n = String(++frameNo).padStart(4, '0');
+  fs.writeFileSync(path.join(dir, `${prefix}-${n}.png`), Buffer.from(r.data, 'base64'));
+};
+
+// ---- 工具面板滑出：展开 → 停留 → 收起，帧由 JS 直接设为固定宽度，保证每帧都不一样 ----
+await evaluate(`document.querySelectorAll('.toast').forEach(t => t.remove())`);
+// 先真实展开一次，把面板内容建出来，再真实收起
+await evaluate(`document.querySelector('.rail-btn[title*="工具"]')?.click()`);
+await sleep(900);
+await evaluate(`document.querySelector('.tools-head .btn.icon[title*="关闭"]')?.click()`);
+await sleep(900);
+
+const setDrawer = (w) =>
+  evaluate(`(() => {
+    const host = document.querySelector('.tools-host');
+    const rail = document.querySelector('.rail');
+    if (!window.__frozen) {
+      window.__frozen = true;
+      host.style.transition = 'none';
+      rail.style.transition = 'none';
+    }
+    const t = ${w} / 380;
+    host.style.width = '${w}px';
+    host.style.borderLeftColor = ${w} > 0 ? 'var(--border)' : 'transparent';
+    rail.style.width = (52 * (1 - t)) + 'px';
+    rail.style.opacity = String(1 - t);
+  })()`);
+
+const ease = (i, n) => Math.round(380 * (1 - Math.pow(1 - i / n, 3)));
+for (const w of [0, 0, ease(2, 14), ease(4, 14), ease(6, 14), ease(8, 14), ease(10, 14), ease(12, 14), 380, 380, 380, 380, 380]) {
+  await setDrawer(w);
+  await sleep(40);
+  await captureFrame(drawerDir, 'a');
+}
+for (const w of [ease(11, 14), ease(9, 14), ease(6, 14), ease(3, 14), 0, 0]) {
+  await setDrawer(w);
+  await sleep(40);
+  await captureFrame(drawerDir, 'a');
+}
+await evaluate(`(() => {
+  const host = document.querySelector('.tools-host');
+  const rail = document.querySelector('.rail');
+  host.style.cssText = '';
+  rail.style.cssText = '';
+  window.__frozen = false;
+})()`);
+await sleep(300);
+
+// ---- 拖拽上传：悬停 → 松手 → 上传进度环 ----
+await evaluate(`(() => {
+  const host = document.querySelector('.term-pane.active .term-host');
+  return window.go.main.App.Write(host.dataset.term, '\\x1b]7;file://web-01/opt\\x1b\\\\');
+})()`);
+await sleep(300);
+
+await evaluate(`(() => {
+  const host = document.querySelector('.term-pane.active .term-host');
+  const r = host.getBoundingClientRect();
+  const dt = new DataTransfer();
+  const f = new File(['x'], 'app-2026.11.tar.gz');
+  Object.defineProperty(f, 'path', { value: 'C:\\\\Users\\\\demo\\\\app-2026.11.tar.gz' });
+  dt.items.add(f);
+  window.__dt = dt;
+  host.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt,
+    clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) }));
+})()`);
 await sleep(200);
+await captureFrame(dropDir, 'b');
+await sleep(150);
+await captureFrame(dropDir, 'b');
+await shotRaw('drop.png');
+
+await evaluate(`(() => {
+  const host = document.querySelector('.term-pane.active .term-host');
+  const r = host.getBoundingClientRect();
+  host.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: window.__dt,
+    clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) }));
+})()`);
+for (let i = 0; i < 20; i++) {
+  await captureFrame(dropDir, 'b');
+  await sleep(120);
+}
+
+// 拼成 GIF（用 Python + Pillow）
+const { spawnSync } = await import('node:child_process');
+const script = path.join(here, '..', 'docs', 'make_gif.py');
+for (const [dir, out, width, ms] of [
+  [drawerDir, path.join(outDir, 'tools-drawer.gif'), 720, 60],
+  [dropDir, path.join(outDir, 'drop-upload.gif'), 720, 120],
+]) {
+  const r = spawnSync('python', [script, dir, out, String(width), String(ms)], { stdio: 'inherit' });
+  if (r.status !== 0) console.log('GIF 生成失败：', dir);
+}
+fs.rmSync(frameDir, { recursive: true, force: true });
 
 chrome.kill();
 server.close();

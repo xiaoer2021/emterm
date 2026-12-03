@@ -57,12 +57,14 @@ function ensureVeil(): HTMLElement {
   veil = h('div', { class: 'drop-veil' }, [
     h('div', { class: 'drop-veil-icon', html: ICON }),
     h('div', { class: 'drop-veil-title' }, '松开就上传'),
+    h('div', { class: 'drop-veil-files' }, ''),
     h('div', { class: 'drop-veil-path' }, ''),
+    h('div', { class: 'drop-veil-hint' }, '传到这台机器的当前目录，直接走 SFTP'),
   ]);
   return veil;
 }
 
-function showVeil(termId: string, dir: string): void {
+function showVeil(termId: string, dir: string, names?: string[]): void {
   const pane = paneOf(termId);
   if (!pane) {
     hideVeil();
@@ -71,6 +73,17 @@ function showVeil(termId: string, dir: string): void {
   const el = ensureVeil();
   const pathEl = el.querySelector('.drop-veil-path') as HTMLElement | null;
   if (pathEl) pathEl.textContent = dir || '远程主目录（~）';
+  const filesEl = el.querySelector('.drop-veil-files') as HTMLElement | null;
+  if (filesEl) {
+    const list = (names || []).filter(Boolean);
+    filesEl.textContent =
+      list.length === 0
+        ? ''
+        : list.length <= 2
+          ? list.join('、')
+          : `${list.slice(0, 2).join('、')} 等 ${list.length} 个文件`;
+    filesEl.classList.toggle('hidden', list.length === 0);
+  }
   if (veilPane !== pane) {
     veilPane = pane;
     pane.append(el);
@@ -298,7 +311,13 @@ export function initTerminalDrop(o: TerminalDropOptions): void {
         hideVeil();
         return;
       }
-      showVeil(termId, o.resolveDir(termId));
+      const names: string[] = [];
+      for (const it of Array.from(e.dataTransfer?.items ?? [])) {
+        if (it.kind !== 'file') continue;
+        const f = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+        if (f?.name) names.push(f.name);
+      }
+      showVeil(termId, o.resolveDir(termId), names);
     },
     true,
   );
