@@ -118,41 +118,66 @@ export function openUpdateDialog(): void {
   const spinner = (text: string): HTMLElement =>
     h('div', { class: 'upd-loading' }, [h('div', { class: 'spinner' }), h('span', null, text)]);
 
-  const showInfo = (info: UpdateInfo): void => {
-    const skipped = !!(info.latest && skippedVersion() === info.latest);
-    subtitle.textContent = info.latest
-      ? `当前 v${info.current} · 最新 v${info.latest}${skipped && info.hasUpdate ? ' · 已忽略' : ''}`
-      : `当前 v${info.current}`;
+/** 比较两个版本号：a 比 b 新返回 1，相等 0，更旧 -1 */
+function cmpVersion(a: string, b: string): number {
+  const parse = (v: string): number[] => {
+    const clean = (v || '').trim().replace(/^v/i, '').split(/[-+]/)[0];
+    return clean.split('.').map((x) => Number.parseInt(x, 10) || 0);
+  };
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const p = x[i] ?? 0;
+    const q = y[i] ?? 0;
+    if (p !== q) return p > q ? 1 : -1;
+  }
+  return 0;
+}
 
-    clear(stage);
+function showInfo(info: UpdateInfo): void {
+  const skipped = !!(info.latest && skippedVersion() === info.latest);
+  const ahead = !!(info.latest && cmpVersion(info.current, info.latest) > 0);
+  subtitle.textContent = info.latest
+    ? `当前 v${info.current} · 最新 v${info.latest}${skipped && info.hasUpdate ? ' · 已忽略' : ''}`
+    : `当前 v${info.current}`;
 
-    if (info.error) {
-      stage.append(h('div', { class: 'upd-error' }, info.error));
-      setFooter([closeBtn('关闭', true)]);
-      return;
-    }
+  clear(stage);
 
-    if (!info.hasUpdate) {
-      const hasNotes = !!info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用');
+  if (info.error) {
+    stage.append(h('div', { class: 'upd-error' }, info.error));
+    setFooter([closeBtn('关闭', true)]);
+    return;
+  }
+
+  if (!info.hasUpdate) {
+    const hasNotes = !ahead && !!info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用');
+    stage.append(
+      h('div', { class: `upd-ok${hasNotes ? ' compact' : ''}` }, [
+        h('div', { class: 'upd-ok-title' }, ahead ? '当前版本比线上发布更新' : '已是最新版本'),
+        h(
+          'div',
+          { class: 'upd-ok-sub' },
+          ahead
+            ? `本地 v${info.current}，GitHub 上最新的发布还是 v${info.latest}`
+            : info.latest
+              ? `当前 v${info.latest}`
+              : '',
+        ),
+      ]),
+    );
+    // 本地版本更新时，不把线上旧版本的说明当成"当前版本说明"展示
+    if (hasNotes) {
       stage.append(
-        h('div', { class: `upd-ok${hasNotes ? ' compact' : ''}` }, [
-          h('div', { class: 'upd-ok-title' }, '已是最新版本'),
-          info.latest ? h('div', { class: 'upd-ok-sub' }, `当前 v${info.latest}`) : null,
+        h('div', { class: 'upd-head' }, [
+          h('span', { class: 'upd-head-title' }, `v${info.latest || info.current} 更新说明`),
+          h('span', { class: 'upd-head-time' }, info.publishedAt || ''),
         ]),
+        renderNotes(info.notes),
       );
-      // 已是最新时，把这一版的发布说明也展示出来
-      if (info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用')) {
-        stage.append(
-          h('div', { class: 'upd-head' }, [
-            h('span', { class: 'upd-head-title' }, `v${info.latest || info.current} 更新说明`),
-            h('span', { class: 'upd-head-time' }, info.publishedAt || ''),
-          ]),
-          renderNotes(info.notes),
-        );
-      }
-      setFooter([closeBtn('关闭', true)]);
-      return;
     }
+    setFooter([closeBtn('关闭', true)]);
+    return;
+  }
 
     stage.append(
       h('div', { class: 'upd-head' }, [
