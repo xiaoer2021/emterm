@@ -332,6 +332,8 @@ export class TermView {
   acceptSuggestionAndRun(): void {
     const cmd = this.matches[this.selIdx];
     if (!cmd) return;
+    // 这条是真正执行掉的命令，先记进历史（否则从面板里选中的命令永远不进历史）
+    addHistory(cmd);
     this.line = '';
     this.closeSuggestions();
     // \x15 = Ctrl+U，先清掉已经输入的前缀，再回车执行

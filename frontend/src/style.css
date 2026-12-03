@@ -1530,34 +1530,73 @@ select.input {
 
 #toasts {
   position: fixed;
-  right: 14px;
-  bottom: 34px;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   gap: 8px;
   z-index: 300;
-  align-items: flex-end;
+  align-items: center;
+  pointer-events: none;
 }
 .toast {
-  max-width: 460px;
-  padding: 8px 12px;
-  background: var(--bg-3);
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  max-width: 560px;
+  padding: 10px 16px 10px 12px;
+  background: var(--bg-2);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius);
-  font-size: 12px;
-  line-height: 1.55;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-  animation: toastIn 0.16s ease-out;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  animation: toastDrop 0.24s cubic-bezier(0.2, 0.8, 0.3, 1);
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.toast-ico {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--accent);
 }
 .toast.error {
-  border-left-color: var(--danger);
+  border-color: rgba(240, 113, 120, 0.45);
 }
-.toast.ok {
-  border-left-color: var(--accent-2);
+.toast.error .toast-ico {
+  background: var(--danger);
+}
+.toast.ok .toast-ico {
+  background: var(--accent-2);
+}
+.toast.leaving {
+  opacity: 0;
+  transform: translateY(-10px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+@keyframes toastDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 .toast.leaving {
   opacity: 0;
@@ -1716,18 +1755,14 @@ select.input {
 
 /* ---------- tools panel ---------- */
 
-/* 工具面板浮在终端之上，不改变终端尺寸 */
+/* 工具面板是右侧停靠栏：占布局宽度，不遮挡终端 */
 .tools-host {
   display: none;
-  position: absolute;
-  top: 0;
-  right: 52px;
-  bottom: 0;
+  flex: none;
   width: 380px;
-  z-index: 30;
+  min-width: 320px;
   background: var(--bg-2);
   border-left: 1px solid var(--border);
-  box-shadow: -18px 0 42px rgba(0, 0, 0, 0.38);
   overflow: hidden;
 }
 .tools-host.open {
@@ -3498,6 +3533,11 @@ select.input {
   justify-content: center;
   gap: 6px;
   padding: 40px 0;
+}
+.upd-ok.compact {
+  flex: none;
+  padding: 10px 0 4px;
+  align-items: flex-start;
 }
 .upd-ok-title {
   font-size: 14px;

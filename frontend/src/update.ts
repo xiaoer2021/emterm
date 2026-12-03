@@ -133,12 +133,23 @@ export function openUpdateDialog(): void {
     }
 
     if (!info.hasUpdate) {
+      const hasNotes = !!info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用');
       stage.append(
-        h('div', { class: 'upd-ok' }, [
+        h('div', { class: `upd-ok${hasNotes ? ' compact' : ''}` }, [
           h('div', { class: 'upd-ok-title' }, '已是最新版本'),
-          info.latest ? h('div', { class: 'upd-ok-sub' }, `最新发布 v${info.latest}`) : null,
+          info.latest ? h('div', { class: 'upd-ok-sub' }, `当前 v${info.latest}`) : null,
         ]),
       );
+      // 已是最新时，把这一版的发布说明也展示出来
+      if (info.notes && !info.notes.startsWith('（GitHub 接口暂时不可用')) {
+        stage.append(
+          h('div', { class: 'upd-head' }, [
+            h('span', { class: 'upd-head-title' }, `v${info.latest || info.current} 更新说明`),
+            h('span', { class: 'upd-head-time' }, info.publishedAt || ''),
+          ]),
+          renderNotes(info.notes),
+        );
+      }
       setFooter([closeBtn('关闭', true)]);
       return;
     }

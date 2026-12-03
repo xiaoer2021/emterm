@@ -755,7 +755,21 @@ report.dotAfterIgnore = await evaluate(
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(200);
 
-// 图形桌面功能已移除：确认界面里没有类型卡、桌面标签或诊断弹窗入口
+// 已是最新版本时也要显示当前版本的更新说明
+await evaluate(`
+  window.go.main.App.CheckUpdate = async () => ({ current: '0.1.0', latest: '0.1.0', hasUpdate: false,
+    notes: '## 本版说明\\n- 已是最新也要能看到说明', publishedAt: '2026-12-03 10:00',
+    pageUrl: '', assetUrl: '', assetName: '', size: 0, error: '' });
+`);
+await evaluate(`document.querySelector('.titlebar .ver')?.click()`);
+await sleep(800);
+report.latestNotes = await evaluate(
+  `[...document.querySelectorAll('.upd-notes-h, .upd-notes-li')].map(e => e.textContent).join(' | ')`,
+);
+report.latestOk = await evaluate(`document.querySelector('.upd-ok-title')?.textContent || ''`);
+await shot('ui-26-update-latest.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(200);
 report.typeCards = await evaluate(`document.querySelectorAll('.type-card').length`);
 report.railDesktopBtn = await evaluate(
   `[...document.querySelectorAll('.rail-btn')].some(b => b.title.includes('桌面'))`,

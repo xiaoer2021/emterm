@@ -99,18 +99,12 @@ export function settingsDialog(
       h('button', {
         class: `seg-btn${mode === 'dark' ? ' active' : ''}`,
         'data-mode': 'dark',
-        onclick: () => {
-          mode = 'dark';
-          paintSeg();
-        },
+        onclick: () => pickMode('dark'),
       }, '深色'),
       h('button', {
         class: `seg-btn${mode === 'light' ? ' active' : ''}`,
         'data-mode': 'light',
-        onclick: () => {
-          mode = 'light';
-          paintSeg();
-        },
+        onclick: () => pickMode('light'),
       }, '浅色'),
     ]);
 
@@ -119,6 +113,24 @@ export function settingsDialog(
         b.classList.toggle('active', (b as HTMLElement).dataset.mode === mode);
       });
       if (!ddMenu.classList.contains('hidden')) paintMenu();
+    };
+
+    // 切深浅时，如果当前主题不属于这一组，就自动换成该组的默认主题
+    const pickMode = (next: 'dark' | 'light'): void => {
+      mode = next;
+      const cur = THEMES.find((t) => t.name === themeName);
+      const curIsSame = cur && (isDarkTheme(cur) ? 'dark' : 'light') === next;
+      if (!curIsSame) {
+        const preferred = next === 'dark' ? 'One Half Dark' : 'One Half Light';
+        const fallback = THEMES.find((t) => (isDarkTheme(t) ? 'dark' : 'light') === next);
+        const def = THEMES.find((t) => t.name === preferred) ?? fallback;
+        if (def) {
+          themeName = def.name;
+          ddLabel.textContent = def.name;
+          onThemeChange(def.name);
+        }
+      }
+      paintSeg();
     };
 
     /* ---------- 字体下拉 ---------- */

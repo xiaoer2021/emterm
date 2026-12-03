@@ -116,18 +116,33 @@ export function promptText(
   });
 }
 
+const TOAST_ICON: Record<string, string> = {
+  info: 'i',
+  ok: '✓',
+  error: '!',
+};
+
 export function toast(message: string, kind: 'info' | 'ok' | 'error' = 'info', ms = 3200): void {
   let host = document.getElementById('toasts');
   if (!host) {
     host = h('div', { id: 'toasts' });
     document.body.append(host);
   }
-  const el = h('div', { class: `toast ${kind}` }, message);
+  const el = h('div', { class: `toast ${kind}`, role: 'status' }, [
+    h('span', { class: 'toast-ico' }, TOAST_ICON[kind] ?? 'i'),
+    h('span', { class: 'toast-msg' }, message),
+  ]);
+  el.addEventListener('click', () => dismiss());
   host.append(el);
-  window.setTimeout(() => {
+
+  let closed = false;
+  const dismiss = (): void => {
+    if (closed) return;
+    closed = true;
     el.classList.add('leaving');
-    window.setTimeout(() => el.remove(), 200);
-  }, ms);
+    window.setTimeout(() => el.remove(), 220);
+  };
+  window.setTimeout(dismiss, ms);
 }
 
 export type MenuItem = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean } | 'sep';
