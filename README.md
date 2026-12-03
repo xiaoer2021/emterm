@@ -1,31 +1,108 @@
+<div align="center">
+
+<img src="build/appicon.png" width="104" alt="EmTerm" />
+
 # EmTerm
 
-轻量的 Windows SSH / SFTP 终端。Go 后端 + Wails + xterm.js，产物是单个 exe，不含 Electron/Chromium。
+**Windows 上的 SSH 终端 · 文件传输 · 端口转发，一个 14 MB 的绿色 exe**
+
+不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
+
+[![version](https://img.shields.io/badge/version-0.2.5-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
+[![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
+[![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
+
+[下载最新版](https://github.com/xiaoer2021/emterm/releases/latest) · [功能](#功能) · [快捷键](#快捷键) · [从源码构建](#从源码构建)
+
+</div>
+
+![主界面](docs/screenshots/main.png)
+
+---
+
+## 亮点
+
+### 不占地方：工具面板是"抽屉"，不是浮层
+打开监控面板时窗口自动加宽、图标条收起，**终端列数一格都不变**；收起时窗口还原。不是那种盖住半个屏幕的悬浮窗。
+
+### 不用装 agent 就能看服务器状态
+连上 Linux 主机后点「工具」，CPU / 内存 / 磁盘 / 网络 / 负载趋势 / 分区 / 网卡 / 路由 / 监听端口 / 进程排行直接从 `/proc` 和 `/sys` 读，零依赖、不留文件。还带 Docker 容器、常用服务（nginx、mysql、redis、sshd、k3s…）和 K8s 概览。
+
+### 命令补全带中文注释
+内置 900+ 条运维命令（systemd、防火墙、Docker、K8s、MySQL/PG/Redis、LVM、NFS、日志排查…），每条都有中文说明。输入两个字符就在**光标下方**弹出完整列表：`↑↓` 选、`Tab` 补全、回车直接执行；你自己敲过的命令也会进这台设备的历史。
+
+### 输出高亮，一眼看到重点
+20 条可开关、可改色、可改正则的规则：URL、IPv4/IPv6、时间戳、UUID、ERROR/WARN/INFO、成功/失败、内存大小、文件路径、MAC、彩虹括号。默认全开，长日志一秒扫完。
+
+### 文件传输：双栏平铺 + 拖进来就传
+左边本机、右边远程，都按图标平铺；双击即传，多选累加，右键复制/粘贴式传输。也可以直接把文件或目录**从资源管理器拖到终端画面**，松手就上传到那台机器的**当前目录**（跟着 `cd` 走）。
+
+### 端口转发：像跳板机一样用，但更省事
+本地 / 远程 / SOCKS5 三种，内置 MySQL、Redis、PostgreSQL、内网 Web、MongoDB 预设，点一下填好，直接「添加并启动」。流量走 SSH，不动服务器防火墙。
+
+### 单文件、加密、可自助更新
+整个程序只有一个 exe，配置存在 `%APPDATA%\EmTerm\config.bin`，用 Windows DPAPI 加密（换电脑解不开，也就带不走密码）。启动后静默检查新版本，只在标题栏版本号后亮一个呼吸红点——不弹窗、不偷跑流量，点进去才看说明、才下载、才替换。
+
+---
+
+## 界面预览
+
+| 文件传输（本机 ⇄ 远程） | 端口转发（带常用预设） |
+| --- | --- |
+| ![文件传输](docs/screenshots/transfer.png) | ![端口转发](docs/screenshots/forwards.png) |
+
+| 处理器 / 负载趋势 | 常用服务（Docker + systemd） |
+| --- | --- |
+| ![处理器](docs/screenshots/tools-cpu.png) | ![常用服务](docs/screenshots/tools-docker.png) |
+
+| 外观设置（主题 · 深色/浅色 · 字体） | 高亮规则 |
+| --- | --- |
+| ![设置](docs/screenshots/settings.png) | ![高亮规则](docs/screenshots/highlight.png) |
+
+[<img src="docs/screenshots/update.png" alt="版本更新" width="760" />](docs/screenshots/update.png)
+
+<sub>版本更新：只在版本号后面亮一个呼吸红点，点开才看说明、才下载。</sub>
+
+---
 
 ## 功能
 
-- **窗口**：无边框窗口，标题栏和最小化/最大化/关闭都是自绘的；顶部两行分别放品牌与窗口按钮、搜索与功能入口
-- **主题**：29 套终端配色（Dracula、Catppuccin、Solarized、One Half、Gruvbox、Monokai、GitHub 等），带预览面板，点一下即时应用，界面深浅跟着主题走
-- **终端**：多标签、UTF-8/emoji、鼠标协议、可配回滚行数、WebGL 渲染；连接后顶部有会话信息栏（状态、主机、终端尺寸、工具/文件/转发/清屏/重连/关闭）
-- **工具面板**：点会话栏的「工具」打开右侧监控面板，分「综合 / 处理器 / 内存 / 磁盘 / 网络」五个页签，实时显示 CPU、内存、磁盘、网络速率、负载趋势、分区和网卡；数据来自远程 `/proc`，不需要装 agent（仅 Linux）。打开面板先返回一份快照，CPU/网速约 1 秒后补齐
-- **字体**：内置 Cascadia Mono（随 exe 打包，换电脑外观不变），默认 16px / 字重 500；字号、字重、行高、字体族都能在设置里改
-- **连接体验**：连接时显示「正在连接」浮层（转圈 + 目标地址），失败直接给出中文原因（认证失败 / 超时 / 拒绝连接…）
-- **彩色提示符**：连接后自动为 bash / zsh 设置彩色提示符（账号主机名绿色、路径蓝色）
-- **会话搜索**：`Ctrl+Space` 呼出悬浮面板，输入名称/用户名/IP 过滤，↑↓ 选择、回车直连（顶部不再占一行搜索框）
-- **命令补全**：本地记录历史命令 + 内置常用命令，输入前几个字符就在光标后给出灰色补全，按 `Tab` 接受
-- **缩放**：`Ctrl + 鼠标滚轮` 调字号，底部状态栏显示当前字号
-- **右侧工具栏**：工具 / 文件传输 / 端口转发收进右侧竖条，会话栏只留名称、账号、尺寸
-- **配置加密**：会话和设置加密保存在 `config.bin`（Windows DPAPI），不能用文本编辑器直接打开
-- **凭据**：密码用 Windows DPAPI 加密存本地，只有当前 Windows 账户能解开；编辑会话时可勾选「显示」查看明文
-- **主机密钥**：首次连接弹窗确认指纹并写入 `known_hosts`，之后密钥变化直接报警
-- **文件传输**：独立传输窗口，左侧本机 / 右侧远程，可拖拽互传、多选（Ctrl/Shift）、整目录上传下载，底部是传输队列与逐个进度
-- **拖进终端即上传**：把文件或整个目录从资源管理器拖到任意终端画面上，松手就上传到那台机器的**当前目录**（shell 通过 OSC 7 上报，跟着 `cd` 走；还没上报过时用主目录并在副标题里说明）。拖动时面板上盖一层「松开就上传 + 目标路径」的蒙层；上传时终端正中显示圆环进度与百分比，完成后打勾「上传完成」并在 3 秒后自动消失，失败也在这个圆环里说明原因（不再弹底部提示）
-- **图形桌面（实验性，暂未接入界面）**：VNC over SSH 的后端与 noVNC 视图已经在仓库里（`app_desktop*.go`、`frontend/src/desktop.ts`），但界面上没有入口，默认用不到；这部分还在打磨，所以先不作为可用功能对外承诺
-- **端口转发**：本地转发、远程转发、SOCKS5 动态代理，按会话保存并可随连接自动启动
-- **错误提示**：所有失败原因都翻译成中文并给出排查方向（认证失败、端口未开、超时、权限不足、SFTP 未启用等），同时保留原始技术细节
-- **保活**：45 秒一次 keepalive，避免空闲断连
-- **自动更新**：启动后静默检查 GitHub Releases，**不弹窗、不偷偷下载**——只有标题栏版本号后面点亮一个会呼吸的红点；点它（或点版本号）才打开「版本更新」面板（当前/最新版本、更新说明、下载进度），确认后点「立即更新」才下载并替换重启；也可以在面板里「忽略本次更新」，这个版本就不再亮红点。设置里能关掉启动检查。GitHub 接口被限流时会自动退回 `releases/latest` 跳转页取版本号
-- 支持 `emterm.exe <会话名或ID>` 直接连接某个会话
+**连接与终端**
+- SSH 密码 / 私钥认证，主机指纹首次确认后写入 `known_hosts`，指纹变化直接告警
+- 多标签、分屏（左右/上下，按"会话组"成组打开）、沉浸式全屏
+- WebGL 渲染、UTF-8/emoji、鼠标协议、可配回滚行数、行号、光标闪烁
+- 连接自动挂彩色提示符（bash/zsh），并通过 OSC 7 上报当前目录
+- 中文错误：认证失败、端口未开、超时、拒绝连接都会给出原因和排查方向，同时保留原始报错
+
+**外观**
+- 29 套终端配色（Dracula、Catppuccin、Solarized、One Half、Gruvbox、Monokai、GitHub…）
+- 深色/浅色一键切换，切换时自动选中该组的默认主题
+- 字体（内置 Cascadia Mono，随 exe 打包）、字号、字重、行高、内边距都可调
+
+**效率**
+- `Ctrl+Space` 呼出会话搜索，输入名称/用户/IP 过滤，回车直连
+- 命令补全面板 + 每台设备独立的历史命令
+- 输出高亮规则（20 条正则，可改可关）
+- 传输进度、上传圆环、通知统一在顶部居中出现
+
+**运维**
+- 设备监控：综合 / 处理器 / 内存 / 磁盘 / 网络 / 常用服务 / K8s
+- 大文件查找（扫出占满磁盘的文件）
+- 监听端口、连接状态、路由表、Docker 容器、systemd 服务
+
+---
+
+## 安装
+
+1. 打开 [Releases](https://github.com/xiaoer2021/emterm/releases/latest)，下载 `emterm-vX.Y.Z-windows-amd64.exe`
+2. 放到任意目录，双击运行（免安装，绿色的）
+
+**系统要求**：Windows 10 / 11 x64 + [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Win11 自带；Win10 如果缺，程序启动时会弹出带进度条的安装向导）。
+
+> 密码只在本机可解（DPAPI 绑定 Windows 账户），把 `%APPDATA%\EmTerm` 拷到别的电脑后需要重新填一次密码。
+
+---
 
 ## 快捷键
 
@@ -34,17 +111,20 @@
 | `Ctrl+Shift+T` | 新建会话 |
 | `Ctrl+Shift+W` | 关闭当前标签 |
 | `Ctrl+Shift+F` | 打开文件传输窗口 |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签 |
 | `Ctrl+Space` | 搜索并连接会话 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制 / 粘贴 |
-| `Ctrl+鼠标滚轮` | 缩放终端字号 |
+| `Ctrl+鼠标滚轮` | 缩放字号 |
+| `Esc` | 关闭面板 / 退出沉浸式 |
 
-鼠标：选中即复制、右键粘贴（有选中内容时右键为复制）、中键点击关闭标签、标签右键可重连；把文件/目录拖进终端画面即上传。会话右键可以「打开终端」。
+鼠标：选中即复制，右键粘贴（有选中内容时右键为复制），中键关闭标签，把文件拖进终端即上传。
 
-## 构建
+---
+
+## 从源码构建
 
 ```powershell
-# 依赖：Go 1.21+、Node 18+、WebView2 Runtime（Win10/11 一般自带）、wails CLI
+# 依赖：Go 1.21+、Node 18+、wails CLI、WebView2 Runtime
 go install github.com/wailsapp/wails/v2/cmd/wails@latest
 wails build
 # 产物：build\bin\emterm.exe
@@ -52,62 +132,59 @@ wails build
 
 开发模式（前端热更新）：`wails dev`
 
-## 发布新版本
-
-1. 改 `app.go` 里的 `appVersion`（例如 `0.2.0`）
-2. `git tag v0.2.0`，`git push --tags`
-3. 在 GitHub 上基于这个 tag 建 Release，把 `build\bin\emterm.exe` 传上去（建议命名 `emterm-windows-amd64.exe`）
-4. Release 正文写清楚这次改了什么，客户端会原样展示在「版本更新」面板里
-
-客户端默认从 `app_update.go` 里的 `updateRepo`（`owner/repo`）读取最新 Release；
-fork 之后可以改这一行，或者构建时覆盖：`wails build -ldflags "-X main.updateRepo=你的用户名/emterm"`。
-
-## 测试
+### 测试
 
 ```powershell
-go test ./...                 # 后端：DPAPI、存储、SSH、SFTP、转发（内置测试 SSH 服务器）
+go test ./...                  # 后端：DPAPI、存储、SSH、SFTP、转发（内置测试 SSH 服务器）
 cd frontend; npm run build
-node smoke.mjs                # 界面冒烟测试：无头 Chrome + 模拟后端，截图输出到 build\ui-*.png
+node smoke.mjs                 # 界面冒烟：无头 Chrome + 模拟后端，截图输出到 build\ui-*.png
+node shots.mjs                 # 重新生成 README 里的截图（docs\screenshots）
 ```
 
-`cmd/devsshd` 是一个只用于本地联调的 SSH 服务器：
+本地联调用的 SSH 服务器：
 
 ```powershell
 go run ./cmd/devsshd -addr 127.0.0.1:2222 -user test -pass secret -root .\tmp
-# 然后 emterm.exe 里新建会话：127.0.0.1:2222 / test / secret
+# 然后在 EmTerm 里新建会话：127.0.0.1:2222 / test / secret
 ```
 
-## 数据位置
+### 发布新版本
+
+1. 改 `app.go` 的 `appVersion`（如 `0.2.6`）
+2. `git tag v0.2.6 && git push --tags`
+3. 基于 tag 建 Release，上传 `build\bin\emterm.exe`
+4. Release 正文就是客户端「版本更新」面板里显示的说明
+
+客户端的更新源在 `app_update.go` 的 `updateRepo`；fork 后可以改这一行，或构建时覆盖：
+`wails build -ldflags "-X main.updateRepo=你的用户名/emterm"`
+
+---
+
+## 数据与代码结构
 
 ```
-%APPDATA%\EmTerm\config.bin     # 会话与设置（DPAPI 加密，纯二进制，无法直接打开）
+%APPDATA%\EmTerm\config.bin     # 会话与设置（DPAPI 加密，纯二进制）
 %APPDATA%\EmTerm\known_hosts    # 已信任的主机密钥
 ```
 
-首次启动会自动迁移 `%APPDATA%\LightTerm` 下的旧配置。删除这两个文件即可回到初始状态。
-
-换电脑时把 `%APPDATA%\EmTerm` 整个目录拷过去即可，会话和设置都在里面；但密码是用 Windows DPAPI 加密的，换电脑或换 Windows 账户后解不开，需要重新输入一次密码。
-
-字体文件是 `frontend/public/fonts/CascadiaMono.ttf`，图标母版是 `build/appicon.png`——这两个是源码资产，复制/迁移项目时不要漏掉（少了 appicon.png，Wails 会用自带的默认图标重新生成，任务栏就会变回 W）。
-
-## 代码结构
-
 ```
-app.go / app_sftp.go / app_transfer.go / app_drop.go / app_forward.go /
-app_desktop.go                                           暴露给前端的接口与事件（含 VNC 隧道与回环 WebSocket）
-internal/store                                            配置持久化 + DPAPI
-internal/sshx                                             SSH 连接、终端、SFTP、端口转发、错误中文化
-frontend/src                                              xterm 终端、noVNC 图形桌面、会话侧栏、拖拽上传、传输窗口、对话框
+app.go / app_sftp.go / app_transfer.go / app_drop.go / app_forward.go
+                                   暴露给前端的接口与事件
+internal/store                     配置持久化 + DPAPI
+internal/sshx                      SSH 连接、终端、SFTP、端口转发、错误中文化
+frontend/src                       xterm 终端、会话侧栏、传输窗口、拖动上传、对话框
 ```
+
+图形桌面（VNC over SSH）后端与 noVNC 视图仍在仓库里（`app_desktop*.go`、`desktop.ts`），但界面没有入口，暂不作为可用功能。
 
 ## 已知限制
 
-- 仅 Windows（DPAPI 与 Wails WebView2）
-- 拖拽上传需要 WebView2 Runtime 113 以上（旧版拿不到拖入文件的真实路径，会弹提示让你升级）
-- 图形桌面（实验性）要求**远程**有 VNC 服务在跑（KDE 的 krfb、GNOME 远程桌面、x11vnc、TigerVNC 任一即可）。Windows 这头不用装任何东西，但远程如果是最小化安装的服务器、根本没装桌面环境，得先在服务器上把图形界面装起来——这一点跟用 RDP 需要 xrdp、用 X11 转发需要 X server 是一回事
-- 远程当前目录靠 shell 的 OSC 7 上报（连接时已为 bash/zsh 挂好钩子）；换成 fish 等其它 shell 时落点退回主目录
-- 只支持 SSH 密码 / 私钥认证，暂未接 ssh-agent、ProxyJump
-- 删除目录时只删空目录（不做递归删除）
+- 仅 Windows（依赖 DPAPI 与 Wails/WebView2）
+- 拖拽上传需要 WebView2 113+（旧版拿不到拖入文件的真实路径）
+- 设备监控只支持 Linux（读 `/proc`、`/sys`）
+- 远程当前目录依赖 shell 的 OSC 7 上报，换 fish 等未挂钩子的 shell 时回到主目录
+- 只支持密码 / 私钥认证，暂未接 ssh-agent、ProxyJump
+- 删除目录只删空目录（不做递归删除）
 - 不支持本地 shell / 串口 / telnet
 
 ## 许可证
