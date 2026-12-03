@@ -68,7 +68,7 @@ func (a *App) CheckUpdate() UpdateInfo {
 		return info
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
@@ -80,8 +80,12 @@ func (a *App) CheckUpdate() UpdateInfo {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
 
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
 	if err != nil {
+		// 网络问题先别放弃：GitHub 的 releases/latest 跳转页不需要 API 配额，用它能拿到最新 tag
+		if tag, rerr := latestTagByRedirect(repo); rerr == nil {
+			return infoFromTag(repo, tag)
+		}
 		info.Error = "连不上 GitHub（网络或代理问题）：" + err.Error()
 		return info
 	}
@@ -93,6 +97,10 @@ func (a *App) CheckUpdate() UpdateInfo {
 		info.Error = "仓库里还没有发布过版本"
 		return info
 	default:
+		// 403 / 429 多半是未登录请求被限流（每小时 60 次）：退回跳转页拿 tag
+		if tag, rerr := latestTagByRedirect(repo); rerr == nil {
+			return infoFromTag(repo, tag)
+		}
 		info.Error = fmt.Sprintf("GitHub 返回 %d", resp.StatusCode)
 		return info
 	}
@@ -127,6 +135,58 @@ func (a *App) CheckUpdate() UpdateInfo {
 	}
 
 	info.HasUpdate = semverNewer(info.Latest, appVersion) && info.AssetURL != ""
+	return info
+}
+
+// latestTagByRedirect 用 releases/latest 的 302 跳转拿最新 tag。
+// 这条路径不消耗 API 配额，用来兜住「未登录请求被限流」的情况。
+func latestTagByRedirect(repo string) (string, error) {
+	client := &http.Client{
+		Timeout: 12 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // 只看第一跳的 Location
+		},
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://github.com/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return "", fmt.Errorf("没有跳转信息（HTTP %d）", resp.StatusCode)
+	}
+	const marker = "/releases/tag/"
+	i := strings.LastIndex(loc, marker)
+	if i < 0 {
+		return "", fmt.Errorf("跳转地址里没有 tag: %s", loc)
+	}
+	tag := loc[i+len(marker):]
+	if j := strings.IndexAny(tag, "?#"); j >= 0 {
+		tag = tag[:j]
+	}
+	if strings.TrimSpace(tag) == "" {
+		return "", errors.New("跳转地址里的 tag 是空的")
+	}
+	return tag, nil
+}
+
+// infoFromTag 在拿不到 Release 详情时，用 tag 拼出可用信息。
+// 资产名固定为 emterm.exe（发布流程里约定的名字）。
+func infoFromTag(repo, tag string) UpdateInfo {
+	info := UpdateInfo{Current: appVersion}
+	info.Latest = strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
+	info.PageURL = "https://github.com/" + repo + "/releases/tag/" + tag
+	info.AssetURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/emterm.exe", repo, tag)
+	info.AssetName = "emterm.exe"
+	info.Notes = "（GitHub 接口暂时不可用，只能拿到版本号；完整说明请点「查看发布页」）"
+	info.HasUpdate = semverNewer(info.Latest, appVersion)
 	return info
 }
 

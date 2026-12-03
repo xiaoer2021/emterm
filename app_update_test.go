@@ -1,0 +1,67 @@
+package main
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSemverNewer(t *testing.T) {
+	cases := []struct {
+		latest, current string
+		want            bool
+	}{
+		{"1.0.1", "1.0.0", true},
+		{"1.1.0", "1.0.9", true},
+		{"2.0.0", "1.9.9", true},
+		{"1.0.0", "1.0.0", false},
+		{"0.9.9", "1.0.0", false},
+		{"v0.2.0", "v0.1.0", true},
+		{"1.0", "1.0.0", false},
+		{"1.0.0-beta", "1.0.0", false},
+		{"", "0.1.0", false},
+	}
+	for _, c := range cases {
+		if got := semverNewer(c.latest, c.current); got != c.want {
+			t.Errorf("semverNewer(%q, %q) = %v, want %v", c.latest, c.current, got, c.want)
+		}
+	}
+}
+
+func TestInfoFromTag(t *testing.T) {
+	info := infoFromTag("owner/repo", "v9.9.9")
+	if info.Latest != "9.9.9" {
+		t.Fatalf("latest = %q", info.Latest)
+	}
+	if info.PageURL != "https://github.com/owner/repo/releases/tag/v9.9.9" {
+		t.Errorf("page url = %q", info.PageURL)
+	}
+	if info.AssetURL != "https://github.com/owner/repo/releases/download/v9.9.9/emterm.exe" {
+		t.Errorf("asset url = %q", info.AssetURL)
+	}
+	if !info.HasUpdate {
+		t.Error("9.9.9 应该比当前版本新")
+	}
+	if infoFromTag("owner/repo", "v0.0.0").HasUpdate {
+		t.Error("0.0.0 不该被判为有更新")
+	}
+}
+
+func TestParseVer(t *testing.T) {
+	got := parseVer("v1.2.3")
+	if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
+		t.Fatalf("parseVer = %v", got)
+	}
+}
+
+// 需要联网，默认跳过：EMTERM_LIVE_UPDATE=1 go test -run TestCheckUpdateLive ./...
+func TestCheckUpdateLive(t *testing.T) {
+	if os.Getenv("EMTERM_LIVE_UPDATE") != "1" {
+		t.Skip("设置 EMTERM_LIVE_UPDATE=1 才跑真实检查")
+	}
+	app := &App{}
+	info := app.CheckUpdate()
+	if info.Error != "" {
+		t.Fatalf("检查失败：%s", info.Error)
+	}
+	t.Logf("current=%s latest=%s hasUpdate=%v asset=%s", info.Current, info.Latest, info.HasUpdate, info.AssetName)
+}
