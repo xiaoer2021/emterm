@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.2.4"
+const appVersion = "0.2.5"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -270,6 +271,72 @@ func (a *App) SaveSession(in store.SessionInput) (store.SessionView, error) {
 		return store.SessionView{}, errors.New("配置未加载")
 	}
 	return a.store.Save(in)
+}
+
+// AddForward 给会话追加一条端口转发规则（端口转发面板里「添加并启动」用）。
+func (a *App) AddForward(id string, f store.Forward) (store.SessionView, error) {
+	if a.store == nil {
+		return store.SessionView{}, errors.New("配置未加载")
+	}
+	var cur store.SessionView
+	found := false
+	for _, s := range a.store.Sessions() {
+		if s.ID == id {
+			cur = s
+			found = true
+			break
+		}
+	}
+	if !found {
+		return store.SessionView{}, errors.New("会话不存在")
+	}
+
+	f.ListenHost = strings.TrimSpace(f.ListenHost)
+	if f.ListenHost == "" {
+		f.ListenHost = "127.0.0.1"
+	}
+	if f.ListenPort <= 0 || f.ListenPort > 65535 {
+		return store.SessionView{}, errors.New("本机端口要在 1-65535 之间")
+	}
+	switch f.Type {
+	case "local", "remote", "socks":
+	default:
+		return store.SessionView{}, errors.New("未知的转发类型")
+	}
+	if f.Type != "socks" {
+		f.DestHost = strings.TrimSpace(f.DestHost)
+		if f.DestHost == "" {
+			f.DestHost = "127.0.0.1"
+		}
+		if f.DestPort <= 0 || f.DestPort > 65535 {
+			return store.SessionView{}, errors.New("目标端口要在 1-65535 之间")
+		}
+	}
+
+	rules := append([]store.Forward{}, cur.Forwards...)
+	for _, r := range rules {
+		if r.Type == f.Type && r.ListenHost == f.ListenHost && r.ListenPort == f.ListenPort {
+			return store.SessionView{}, fmt.Errorf("%s:%d 已经有转发规则了", f.ListenHost, f.ListenPort)
+		}
+	}
+	rules = append(rules, f)
+
+	return a.store.Save(store.SessionInput{
+		ID:       cur.ID,
+		Kind:     cur.Kind,
+		Name:     cur.Name,
+		Group:    cur.Group,
+		Host:     cur.Host,
+		Port:     cur.Port,
+		User:     cur.User,
+		Auth:     cur.Auth,
+		KeyPath:  cur.KeyPath,
+		Color:    cur.Color,
+		Forwards: rules,
+		VncHost:  cur.VncHost,
+		VncPort:  cur.VncPort,
+		VncAuto:  cur.VncAuto,
+	})
 }
 
 func (a *App) DeleteSession(id string) error {

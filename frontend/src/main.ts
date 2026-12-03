@@ -713,9 +713,9 @@ async function shrinkForPanel(): Promise<void> {
 }
 
 function syncToolsVisibility(): void {
+  const tab = activeTab();
   const grouped = !!groupOf(state.activeId);
-  const desktop = activeTab()?.kind === 'desktop';
-  const on = state.toolsOpen && !grouped && !desktop;
+  const on = !!tab && state.toolsOpen && !grouped && tab.kind !== 'desktop';
   const host = ui.toolsHost;
   if (!host) return;
   const wasOpen = host.classList.contains('open');
@@ -847,9 +847,8 @@ async function closeTab(termId: string): Promise<void> {
   if (state.tabs.length === 0) {
     state.activeId = '';
     ui.empty?.classList.remove('hidden');
-    if (state.toolsOpen) {
-      toggleTools(false);
-    }
+    // 只是暂时收起面板，不改用户的「开着工具面板」偏好：下次连上还会自动展开
+    syncToolsVisibility();
   }
   renderTabs();
   updateStatus();

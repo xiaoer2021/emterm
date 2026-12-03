@@ -322,7 +322,13 @@ const MOCK = `
     CheckUpdate: async () => ({ current: '0.1.0', latest: '0.2.0', hasUpdate: true,
       notes: '## 本次更新\\n- 修复一个测试问题\\n- 新增一个测试功能', publishedAt: '2026-12-03 10:00',
       pageUrl: 'https://example.com/releases', assetUrl: 'https://example.com/a.exe', assetName: 'emterm.exe', size: 14356000, error: '' }),
-    DownloadUpdate: async () => '',
+    DownloadUpdate: async () => {
+      for (let i = 1; i <= 4; i++) {
+        emit('update:progress', { done: i * 3700000, total: 15185920 });
+        await new Promise((r) => setTimeout(r, 350));
+      }
+      return '';
+    },
     ApplyUpdate: async () => {},
   } } };
 })();
@@ -782,6 +788,23 @@ await sleep(500);
 report.dotAfterIgnore = await evaluate(
   `(() => { const d = document.querySelector('.ver-dot'); return !d || d.classList.contains('hidden'); })()`,
 );
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(300);
+
+// 再打开一次，点「立即更新」：进度条内嵌在说明上方，不单独占一页
+await evaluate(`document.querySelector('.titlebar .ver')?.click()`);
+await sleep(800);
+await evaluate(
+  `[...document.querySelectorAll('.upd-foot .btn')].find(b => b.textContent.includes('立即更新'))?.click()`,
+);
+await sleep(700);
+report.updateInlineProgress = await evaluate(`document.querySelectorAll('.upd-inline-progress').length`);
+report.updateNotesKept = await evaluate(
+  `[...document.querySelectorAll('.upd-notes-h, .upd-notes-li')].map(e => e.textContent).join(' | ')`,
+);
+report.updatePct = await evaluate(`document.querySelector('.upd-inline-pct')?.textContent || ''`);
+await shot('ui-25b-update-progress.png');
+await sleep(1500);
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(200);
 

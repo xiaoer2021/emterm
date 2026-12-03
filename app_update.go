@@ -424,8 +424,10 @@ func (a *App) DownloadUpdate() (string, error) {
 
 // ApplyUpdate 用刚下载的 exe 替换当前程序并重启。
 //
-// Windows 上运行中的 exe 不能被覆盖，所以交给一个批处理：它等进程退出后
-// 把新文件 move 过去，再启动新版本，最后删掉自己。
+// Windows 上运行中的 exe 不能被覆盖，所以让「新下载的 exe」自己被唤起来收尾：
+// 它等旧进程退出 → 把自己写到目标路径 → 启动目标程序。
+// 之前用批处理做这件事，中文路径在 cmd 的 GBK 代码页下会被读成乱码，
+// move 永远失败、程序关了也不回来，所以改成 exe 自己干。
 func (a *App) ApplyUpdate(newPath string) error {
 	if strings.TrimSpace(newPath) == "" {
 		return errors.New("没有可用的更新文件")
@@ -442,35 +444,68 @@ func (a *App) ApplyUpdate(newPath string) error {
 		return errors.New("更新文件和当前程序是同一个文件")
 	}
 
-	bat := filepath.Join(filepath.Dir(newPath), "emterm-update.bat")
-	script := fmt.Sprintf(`@echo off
-set "TARGET=%s"
-set "SRC=%s"
-:wait
-move /y "%%SRC%%" "%%TARGET%%" >nul 2>&1
-if errorlevel 1 (
-  ping -n 2 127.0.0.1 >nul
-  goto wait
-)
-start "" "%%TARGET%%"
-del "%%~f0"
-`, cur, newPath)
-	if err := os.WriteFile(bat, []byte(script), 0o644); err != nil {
-		return fmt.Errorf("无法写入更新脚本: %w", err)
-	}
-
-	cmd := exec.Command("cmd", "/c", "start", "/min", "", bat)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008 | 0x00000200} // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+	cmd := exec.Command(newPath, "--apply-update", cur, strconv.Itoa(os.Getpid()))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008} // DETACHED_PROCESS
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("无法启动更新程序: %w", err)
 	}
+	_ = cmd.Process.Release()
 
-	// 让窗口先消失，再退出，避免批处理等不到进程结束
+	// 让窗口先消失，再退出，给新进程留出等我们的时间
 	go func() {
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(400 * time.Millisecond)
 		wailsRuntime.Quit(a.ctx)
 	}()
 	return nil
+}
+
+// runSelfUpdate 是更新收尾进程的入口（由 ApplyUpdate 以 --apply-update 唤起）。
+func runSelfUpdate(target, pidStr string) {
+	pid, _ := strconv.Atoi(strings.TrimSpace(pidStr))
+	waitProcessExit(pid, 40*time.Second)
+
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		return
+	}
+
+	done := false
+	for i := 0; i < 80; i++ {
+		tmp := target + ".new"
+		if err := os.WriteFile(tmp, data, 0o755); err == nil {
+			if err := os.Rename(tmp, target); err == nil {
+				done = true
+				break
+			}
+			_ = os.Remove(tmp)
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	if !done {
+		return
+	}
+
+	relaunch := exec.Command(target)
+	relaunch.Dir = filepath.Dir(target)
+	_ = relaunch.Start()
+}
+
+// waitProcessExit 等给定 pid 退出，最多等 timeout。
+func waitProcessExit(pid int, timeout time.Duration) {
+	if pid <= 0 {
+		return
+	}
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		time.Sleep(800 * time.Millisecond)
+		return
+	}
+	defer syscall.CloseHandle(h)
+	_, _ = syscall.WaitForSingleObject(h, uint32(timeout/time.Millisecond))
 }
 
 // cleanupUpdateLeftovers 启动时清掉上一次更新留下的临时文件。

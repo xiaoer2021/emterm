@@ -14,6 +14,12 @@ import (
 var assets embed.FS
 
 func main() {
+	// 更新收尾：新下载的 exe 自己被唤起时只做「等旧进程退出 → 覆盖 → 启动新版」，不开窗口
+	if len(os.Args) >= 4 && os.Args[1] == "--apply-update" {
+		runSelfUpdate(os.Args[2], os.Args[3])
+		return
+	}
+
 	// 清掉上次更新留下的临时文件
 	cleanupUpdateLeftovers()
 

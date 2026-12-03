@@ -208,25 +208,34 @@ function showInfo(info: UpdateInfo): void {
   };
 
   const startDownload = async (info: UpdateInfo): Promise<void> => {
-    clear(stage);
-    const bar = h('div', { class: 'upd-bar' }, [h('div', { class: 'upd-fill' })]);
-    const label = h('div', { class: 'upd-progress-label' }, '正在下载更新…');
-    stage.append(
-      h('div', { class: 'upd-progress' }, [
-        h('div', { class: 'upd-progress-title' }, `正在下载 v${info.latest}`),
-        bar,
-        label,
+    // 不清空面板：更新说明继续留着，进度条插在说明上面（副标题下面）
+    const pctText = h('span', { class: 'upd-inline-pct' }, '0%');
+    const fill = h('div', { class: 'upd-fill' });
+    const label = h('div', { class: 'upd-progress-label' }, '正在连接…');
+    const box = h('div', { class: 'upd-inline-progress' }, [
+      h('div', { class: 'upd-inline-head' }, [
+        h('span', { class: 'upd-inline-title' }, `正在下载 v${info.latest}`),
+        pctText,
       ]),
-    );
+      h('div', { class: 'upd-bar' }, [fill]),
+      label,
+    ]);
+    stage.prepend(box);
+    // 立即更新按钮变成「下载中…」并禁用，避免重复点击
+    const dlBtn = footer.querySelector('.btn.primary') as HTMLButtonElement | null;
+    if (dlBtn) {
+      dlBtn.disabled = true;
+      dlBtn.textContent = '下载中…';
+    }
     setFooter([closeBtn('关闭')]);
 
-    const fill = bar.firstElementChild as HTMLElement;
     const off = onEvent<UpdateProgress>('update:progress', (p) => {
       const pct = p.total > 0 ? Math.min(100, Math.floor((p.done / p.total) * 100)) : 0;
       fill.style.width = `${pct}%`;
+      pctText.textContent = p.total > 0 ? `${pct}%` : '';
       label.textContent =
         p.total > 0
-          ? `${pct}% · ${fmtSize(p.done)} / ${fmtSize(p.total)}`
+          ? `${fmtSize(p.done)} / ${fmtSize(p.total)}`
           : `已下载 ${fmtSize(p.done)}`;
     });
 
@@ -265,7 +274,7 @@ function showInfo(info: UpdateInfo): void {
 
   subtitle.textContent = '正在检查新版本…';
   stage.append(spinner('正在检查新版本…'));
-  setFooter([closeBtn('稍后再说')]);
+  setFooter([closeBtn('关闭')]);
 
   void api
     .checkUpdate()

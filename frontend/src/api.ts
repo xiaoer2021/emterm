@@ -349,6 +349,8 @@ export const api = {
 
   listSessions: () => app().ListSessions() as Promise<SessionView[]>,
   saveSession: (s: SessionInput) => app().SaveSession(s) as Promise<SessionView>,
+  addForward: (id: string, rule: ForwardRule) =>
+    app().AddForward(id, rule) as Promise<SessionView>,
   deleteSession: (id: string) => app().DeleteSession(id) as Promise<void>,
   getSecret: (id: string, field: 'password' | 'keyPass' | 'vncPass') =>
     app().GetSecret(id, field) as Promise<string>,

@@ -14,17 +14,121 @@ export function forwardLabel(r: ForwardRule): string {
   return r.type === 'local' ? `本地  ${listen} → ${dest}` : `远程  ${listen} → ${dest}`;
 }
 
-export function forwardsDialog(termId: string, session: SessionView): void {
+/** 常用服务预设：点一下就填好本机端口和目标端口 */
+const PRESETS: Array<{ name: string; port: number }> = [
+  { name: 'MySQL', port: 3306 },
+  { name: 'Redis', port: 6379 },
+  { name: 'PostgreSQL', port: 5432 },
+  { name: '内网 Web', port: 80 },
+  { name: 'MongoDB', port: 27017 },
+];
+
+export function forwardsDialog(termId: string, sessionIn: SessionView): void {
+  const session = sessionIn;
   const rules = session.forwards ?? [];
   const listEl = h('div', { class: 'fwd-list' });
-  const hint = h('div', { class: 'hint' }, '规则在编辑会话里维护；这里控制当前连接的启停。');
 
-  const body = h('div', {}, [listEl, hint]);
+  /* ---------- 新建规则 ---------- */
+  const typeSel = h('select', { class: 'input' }) as HTMLSelectElement;
+  typeSel.append(
+    h('option', { value: 'local' }, '本地转发（服务器端口 → 本机）'),
+    h('option', { value: 'remote' }, '远程转发（本机端口 → 服务器那侧）'),
+    h('option', { value: 'socks' }, 'SOCKS5 代理'),
+  );
+
+  const listenPort = h('input', { class: 'input', type: 'number', min: '1', max: '65535' }) as HTMLInputElement;
+  listenPort.value = '13306';
+  const destHost = h('input', { class: 'input', placeholder: '目标主机（默认 127.0.0.1）' }) as HTMLInputElement;
+  const destPort = h('input', { class: 'input', type: 'number', min: '1', max: '65535' }) as HTMLInputElement;
+  destPort.value = '3306';
+
+  const destBox = h('div', { class: 'fwd-fields' }, [
+    h('label', { class: 'fwd-field' }, [h('span', null, '目标主机'), destHost]),
+    h('label', { class: 'fwd-field narrow' }, [h('span', null, '目标端口'), destPort]),
+  ]);
+
+  const presetBar = h('div', { class: 'fwd-presets' });
+  for (const p of PRESETS) {
+    presetBar.append(
+      h('button', {
+        class: 'chip',
+        title: `本机 ${p.port + 10000} → 服务器 127.0.0.1:${p.port}`,
+        onclick: () => {
+          typeSel.value = 'local';
+          listenPort.value = String(p.port + 10000);
+          destHost.value = '127.0.0.1';
+          destPort.value = String(p.port);
+          syncType();
+        },
+      }, p.name),
+    );
+  }
+
+  const syncType = (): void => {
+    destBox.classList.toggle('hidden', typeSel.value === 'socks');
+    listenPort.placeholder = typeSel.value === 'socks' ? '本机 SOCKS 端口，如 1080' : '本机端口';
+  };
+  typeSel.addEventListener('change', syncType);
+
+  const addBtn = h('button', { class: 'btn primary', onclick: () => void addRule() }, '添加并启动');
+
+  const addRule = async (): Promise<void> => {
+    const rule: ForwardRule = {
+      type: typeSel.value as ForwardRule['type'],
+      listenHost: '127.0.0.1',
+      listenPort: Number(listenPort.value) || 0,
+      destHost: destHost.value.trim() || '127.0.0.1',
+      destPort: Number(destPort.value) || 0,
+      enabled: true,
+    };
+    if (!rule.listenPort) {
+      toast('请填写本机端口', 'error');
+      return;
+    }
+    addBtn.disabled = true;
+    try {
+      const updated = await api.addForward(session.id, rule);
+      session.forwards = updated.forwards ?? [];
+      rules.splice(0, rules.length, ...(updated.forwards ?? []));
+      await render();
+      try {
+        await api.startForward(termId, rule);
+        await render();
+        toast(`已启动：${forwardLabel(rule)}`, 'ok');
+      } catch (e) {
+        toast(`规则已保存，但启动失败：${String(e)}`, 'error', 7000);
+      }
+    } catch (e) {
+      toast(String(e), 'error');
+    } finally {
+      addBtn.disabled = false;
+    }
+  };
+
+  const form = h('div', { class: 'fwd-form' }, [
+    h('div', { class: 'fwd-form-row' }, [
+      h('label', { class: 'fwd-field' }, [h('span', null, '类型'), typeSel]),
+      h('label', { class: 'fwd-field narrow' }, [h('span', null, typeSel.value === 'socks' ? '本机端口' : '本机端口'), listenPort]),
+    ]),
+    destBox,
+    presetBar,
+    h('div', { class: 'fwd-form-actions' }, [addBtn]),
+  ]);
+
+  const help = h('div', { class: 'fwd-help' }, [
+    h('div', { class: 'fwd-help-title' }, '怎么用'),
+    h('div', { class: 'fwd-help-line' }, '· 本地转发：把服务器上的端口搬到本机。例：服务器内网 MySQL 只监听 127.0.0.1:3306，填 本机 13306 → 127.0.0.1:3306，然后在本地用 Navicat 连 127.0.0.1:13306。'),
+    h('div', { class: 'fwd-help-line' }, '· 远程转发：反过来，让服务器那侧能访问你本机的服务（服务器 -R）。'),
+    h('div', { class: 'fwd-help-line' }, '· SOCKS5：本机开一个代理端口，浏览器设置成它，等于从服务器出口上网、访问服务器内网。'),
+    h('div', { class: 'fwd-help-line dim' }, '流量全部走当前这条 SSH 连接，服务器防火墙不用改。'),
+  ]);
+
+  const body = h('div', {}, [help, h('div', { class: 'fwd-sep' }), listEl, form]);
 
   const render = async (): Promise<void> => {
     clear(listEl);
     if (rules.length === 0) {
-      listEl.append(h('div', { class: 'hint' }, '该会话没有配置端口转发。编辑会话可添加。'));
+      listEl.append(h('div', { class: 'hint' }, '还没有转发规则，用下面的表单加一条试试。'));
       return;
     }
     let running: Set<string>;
@@ -69,7 +173,8 @@ export function forwardsDialog(termId: string, session: SessionView): void {
     title: `端口转发 · ${session.name}`,
     body,
     footer: [close],
-    width: 560,
+    width: 580,
   });
+  syncType();
   void render();
 }
