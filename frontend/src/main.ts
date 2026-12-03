@@ -301,7 +301,7 @@ function buildLayout(): void {
       sidebarEl,
       h('main', { class: 'main' }, [
         ui.tabbar,
-        h('div', { class: 'workspace' }, [ui.termArea, ui.toolsHost, rail]),
+        h('div', { class: 'workspace' }, [ui.termArea, rail, ui.toolsHost]),
       ]),
     ]),
     h('footer', { class: 'statusbar' }, [
