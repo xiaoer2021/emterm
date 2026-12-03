@@ -194,6 +194,9 @@ export function settingsDialog(
     const updateChk = h('input', { type: 'checkbox' }) as HTMLInputElement;
     updateChk.checked = !current.disableUpdateCheck;
 
+    const autoColor = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    autoColor.checked = !current.disableAutoColor;
+
     const timeout = h('input', { class: 'input', type: 'number', min: '3', max: '120', step: '1' }) as HTMLInputElement;
     timeout.value = String(current.connectTimeout);
 
@@ -257,6 +260,10 @@ export function settingsDialog(
           row('连接超时（秒）', timeout, '超过就报超时'),
           row('保活间隔（秒）', keepAlive, '0 表示关闭心跳'),
         ]),
+        h('label', { class: 'chk block' }, [
+          autoColor,
+          h('span', null, '新建会话自动分配标记颜色（挑用得最少的一个）'),
+        ]),
       ]),
     ]);
 
@@ -287,6 +294,7 @@ export function settingsDialog(
           disableLineNumbers: !lineNumbers.checked,
           disableRestoreTabs: !restoreTabs.checked,
           disableUpdateCheck: !updateChk.checked,
+          disableAutoColor: !autoColor.checked,
         });
       },
     }, '保存');

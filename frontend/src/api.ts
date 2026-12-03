@@ -69,6 +69,7 @@ export interface Settings {
   disableLineNumbers: boolean;
   disableRestoreTabs: boolean;
   disableUpdateCheck: boolean;
+  disableAutoColor: boolean;
 }
 
 export interface FileEntry {
@@ -349,6 +350,7 @@ export const api = {
 
   listSessions: () => app().ListSessions() as Promise<SessionView[]>,
   saveSession: (s: SessionInput) => app().SaveSession(s) as Promise<SessionView>,
+  duplicateSession: (id: string) => app().DuplicateSession(id) as Promise<SessionView>,
   addForward: (id: string, rule: ForwardRule) =>
     app().AddForward(id, rule) as Promise<SessionView>,
   deleteSession: (id: string) => app().DeleteSession(id) as Promise<void>,

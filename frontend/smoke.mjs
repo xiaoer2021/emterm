@@ -715,11 +715,42 @@ await evaluate(
   `(() => { const el = [...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('生产 Web')); const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 30, clientY: r.top + 10 })); })()`,
 );
 await sleep(300);
+// 右键菜单里应该有「移动到分组」，悬停展开二级菜单列出已有分组
+report.sidebarMenu = await evaluate(
+  `[...document.querySelectorAll('.menu > .menu-item')].map(e => e.textContent.trim()).join(' | ')`,
+);
+await evaluate(
+  `(() => { const it = [...document.querySelectorAll('.menu > .menu-item')].find(e => e.textContent.includes('移动到分组')); it?.dispatchEvent(new MouseEvent('mouseenter')); })()`,
+);
+await sleep(300);
+report.moveSubmenu = await evaluate(
+  `[...document.querySelectorAll('.menu.submenu .menu-item')].map(e => e.textContent.trim()).join(' | ')`,
+);
+await shot('ui-27-move-group.png');
+await evaluate(`document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+await sleep(200);
+
+await evaluate(
+  `(() => { const el = [...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('生产 Web')); const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 30, clientY: r.top + 10 })); })()`,
+);
+await sleep(300);
 await evaluate(`[...document.querySelectorAll('.menu-item')].find(e => e.textContent.includes('编辑')).click()`);
 await sleep(500);
 report.editModal = await evaluate(`document.querySelectorAll('.session-form').length`);
-report.ruleRows = await evaluate(`document.querySelectorAll('.rule-row').length`);
+report.ruleRows = await evaluate(`document.querySelectorAll('.fwd-row').length`);
 report.swatches = await evaluate(`document.querySelectorAll('.swatch').length`);
+report.autoSwatch = await evaluate(`document.querySelectorAll('.swatch.auto').length`);
+// 分组输入：聚焦后应列出已有分组，而不是浏览器原生的大白框
+await evaluate(
+  `(() => { const i = document.querySelector('.combo input'); i.focus(); i.value = '生产'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+);
+await sleep(300);
+report.comboOptions = await evaluate(
+  `[...document.querySelectorAll('.combo-item')].map(e => e.textContent.trim()).join(' | ')`,
+);
+report.comboStyle = await evaluate(
+  `(() => { const m = document.querySelector('.combo-menu'); const i = document.querySelector('.combo input'); return [m ? getComputedStyle(m).backgroundColor : 'no-menu', i ? getComputedStyle(i).backgroundColor : 'no-input'].join(' | '); })()`,
+);
 await shot('ui-06-edit-session.png');
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(250);

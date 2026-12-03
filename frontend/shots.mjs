@@ -1,4 +1,4 @@
-﻿// 生成 README 用的产品截图：起一个静态服务器 + 假后端，用 Chrome 驱动界面，
+// 生成 README 用的产品截图：起一个静态服务器 + 假后端，用 Chrome 驱动界面，
 // 把关键界面截到 docs/screenshots/。用法：npm run build && node shots.mjs
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -184,7 +184,7 @@ const MOCK = `
   ].join('');
 
   window.go = { main: { App: {
-    Info: async () => ({ version: '0.2.6', configPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.bin',
+    Info: async () => ({ version: '0.2.7', configPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.bin',
       knownHostsPath: 'C:\\\\Users\\\\demo\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
     TakeAutoConnect: async () => '',
     ListSessions: async () => SESSIONS,
@@ -384,14 +384,36 @@ const captureFrame = async (dir, prefix) => {
   fs.writeFileSync(path.join(dir, `${prefix}-${n}.png`), Buffer.from(r.data, 'base64'));
 };
 
-// ---- 工具面板滑出：展开 → 停留 → 收起，帧由 JS 直接设为固定宽度，保证每帧都不一样 ----
+// ---- 工具面板滑出：真实流程「还没连接 → 连上会话 → 面板滑出」 ----
+// 回到底层状态：清掉恢复标签的本地记录，再刷新
+await evaluate(`(() => { try { localStorage.clear(); } catch { /* ignore */ } })()`);
+await evaluate(`location.reload()`);
+await sleep(2000);
+// 为了拍清楚，把过渡时长临时拉长到 900ms（缓动曲线不变），拍完移除
+await evaluate(`(() => {
+  const s = document.createElement('style');
+  s.id = 'shot-slowmo';
+  s.textContent = '.tools-host, .rail { transition-duration: 900ms !important; }';
+  document.head.append(s);
+})()`);
+await sleep(200);
 await evaluate(`document.querySelectorAll('.toast').forEach(t => t.remove())`);
-// 先真实展开一次，把面板内容建出来，再真实收起
-await evaluate(`document.querySelector('.rail-btn[title*="工具"]')?.click()`);
-await sleep(900);
-await evaluate(`document.querySelector('.tools-head .btn.icon[title*="关闭"]')?.click()`);
-await sleep(900);
 
+// 未连接：只有右侧图标条
+for (let i = 0; i < 3; i++) {
+  await captureFrame(drawerDir, 'a');
+  await sleep(90);
+}
+
+// 双击会话 → 真实连接（面板由 syncToolsVisibility 打开）
+await evaluate(
+  `[...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('web-01'))?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+);
+await sleep(1800);
+await evaluate(`document.querySelectorAll('.toast').forEach(t => t.remove())`);
+
+// 无头 Chrome 不推进 CSS 过渡（截出来只会是首尾两帧），
+// 所以这里按同一条缓动曲线逐帧设置宽度，把滑出的过程拍出来
 const setDrawer = (w) =>
   evaluate(`(() => {
     const host = document.querySelector('.tools-host');
@@ -407,25 +429,23 @@ const setDrawer = (w) =>
     rail.style.width = (52 * (1 - t)) + 'px';
     rail.style.opacity = String(1 - t);
   })()`);
-
 const ease = (i, n) => Math.round(380 * (1 - Math.pow(1 - i / n, 3)));
-for (const w of [0, 0, ease(2, 14), ease(4, 14), ease(6, 14), ease(8, 14), ease(10, 14), ease(12, 14), 380, 380, 380, 380, 380]) {
-  await setDrawer(w);
-  await sleep(40);
+for (let i = 0; i <= 10; i++) {
+  await setDrawer(ease(i, 10));
+  await sleep(30);
   await captureFrame(drawerDir, 'a');
 }
-for (const w of [ease(11, 14), ease(9, 14), ease(6, 14), ease(3, 14), 0, 0]) {
-  await setDrawer(w);
-  await sleep(40);
+for (let i = 0; i < 5; i++) {
   await captureFrame(drawerDir, 'a');
+  await sleep(90);
 }
 await evaluate(`(() => {
-  const host = document.querySelector('.tools-host');
-  const rail = document.querySelector('.rail');
-  host.style.cssText = '';
-  rail.style.cssText = '';
+  document.querySelector('.tools-host').style.cssText = '';
+  document.querySelector('.rail').style.cssText = '';
   window.__frozen = false;
 })()`);
+await sleep(300);
+await evaluate(`document.getElementById('shot-slowmo')?.remove()`);
 await sleep(300);
 
 // ---- 拖拽上传：悬停 → 松手 → 上传进度环 ----

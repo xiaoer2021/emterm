@@ -133,6 +133,9 @@ type Settings struct {
 	DisableAutoDesktop bool `json:"disableAutoDesktop"`
 	// 关掉启动时自动检查更新。默认开着。
 	DisableUpdate bool `json:"disableUpdateCheck"`
+	// 关掉「新建会话自动分配标记颜色」。默认开着：新建的会话会挑一个用得最少的颜色，
+	// 免得所有会话都是同一个点。
+	DisableAutoColor bool `json:"disableAutoColor"`
 }
 
 type WindowState struct {
@@ -559,6 +562,30 @@ func (s *Store) ClearSecret(id, field string) error {
 		return s.saveLocked()
 	}
 	return ErrNotFound
+}
+
+// Duplicate 复制一个会话：配置和已保存的凭据原样带过去，名字加「副本」。
+// 凭据是 DPAPI 加密的密文，和会话 ID 无关，所以直接拷过来即可。
+func (s *Store) Duplicate(id string) (SessionView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Sessions {
+		if s.cfg.Sessions[i].ID != id {
+			continue
+		}
+		now := time.Now().Unix()
+		cp := s.cfg.Sessions[i]
+		cp.ID = uuid.NewString()
+		cp.Name = cp.Name + " 副本"
+		cp.CreatedAt = now
+		cp.UpdatedAt = now
+		s.cfg.Sessions = append(s.cfg.Sessions, cp)
+		if err := s.saveLocked(); err != nil {
+			return SessionView{}, err
+		}
+		return cp.view(), nil
+	}
+	return SessionView{}, ErrNotFound
 }
 
 func (s *Store) Delete(id string) error {

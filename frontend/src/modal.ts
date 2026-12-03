@@ -145,30 +145,76 @@ export function toast(message: string, kind: 'info' | 'ok' | 'error' = 'info', m
   window.setTimeout(dismiss, ms);
 }
 
-export type MenuItem = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean } | 'sep';
+export type MenuItem =
+  | 'sep'
+  | {
+      label: string;
+      onClick?: () => void;
+      danger?: boolean;
+      disabled?: boolean;
+      /** 二级菜单：鼠标移上去就展开 */
+      submenu?: MenuItem[];
+    };
 
 export function contextMenu(x: number, y: number, items: MenuItem[]): void {
   document.querySelectorAll('.menu').forEach((m) => m.remove());
-  const menu = h('div', { class: 'menu' });
-  for (const it of items) {
-    if (it === 'sep') {
-      menu.append(h('div', { class: 'menu-sep' }));
-      continue;
-    }
-    const el = h(
-      'div',
-      {
-        class: `menu-item${it.danger ? ' danger' : ''}${it.disabled ? ' disabled' : ''}`,
-        onclick: () => {
-          if (it.disabled) return;
-          menu.remove();
-          it.onClick();
+  const submenus: HTMLElement[] = [];
+
+  const build = (list: MenuItem[], depth: number): HTMLElement => {
+    const menu = h('div', { class: `menu${depth > 0 ? ' submenu' : ''}` });
+    for (const it of list) {
+      if (it === 'sep') {
+        menu.append(h('div', { class: 'menu-sep' }));
+        continue;
+      }
+      const hasSub = !!it.submenu && it.submenu.length > 0;
+      const el = h(
+        'div',
+        {
+          class: `menu-item${it.danger ? ' danger' : ''}${it.disabled ? ' disabled' : ''}${hasSub ? ' has-sub' : ''}`,
+          onclick: () => {
+            if (it.disabled) return;
+            if (hasSub) {
+              openSub(el, it.submenu!, depth + 1);
+              return;
+            }
+            closeAll();
+            it.onClick?.();
+          },
         },
-      },
-      it.label,
-    );
-    menu.append(el);
-  }
+        hasSub ? [h('span', null, it.label), h('span', { class: 'menu-caret' }, '›')] : it.label,
+      );
+      if (hasSub) el.addEventListener('mouseenter', () => openSub(el, it.submenu!, depth + 1));
+      menu.append(el);
+    }
+    return menu;
+  };
+
+  const closeSubsFrom = (depth: number): void => {
+    while (submenus.length > depth) {
+      submenus.pop()?.remove();
+    }
+  };
+
+  const openSub = (anchor: HTMLElement, list: MenuItem[], depth: number): void => {
+    closeSubsFrom(depth - 1);
+    const sub = build(list, depth);
+    document.body.append(sub);
+    submenus.push(sub);
+    const r = anchor.getBoundingClientRect();
+    sub.style.left = `${Math.round(r.right - 4)}px`;
+    sub.style.top = `${Math.round(r.top - 4)}px`;
+    const sr = sub.getBoundingClientRect();
+    if (sr.right > window.innerWidth - 6) sub.style.left = `${Math.round(r.left - sr.width + 4)}px`;
+    if (sr.bottom > window.innerHeight - 6) sub.style.top = `${Math.round(window.innerHeight - sr.height - 6)}px`;
+  };
+
+  const closeAll = (): void => {
+    document.querySelectorAll('.menu').forEach((m) => m.remove());
+    submenus.length = 0;
+  };
+
+  const menu = build(items, 0);
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
   document.body.append(menu);
@@ -177,12 +223,15 @@ export function contextMenu(x: number, y: number, items: MenuItem[]): void {
   if (rect.bottom > window.innerHeight - 6) menu.style.top = `${y - rect.height}px`;
 
   const off = (): void => {
-    menu.remove();
+    closeAll();
     document.removeEventListener('mousedown', onDoc, true);
-    document.removeEventListener('blur', off);
+    window.removeEventListener('blur', off);
   };
   const onDoc = (e: MouseEvent): void => {
-    if (!menu.contains(e.target as Node)) off();
+    const t = e.target as Node;
+    if (menu.contains(t)) return;
+    if (submenus.some((m) => m.contains(t))) return;
+    off();
   };
   window.setTimeout(() => {
     document.addEventListener('mousedown', onDoc, true);

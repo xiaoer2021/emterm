@@ -9,6 +9,8 @@ export interface SidebarHandlers {
   onDelete: (s: SessionView) => void;
   onDuplicate: (s: SessionView) => void;
   onNew: () => void;
+  /** 把会话移到某个分组（空字符串 = 移出分组） */
+  onMove: (s: SessionView, group: string) => void;
 }
 
 export class Sidebar {
@@ -131,10 +133,25 @@ export class Sidebar {
         me.preventDefault();
         this.selected = s.id;
         this.render();
+        const groups = [...new Set(this.sessions.map((x) => (x.group || '').trim()).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b, 'zh-CN'));
+        const moveItems: Array<{ label: string; onClick: () => void } | 'sep'> = groups.map((g) => ({
+          label: g === s.group ? `${g}  ✓` : g,
+          onClick: () => this.handlers.onMove(s, g),
+        }));
+        if (s.group) moveItems.push('sep', { label: '移出分组', onClick: () => this.handlers.onMove(s, '') });
         contextMenu(me.clientX, me.clientY, [
           { label: '连接', onClick: () => this.handlers.onConnect(s) },
           { label: '编辑…', onClick: () => this.handlers.onEdit(s) },
           { label: '复制会话', onClick: () => this.handlers.onDuplicate(s) },
+          'sep',
+          {
+            label: '移动到分组',
+            submenu:
+              moveItems.length === 0
+                ? [{ label: '还没有其它分组', disabled: true, onClick: () => undefined }]
+                : moveItems,
+          },
           'sep',
           { label: '删除', danger: true, onClick: () => this.handlers.onDelete(s) },
         ]);
@@ -162,7 +179,21 @@ export class Sidebar {
 
 /* ---------------- session editor ---------------- */
 
-const COLORS = ['#5b9dff', '#7fd88f', '#e6c07b', '#f07178', '#c792ea', '#5fd7d7', '#8b93a7'];
+export const COLORS = ['#5b9dff', '#7fd88f', '#e6c07b', '#f07178', '#c792ea', '#5fd7d7', '#8b93a7'];
+
+/** 挑一个当前用得最少的颜色（用于新建会话时的自动配色） */
+export function leastUsedColor(used: string[]): string {
+  let best = COLORS[0];
+  let bestN = Number.POSITIVE_INFINITY;
+  for (const c of COLORS) {
+    const n = used.filter((u) => (u || '').toLowerCase() === c).length;
+    if (n < bestN) {
+      bestN = n;
+      best = c;
+    }
+  }
+  return best;
+}
 
 function field(label: string, control: HTMLElement, hint?: string): HTMLElement {
   return h('div', { class: 'field' }, [
@@ -172,8 +203,59 @@ function field(label: string, control: HTMLElement, hint?: string): HTMLElement 
   ]);
 }
 
+/** 分组输入框：聚焦时列出已有分组，也可以直接输入新分组名 */
+function groupCombo(initial: string, groups: string[]): { el: HTMLElement; value: () => string } {
+  const inp = input(initial, '选一个已有分组，或直接输入新分组名');
+  const menu = h('div', { class: 'combo-menu hidden' });
+  const wrap = h('div', { class: 'combo' }, [inp, menu]);
+
+  const hide = (): void => menu.classList.add('hidden');
+  const pick = (v: string): void => {
+    inp.value = v;
+    hide();
+  };
+
+  const open = (): void => {
+    clear(menu);
+    const raw = inp.value.trim();
+    const q = raw.toLowerCase();
+    const list = groups.filter((g) => !q || g.toLowerCase().includes(q));
+    for (const g of list) {
+      menu.append(
+        h('div', {
+          class: `combo-item${g === raw ? ' current' : ''}`,
+          onmousedown: (e: Event) => {
+            e.preventDefault();
+            pick(g);
+          },
+        }, g),
+      );
+    }
+    if (raw && !groups.includes(raw)) {
+      menu.append(
+        h('div', {
+          class: 'combo-item new',
+          onmousedown: (e: Event) => {
+            e.preventDefault();
+            pick(raw);
+          },
+        }, `新建分组「${raw}」`),
+      );
+    }
+    if (!list.length && !raw) {
+      menu.append(h('div', { class: 'combo-empty' }, '还没有分组，直接输入名字即可'));
+    }
+    menu.classList.remove('hidden');
+  };
+
+  inp.addEventListener('focus', open);
+  inp.addEventListener('input', open);
+  inp.addEventListener('blur', () => window.setTimeout(hide, 140));
+  return { el: wrap, value: () => inp.value.trim() };
+}
+
 function input(value: string, placeholder = '', type = 'text'): HTMLInputElement {
-  const el = h('input', { class: 'input', type, placeholder }) as HTMLInputElement;
+  const el = h('input', { class: 'input', type, placeholder, autocomplete: 'off' }) as HTMLInputElement;
   el.value = value;
   return el;
 }
@@ -181,6 +263,7 @@ function input(value: string, placeholder = '', type = 'text'): HTMLInputElement
 export function sessionDialog(
   existing: SessionView | null,
   allSessions: SessionView[],
+  opts?: { autoColor?: boolean },
 ): Promise<SessionInput | null> {
   return new Promise((resolve) => {
     let settled = false;
@@ -194,15 +277,10 @@ export function sessionDialog(
     };
 
     const nameEl = input(existing?.name ?? '', '例如：生产环境 Web');
-    const groupEl = input(existing?.group ?? '', '可选，用于归类');
-    const groupList = h('datalist', { id: 'group-list' });
-    const seen = new Set<string>();
-    for (const s of allSessions) {
-      if (!s.group || seen.has(s.group)) continue;
-      seen.add(s.group);
-      groupList.append(h('option', { value: s.group }));
-    }
-    groupEl.setAttribute('list', 'group-list');
+    const knownGroups = [...new Set(allSessions.map((s) => (s.group || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b, 'zh-CN'),
+    );
+    const group = groupCombo(existing?.group ?? '', knownGroups);
 
     const hostEl = input(existing?.host ?? '', '10.0.0.1 或 example.com');
     const portEl = input(String(existing?.port ?? 22), '22');
@@ -294,11 +372,23 @@ export function sessionDialog(
       hasKeyPass ? h('label', { class: 'chk' }, [showKeyPassChk, h('span', null, '显示')]) : null,
     ]);
 
-    let colorValue = existing?.color || COLORS[0];
-    if (!COLORS.includes(colorValue)) COLORS.push(colorValue);
+    let colorValue = existing?.color ?? (opts?.autoColor ? '' : COLORS[0]);
+    if (colorValue && !COLORS.includes(colorValue)) COLORS.push(colorValue);
     const swatches = h('div', { class: 'swatches' });
     const paintSwatches = (): void => {
       clear(swatches);
+      if (opts?.autoColor) {
+        swatches.append(
+          h('button', {
+            class: `swatch auto${colorValue === '' ? ' active' : ''}`,
+            title: '自动：挑一个用得最少的颜色',
+            onclick: () => {
+              colorValue = '';
+              paintSwatches();
+            },
+          }, '自动'),
+        );
+      }
       for (const c of COLORS) {
         swatches.append(
           h('button', {
@@ -320,14 +410,14 @@ export function sessionDialog(
     const renderRules = (): void => {
       clear(rulesBody);
       if (rules.length === 0) {
-        rulesBody.append(h('div', { class: 'hint' }, '暂无规则。连接后自动启动勾选的规则。'));
+        rulesBody.append(h('div', { class: 'hint' }, '暂无规则。连接时会自动启动打了勾的规则。'));
         return;
       }
       rules.forEach((r, idx) => {
         const type = h('select', { class: 'input mini' }) as HTMLSelectElement;
         type.append(
-          h('option', { value: 'local' }, '本地'),
-          h('option', { value: 'remote' }, '远程'),
+          h('option', { value: 'local' }, '本地转发'),
+          h('option', { value: 'remote' }, '远程转发'),
           h('option', { value: 'socks' }, 'SOCKS5'),
         );
         type.value = r.type;
@@ -336,18 +426,22 @@ export function sessionDialog(
           renderRules();
         };
 
-        const lh = input(r.listenHost || '127.0.0.1', '127.0.0.1');
+        const lh = input(r.listenHost || '127.0.0.1', '本机监听地址');
         lh.className = 'input mini w-host';
+        lh.title = '在你电脑上监听哪个地址，一般 127.0.0.1';
         lh.oninput = () => (r.listenHost = lh.value);
-        const lp = input(String(r.listenPort || ''), '端口');
+        const lp = input(String(r.listenPort || ''), '本机端口');
         lp.className = 'input mini w-port';
+        lp.title = '在你电脑上开的端口，比如 13306';
         lp.oninput = () => (r.listenPort = Number(lp.value) || 0);
 
-        const dh = input(r.destHost || '', '目标地址');
+        const dh = input(r.destHost || '', '目标地址（服务器侧解析）');
         dh.className = 'input mini w-host';
+        dh.title = '由服务器去连的地址：127.0.0.1 指服务器自己，也可以是内网其它机器';
         dh.oninput = () => (r.destHost = dh.value);
-        const dp = input(String(r.destPort || ''), '端口');
+        const dp = input(String(r.destPort || ''), '目标端口');
         dp.className = 'input mini w-port';
+        dp.title = '服务器那边要连的端口，比如 MySQL 3306';
         dp.oninput = () => (r.destPort = Number(dp.value) || 0);
 
         const enabled = h('input', { type: 'checkbox' }) as HTMLInputElement;
@@ -355,10 +449,10 @@ export function sessionDialog(
         enabled.onchange = () => (r.enabled = enabled.checked);
 
         rulesBody.append(
-          h('div', { class: 'rule-row' }, [
+          h('div', { class: 'fwd-row' }, [
             type,
             h('div', { class: 'rule-addr' }, [lh, lp]),
-            r.type === 'socks' ? h('span', { class: 'rule-arrow muted' }, '（本地起 SOCKS5）') : h('span', { class: 'rule-arrow' }, '→'),
+            r.type === 'socks' ? h('span', { class: 'rule-arrow muted' }, '（本机开 SOCKS5）') : h('span', { class: 'rule-arrow' }, '→'),
             r.type === 'socks' ? null : h('div', { class: 'rule-addr' }, [dh, dp]),
             h('label', { class: 'chk' }, [enabled, h('span', null, '启用')]),
             h('button', {
@@ -401,8 +495,7 @@ export function sessionDialog(
     const body = h('div', { class: 'session-form' }, [
       h('div', { class: 'form-grid' }, [
         field('名称', nameEl),
-        field('分组', groupEl),
-        groupList,
+        field('分组', group.el),
         field('主机', hostEl),
         field('端口', portEl),
         field('用户名', userEl),
@@ -411,6 +504,7 @@ export function sessionDialog(
       ]),
       authBlock,
       h('div', { class: 'section-title' }, '端口转发'),
+      h('div', { class: 'hint fwd-hint' }, '本机端口 = 你电脑上监听的端口；目标地址是服务器去连的地址，127.0.0.1 指服务器自己。'),
       rulesBody,
       addRule,
     ]);
@@ -430,7 +524,7 @@ export function sessionDialog(
           id: existing?.id ?? '',
           kind: 'ssh',
           name: nameEl.value.trim(),
-          group: groupEl.value.trim(),
+          group: group.value(),
           host,
           port,
           user: userEl.value.trim() || 'root',

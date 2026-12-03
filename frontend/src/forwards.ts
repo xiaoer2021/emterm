@@ -38,12 +38,15 @@ export function forwardsDialog(termId: string, sessionIn: SessionView): void {
 
   const listenPort = h('input', { class: 'input', type: 'number', min: '1', max: '65535' }) as HTMLInputElement;
   listenPort.value = '13306';
-  const destHost = h('input', { class: 'input', placeholder: '目标主机（默认 127.0.0.1）' }) as HTMLInputElement;
+  const destHost = h('input', {
+    class: 'input',
+    placeholder: '127.0.0.1 = 服务器自己',
+  }) as HTMLInputElement;
   const destPort = h('input', { class: 'input', type: 'number', min: '1', max: '65535' }) as HTMLInputElement;
   destPort.value = '3306';
 
   const destBox = h('div', { class: 'fwd-fields' }, [
-    h('label', { class: 'fwd-field' }, [h('span', null, '目标主机'), destHost]),
+    h('label', { class: 'fwd-field' }, [h('span', null, '目标地址（服务器侧解析）'), destHost]),
     h('label', { class: 'fwd-field narrow' }, [h('span', null, '目标端口'), destPort]),
   ]);
 
@@ -108,7 +111,7 @@ export function forwardsDialog(termId: string, sessionIn: SessionView): void {
   const form = h('div', { class: 'fwd-form' }, [
     h('div', { class: 'fwd-form-row' }, [
       h('label', { class: 'fwd-field' }, [h('span', null, '类型'), typeSel]),
-      h('label', { class: 'fwd-field narrow' }, [h('span', null, typeSel.value === 'socks' ? '本机端口' : '本机端口'), listenPort]),
+      h('label', { class: 'fwd-field narrow' }, [h('span', null, '本机端口（你电脑）'), listenPort]),
     ]),
     destBox,
     presetBar,
@@ -116,11 +119,11 @@ export function forwardsDialog(termId: string, sessionIn: SessionView): void {
   ]);
 
   const help = h('div', { class: 'fwd-help' }, [
-    h('div', { class: 'fwd-help-title' }, '怎么用'),
-    h('div', { class: 'fwd-help-line' }, '· 本地转发：把服务器上的端口搬到本机。例：服务器内网 MySQL 只监听 127.0.0.1:3306，填 本机 13306 → 127.0.0.1:3306，然后在本地用 Navicat 连 127.0.0.1:13306。'),
-    h('div', { class: 'fwd-help-line' }, '· 远程转发：反过来，让服务器那侧能访问你本机的服务（服务器 -R）。'),
-    h('div', { class: 'fwd-help-line' }, '· SOCKS5：本机开一个代理端口，浏览器设置成它，等于从服务器出口上网、访问服务器内网。'),
-    h('div', { class: 'fwd-help-line dim' }, '流量全部走当前这条 SSH 连接，服务器防火墙不用改。'),
+    h('div', { class: 'fwd-help-title' }, '怎么填'),
+    h('div', { class: 'fwd-help-line' }, '· 本机端口：在你自己的电脑上开的端口，比如 13306。'),
+    h('div', { class: 'fwd-help-line' }, '· 目标地址：由这台服务器去连的地址，不是你的电脑。填 127.0.0.1 就是服务器自己；填 192.168.1.5 就是服务器所在内网的某台机器。'),
+    h('div', { class: 'fwd-help-line strong' }, '例子：服务器上的 MySQL 只监听 127.0.0.1:3306（只有服务器本机能连），就填 本机 13306 → 127.0.0.1:3306，然后本机用 Navicat 连 127.0.0.1:13306。'),
+    h('div', { class: 'fwd-help-line dim' }, '流量走当前这条 SSH 连接，服务器防火墙不用改；远程转发方向相反，SOCKS5 是本机开一个代理端口。'),
   ]);
 
   const body = h('div', {}, [help, h('div', { class: 'fwd-sep' }), listEl, form]);

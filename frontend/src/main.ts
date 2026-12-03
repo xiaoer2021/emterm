@@ -5,6 +5,7 @@ import {
   onEvent,
   type AppInfo,
   type MonitorEvent,
+  type SessionInput,
   type SessionView,
   type Settings,
   type TermDataEvent,
@@ -28,7 +29,7 @@ import { openSessionPalette } from './palette';
 import { openHighlightSettings } from './highlight-dialog';
 import { autoCheckUpdate, onUpdateState, openUpdateDialog } from './update';
 import { recentHistory, setHistoryScope } from './history';
-import { sessionDialog, Sidebar } from './sessions';
+import { leastUsedColor, sessionDialog, Sidebar } from './sessions';
 import { settingsDialog } from './settings';
 import { b64ToBytes, TermView } from './terminal';
 import { isDarkTheme, themeByName } from './themes';
@@ -210,6 +211,7 @@ function buildLayout(): void {
     onEdit: (s) => void editSession(s),
     onDelete: (s) => void deleteSession(s),
     onDuplicate: (s) => void duplicateSession(s),
+    onMove: (s, group) => void moveSession(s, group),
     onNew: () => void newSession(),
   });
 
@@ -223,7 +225,7 @@ function buildLayout(): void {
         onclick: () => openTransferForActive(),
       }, [
         glyphIcon('M4.5 2.5v9M4.5 11.5L2.2 9.2M4.5 11.5l2.3-2.3M11.5 13.5v-9M11.5 4.5l2.3 2.3M11.5 4.5L9.2 6.8'),
-        h('span', null, '传输'),
+        h('span', null, '文件传输'),
       ]),
       h('button', {
         class: 'tab-act wide',
@@ -231,7 +233,7 @@ function buildLayout(): void {
         onclick: () => void openForwards(),
       }, [
         glyphIcon('M2.5 4.5h3.5a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h3.5M11.5 9.5 14 11.5l-2.5 2'),
-        h('span', null, '转发'),
+        h('span', null, '端口转发'),
       ]),
       h('div', { class: 'tab-act-sep' }),
       h('button', { class: 'tab-act', title: '左右分屏（会话组）', onclick: () => void toggleGroup('h') }, [
@@ -293,13 +295,13 @@ function buildLayout(): void {
     ),
     railBtn(
       'M4.5 2.5v9M4.5 11.5L2.2 9.2M4.5 11.5l2.3-2.3M11.5 13.5v-9M11.5 4.5l2.3 2.3M11.5 4.5L9.2 6.8',
-      '传输',
+      '文件传输',
       '文件传输 (Ctrl+Shift+F)',
       () => openTransferForActive(),
     ),
     railBtn(
       'M2.5 4.5h3.5a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h3.5M11.5 9.5 14 11.5l-2.5 2',
-      '转发',
+      '端口转发',
       '端口转发',
       () => void openForwards(),
     ),
@@ -328,10 +330,10 @@ function buildLayout(): void {
       ui.statusZoom,
       ui.statusRule,
       ui.statusHistory,
-      h('div', { class: 'spacer' }),
-      ui.statusRight,
       settingsBtn,
       aboutBtn,
+      h('div', { class: 'spacer' }),
+      ui.statusRight,
     ]),
   );
 
@@ -1155,25 +1157,60 @@ async function reloadSessions(): Promise<void> {
 }
 
 async function newSession(): Promise<void> {
-  const input = await sessionDialog(null, state.sessions);
+  const autoColor = !state.settings?.disableAutoColor;
+  const input = await sessionDialog(null, state.sessions, { autoColor });
   if (!input) return;
+  if (!input.color) input.color = leastUsedColor(state.sessions.map((x) => x.color));
   const saved = await api.saveSession(input);
   await reloadSessions();
   await connectSession(saved);
 }
 
 async function editSession(s: SessionView): Promise<void> {
-  const input = await sessionDialog(s, state.sessions);
+  const input = await sessionDialog(s, state.sessions, { autoColor: !state.settings?.disableAutoColor });
   if (!input) return;
+  if (!input.color) input.color = leastUsedColor(state.sessions.map((x) => x.color).filter((c) => c !== s.color));
   await api.saveSession(input);
   await reloadSessions();
 }
 
 async function duplicateSession(s: SessionView): Promise<void> {
-  const input = await sessionDialog({ ...s, name: `${s.name} 副本`, id: '' }, state.sessions);
-  if (!input) return;
-  await api.saveSession(input);
-  await reloadSessions();
+  try {
+    const cp = await api.duplicateSession(s.id);
+    await reloadSessions();
+    toast(`已复制为「${cp.name}」`, 'ok');
+  } catch (e) {
+    toast(String(e), 'error');
+  }
+}
+
+/** 右键「移动到分组」：只改分组的快捷保存 */
+async function moveSession(s: SessionView, group: string): Promise<void> {
+  try {
+    await api.saveSession({
+      id: s.id,
+      kind: s.kind,
+      name: s.name,
+      group,
+      host: s.host,
+      port: s.port,
+      user: s.user,
+      auth: s.auth,
+      password: '',
+      keyPath: s.keyPath,
+      keyPass: '',
+      color: s.color,
+      forwards: s.forwards ?? [],
+      vncHost: s.vncHost ?? '',
+      vncPort: s.vncPort ?? 0,
+      vncPass: '',
+      vncAuto: s.vncAuto ?? '',
+    } as SessionInput);
+    await reloadSessions();
+    toast(group ? `已移动到「${group}」` : '已移出分组', 'ok');
+  } catch (e) {
+    toast(String(e), 'error');
+  }
 }
 
 async function deleteSession(s: SessionView): Promise<void> {

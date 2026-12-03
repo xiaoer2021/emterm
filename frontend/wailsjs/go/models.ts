@@ -555,6 +555,7 @@ export namespace store {
 	    disableRestoreTabs: boolean;
 	    disableAutoDesktop: boolean;
 	    disableUpdateCheck: boolean;
+	    disableAutoColor: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -582,6 +583,7 @@ export namespace store {
 	        this.disableRestoreTabs = source["disableRestoreTabs"];
 	        this.disableAutoDesktop = source["disableAutoDesktop"];
 	        this.disableUpdateCheck = source["disableUpdateCheck"];
+	        this.disableAutoColor = source["disableAutoColor"];
 	    }
 	}
 
