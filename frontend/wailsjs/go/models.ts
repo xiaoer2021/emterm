@@ -282,6 +282,24 @@ export namespace main {
 	        this.error = source["error"];
 	    }
 	}
+	export class WindowBounds {
+	    x: number;
+	    y: number;
+	    w: number;
+	    h: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new WindowBounds(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.w = source["w"];
+	        this.h = source["h"];
+	    }
+	}
 	export class WindowHint {
 	    w: number;
 	    h: number;

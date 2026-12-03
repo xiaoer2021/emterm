@@ -343,6 +343,9 @@ export const api = {
   setWindowSize: (w: number, h: number) => app().SetWindowSize(w, h) as Promise<void>,
   saveWindowSize: () => app().SaveWindowSize() as Promise<void>,
   setEnglishInput: (on: boolean) => app().SetEnglishInput(on) as Promise<void>,
+  windowBounds: () => app().WindowBounds() as Promise<{ x: number; y: number; w: number; h: number }>,
+  setWindowBounds: (x: number, y: number, w: number, h: number) =>
+    app().SetWindowBounds(x, y, w, h) as Promise<void>,
 
   listSessions: () => app().ListSessions() as Promise<SessionView[]>,
   saveSession: (s: SessionInput) => app().SaveSession(s) as Promise<SessionView>,

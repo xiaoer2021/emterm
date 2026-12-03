@@ -142,6 +142,10 @@ export function SetEnglishInput(arg1) {
   return window['go']['main']['App']['SetEnglishInput'](arg1);
 }
 
+export function SetWindowBounds(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SetWindowBounds'](arg1, arg2, arg3, arg4);
+}
+
 export function SetWindowSize(arg1, arg2) {
   return window['go']['main']['App']['SetWindowSize'](arg1, arg2);
 }
@@ -196,6 +200,10 @@ export function UploadPaths(arg1, arg2, arg3) {
 
 export function Version() {
   return window['go']['main']['App']['Version']();
+}
+
+export function WindowBounds() {
+  return window['go']['main']['App']['WindowBounds']();
 }
 
 export function WindowHint() {

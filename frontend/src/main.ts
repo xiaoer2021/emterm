@@ -613,20 +613,84 @@ async function createGroup(dir: 'h' | 'v', sessionIds: string[]): Promise<void> 
   toast(`${state.groups[state.groups.length - 1].name} 已创建：${termIds.length} 个终端并排显示`, 'info');
 }
 
-/** 分屏时隐藏工具面板，避免挡住右侧终端 */
+/** 工具面板宽度（CSS px），和样式里的 .tools-host width 保持一致 */
+const TOOLS_W = 380;
+
+/** 打开工具面板前把窗口加宽，保证终端宽度不变；放不下就返回 false（退回停靠） */
+let grownFrom: { x: number; y: number; w: number; h: number } | null = null;
+
+async function growForPanel(): Promise<void> {
+  if (grownFrom) return;
+  try {
+    const maximised = await window.runtime.WindowIsMaximised?.();
+    if (maximised) return; // 最大化时没法再变宽
+    const b = await api.windowBounds();
+    if (!b || b.w <= 0 || b.h <= 0) return;
+    const availW = window.screen.availWidth;
+    const roomRight = availW - (b.x + b.w);
+    if (roomRight >= TOOLS_W) {
+      await api.setWindowBounds(b.x, b.y, b.w + TOOLS_W, b.h);
+    } else if (b.x >= TOOLS_W - roomRight) {
+      const shift = TOOLS_W - roomRight;
+      await api.setWindowBounds(b.x - shift, b.y, b.w + TOOLS_W, b.h);
+    } else {
+      return; // 右边和左边都没空间，保持停靠
+    }
+    grownFrom = b;
+  } catch {
+    /* ignore */
+  }
+}
+
+async function shrinkForPanel(): Promise<void> {
+  const b = grownFrom;
+  if (!b) return;
+  grownFrom = null;
+  try {
+    await api.setWindowBounds(b.x, b.y, b.w, b.h);
+  } catch {
+    /* ignore */
+  }
+}
+
 function syncToolsVisibility(): void {
   const grouped = !!groupOf(state.activeId);
   const desktop = activeTab()?.kind === 'desktop';
   const on = state.toolsOpen && !grouped && !desktop;
-  ui.toolsHost?.classList.toggle('open', on);
-  if (!on) {
+  const host = ui.toolsHost;
+  if (!host) return;
+  const wasOpen = host.classList.contains('open');
+
+  const refitAll = (): void => {
+    for (const x of state.tabs) {
+      if (x.pane.classList.contains('active')) x.view?.refit();
+    }
+  };
+
+  if (on && !wasOpen) {
+    // 先把窗口加宽，再把面板插进去——这样终端宽度不变
+    void growForPanel().then(() => {
+      host.classList.add('open');
+      const tab = activeTab();
+      if (tab) showToolsFor(tab);
+      refitAll();
+    });
+    return;
+  }
+
+  if (!on && wasOpen) {
+    host.classList.remove('open');
     for (const x of state.tabs) x.tools?.stop();
+    void shrinkForPanel().then(refitAll);
+    return;
   }
-  const tab = activeTab();
-  if (on && tab) showToolsFor(tab);
-  for (const x of state.tabs) {
-    if (x.pane.classList.contains('active')) x.view?.refit();
+
+  if (on) {
+    host.classList.add('open');
+    const tab = activeTab();
+    if (tab) showToolsFor(tab);
   }
+  refitAll();
 }
 let immersiveOn = false;
 function toggleImmersive(): void {
@@ -660,9 +724,7 @@ function toggleTools(next?: boolean): void {
   const want = next ?? (tab && tab.alive ? !state.toolsOpen : true);
   if (!want) {
     state.toolsOpen = false;
-    ui.toolsHost?.classList.remove('open');
-    for (const x of state.tabs) x.tools?.stop();
-    tab?.view?.refit();
+    syncToolsVisibility();
     return;
   }
   if (!tab || !tab.alive) {
@@ -670,9 +732,7 @@ function toggleTools(next?: boolean): void {
     return;
   }
   state.toolsOpen = true;
-  ui.toolsHost?.classList.add('open');
-  showToolsFor(tab);
-  tab.view?.refit();
+  syncToolsVisibility();
 }
 
 function showToolsFor(tab: Tab): void {
@@ -1396,6 +1456,8 @@ async function boot(): Promise<void> {
   window.addEventListener('resize', () => {
     if (winTimer) window.clearTimeout(winTimer);
     winTimer = window.setTimeout(() => {
+      // 工具面板撑开的尺寸不算用户尺寸，关了面板会还原
+      if (grownFrom) return;
       void api.saveWindowSize().catch(() => undefined);
     }, 900);
   });

@@ -15,7 +15,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.1.0"
+const appVersion = "0.2.0"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -205,6 +205,13 @@ type WindowHint struct {
 	H int `json:"h"`
 }
 
+type WindowBounds struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
 func (a *App) WindowHint() WindowHint {
 	if a.store == nil {
 		return WindowHint{}
@@ -220,6 +227,25 @@ func (a *App) SetWindowSize(w, h int) {
 	}
 	runtime.WindowSetSize(a.ctx, w, h)
 	runtime.WindowCenter(a.ctx)
+}
+
+// WindowBounds 返回窗口位置与大小（逻辑像素）。
+func (a *App) WindowBounds() WindowBounds {
+	if a.ctx == nil {
+		return WindowBounds{}
+	}
+	x, y := runtime.WindowGetPosition(a.ctx)
+	w, h := runtime.WindowGetSize(a.ctx)
+	return WindowBounds{X: x, Y: y, W: w, H: h}
+}
+
+// SetWindowBounds 同时设置位置与大小。
+func (a *App) SetWindowBounds(x, y, w, h int) {
+	if a.ctx == nil || w < 600 || h < 400 {
+		return
+	}
+	runtime.WindowSetSize(a.ctx, w, h)
+	runtime.WindowSetPosition(a.ctx, x, y)
 }
 
 func (a *App) SaveWindowSize() {

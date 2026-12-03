@@ -74,6 +74,8 @@ export function ScanLargeFiles(arg1:string,arg2:string,arg3:number,arg4:number):
 
 export function SetEnglishInput(arg1:boolean):Promise<void>;
 
+export function SetWindowBounds(arg1:number,arg2:number,arg3:number,arg4:number):Promise<void>;
+
 export function SetWindowSize(arg1:number,arg2:number):Promise<void>;
 
 export function SftpHome(arg1:string):Promise<string>;
@@ -101,6 +103,8 @@ export function TrustHost(arg1:string):Promise<void>;
 export function UploadPaths(arg1:string,arg2:Array<string>,arg3:string):Promise<void>;
 
 export function Version():Promise<string>;
+
+export function WindowBounds():Promise<main.WindowBounds>;
 
 export function WindowHint():Promise<main.WindowHint>;
 
