@@ -1,0 +1,461 @@
+import type { ForwardRule, SessionInput, SessionView } from './api';
+import { api } from './api';
+import { h, clear } from './dom';
+import { confirmDialog, contextMenu, openModal, toast } from './modal';
+
+export interface SidebarHandlers {
+  onConnect: (s: SessionView) => void;
+  onEdit: (s: SessionView) => void;
+  onDelete: (s: SessionView) => void;
+  onDuplicate: (s: SessionView) => void;
+  onNew: () => void;
+}
+
+export class Sidebar {
+  private listEl: HTMLElement;
+  private handlers: SidebarHandlers;
+  private sessions: SessionView[] = [];
+  private query = '';
+  private active = new Set<string>();
+  private selected = '';
+  private visible: SessionView[] = [];
+
+  constructor(root: HTMLElement, handlers: SidebarHandlers) {
+    this.handlers = handlers;
+
+    this.listEl = h('div', { class: 'session-list', tabindex: '0' });
+    this.listEl.addEventListener('keydown', (e) => this.onKey(e));
+
+    const newBtn = h('button', {
+      class: 'btn primary new-session-btn',
+      title: '新建会话 (Ctrl+Shift+T)',
+      onclick: () => handlers.onNew(),
+    }, [h('span', { class: 'plus' }, '＋'), h('span', null, '新建会话')]);
+
+    root.append(
+      h('div', { class: 'sidebar-head' }, [h('span', { class: 'sidebar-title' }, '会话'), newBtn]),
+      this.listEl,
+    );
+  }
+
+  setQuery(q: string): void {
+    this.query = q.trim().toLowerCase();
+    this.render();
+  }
+
+  setActive(ids: Set<string>): void {
+    this.active = ids;
+    this.render();
+  }
+
+  setSessions(list: SessionView[]): void {
+    this.sessions = list;
+    this.render();
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      this.move(e.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const s = this.visible.find((x) => x.id === this.selected);
+      if (s) this.handlers.onConnect(s);
+    }
+  }
+
+  private move(delta: number): void {
+    if (this.visible.length === 0) return;
+    const idx = this.visible.findIndex((s) => s.id === this.selected);
+    const next = idx < 0 ? 0 : Math.max(0, Math.min(this.visible.length - 1, idx + delta));
+    this.selected = this.visible[next].id;
+    this.render();
+    const el = this.listEl.querySelector('.session-item.selected');
+    if (el) (el as HTMLElement).scrollIntoView({ block: 'nearest' });
+  }
+
+  render(): void {
+    clear(this.listEl);
+    this.visible = [];
+
+    const filtered = this.query
+      ? this.sessions.filter((s) =>
+          `${s.name} ${s.host} ${s.user} ${s.group}`.toLowerCase().includes(this.query),
+        )
+      : this.sessions;
+
+    if (filtered.length === 0) {
+      this.listEl.append(
+        h('div', { class: 'sidebar-empty' }, this.query ? '没有匹配的会话' : '还没有会话，点右上角 ＋ 新建'),
+      );
+      return;
+    }
+
+    const groups = new Map<string, SessionView[]>();
+    for (const s of filtered) {
+      const g = s.group || '未分组';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g)!.push(s);
+    }
+    const names = [...groups.keys()].sort((a, b) => {
+      if (a === '未分组') return 1;
+      if (b === '未分组') return -1;
+      return a.localeCompare(b, 'zh-CN');
+    });
+
+    for (const g of names) {
+      this.listEl.append(h('div', { class: 'session-group' }, g));
+      for (const s of groups.get(g)!) {
+        this.visible.push(s);
+        this.listEl.append(this.item(s));
+      }
+    }
+  }
+
+  private item(s: SessionView): HTMLElement {
+    const connected = this.active.has(s.id);
+    const el = h('div', {
+      class: `session-item${this.selected === s.id ? ' selected' : ''}${connected ? ' connected' : ''}`,
+      style: `--session-color:${s.color || '#5b9dff'}`,
+      title: `${s.user}@${s.host}:${s.port}`,
+      onclick: () => {
+        this.selected = s.id;
+        this.render();
+        this.listEl.focus();
+      },
+      ondblclick: () => this.handlers.onConnect(s),
+      oncontextmenu: (e: Event) => {
+        const me = e as MouseEvent;
+        me.preventDefault();
+        this.selected = s.id;
+        this.render();
+        contextMenu(me.clientX, me.clientY, [
+          { label: '连接', onClick: () => this.handlers.onConnect(s) },
+          { label: '编辑…', onClick: () => this.handlers.onEdit(s) },
+          { label: '复制会话', onClick: () => this.handlers.onDuplicate(s) },
+          'sep',
+          { label: '删除', danger: true, onClick: () => this.handlers.onDelete(s) },
+        ]);
+      },
+    }, [
+      h('span', { class: 'dot', style: `background:${s.color || '#5b9dff'}` }),
+      h('div', { class: 'session-main' }, [
+        h('div', { class: 'session-name' }, [s.name]),
+        h('div', { class: 'session-sub' }, `${s.user}@${s.host}:${s.port}`),
+      ]),
+      connected
+        ? h('span', { class: 'session-live' }, '已连接')
+        : h('button', {
+            class: 'session-go',
+            title: '连接',
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              this.handlers.onConnect(s);
+            },
+          }, '▶'),
+    ]);
+    return el;
+  }
+}
+
+/* ---------------- session editor ---------------- */
+
+const COLORS = ['#5b9dff', '#7fd88f', '#e6c07b', '#f07178', '#c792ea', '#5fd7d7', '#8b93a7'];
+
+function field(label: string, control: HTMLElement, hint?: string): HTMLElement {
+  return h('div', { class: 'field' }, [
+    h('label', null, label),
+    control,
+    hint ? h('div', { class: 'hint' }, hint) : null,
+  ]);
+}
+
+function input(value: string, placeholder = '', type = 'text'): HTMLInputElement {
+  const el = h('input', { class: 'input', type, placeholder }) as HTMLInputElement;
+  el.value = value;
+  return el;
+}
+
+export function sessionDialog(
+  existing: SessionView | null,
+  allSessions: SessionView[],
+): Promise<SessionInput | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let closing = false;
+
+    const finish = (v: SessionInput | null): void => {
+      if (settled) return;
+      settled = true;
+      handle.close();
+      resolve(v);
+    };
+
+    const nameEl = input(existing?.name ?? '', '例如：生产环境 Web');
+    const groupEl = input(existing?.group ?? '', '可选，用于归类');
+    const groupList = h('datalist', { id: 'group-list' });
+    const seen = new Set<string>();
+    for (const s of allSessions) {
+      if (!s.group || seen.has(s.group)) continue;
+      seen.add(s.group);
+      groupList.append(h('option', { value: s.group }));
+    }
+    groupEl.setAttribute('list', 'group-list');
+
+    const hostEl = input(existing?.host ?? '', '10.0.0.1 或 example.com');
+    const portEl = input(String(existing?.port ?? 22), '22');
+    const userEl = input(existing?.user ?? 'root', 'root');
+    const authEl = h('select', { class: 'input' }) as HTMLSelectElement;
+    authEl.append(h('option', { value: 'password' }, '密码'), h('option', { value: 'key' }, '私钥'));
+    authEl.value = existing?.auth ?? 'password';
+
+    const passEl = input('', existing?.hasPassword ? '已保存，留空则不修改' : '登录密码', 'password');
+    const keyEl = input(existing?.keyPath ?? '', 'C:\\Users\\you\\.ssh\\id_ed25519');
+    const keyPassEl = input('', existing?.hasKeyPass ? '已保存，留空则不修改' : '私钥口令（没有则留空）', 'password');
+
+    let hasPassword = existing?.hasPassword ?? false;
+    let hasKeyPass = existing?.hasKeyPass ?? false;
+
+    const browseBtn = h('button', {
+      class: 'btn',
+      onclick: async () => {
+        const p = await window.go.main.App.PickFile('选择私钥文件') as string;
+        if (p) keyEl.value = p;
+      },
+    }, '浏览…');
+
+    const showPassChk = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    showPassChk.disabled = !hasPassword;
+    const clearPassBtn = h('button', {
+      class: 'btn link',
+      onclick: async () => {
+        if (!existing) return;
+        if (!(await confirmDialog('清除密码', '确定删除该会话已保存的密码？', { danger: true }))) return;
+        await api.clearSecret(existing.id, 'password');
+        hasPassword = false;
+        showPassChk.checked = false;
+        showPassChk.disabled = true;
+        passEl.value = '';
+        passEl.type = 'password';
+        passEl.placeholder = '未保存';
+        toast('已清除保存的密码', 'ok');
+      },
+    }, '清除');
+
+    showPassChk.addEventListener('change', async () => {
+      if (!existing) return;
+      if (showPassChk.checked) {
+        try {
+          const pw = await api.getSecret(existing.id, 'password');
+          passEl.value = pw;
+          passEl.type = 'text';
+        } catch (e) {
+          showPassChk.checked = false;
+          toast(String(e), 'error');
+        }
+      } else {
+        passEl.value = '';
+        passEl.type = 'password';
+        passEl.placeholder = '已保存，留空则不修改';
+      }
+    });
+
+    const showKeyPassChk = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    showKeyPassChk.disabled = !hasKeyPass;
+    showKeyPassChk.addEventListener('change', async () => {
+      if (!existing) return;
+      if (showKeyPassChk.checked) {
+        try {
+          const pw = await api.getSecret(existing.id, 'keyPass');
+          keyPassEl.value = pw;
+          keyPassEl.type = 'text';
+        } catch (e) {
+          showKeyPassChk.checked = false;
+          toast(String(e), 'error');
+        }
+      } else {
+        keyPassEl.value = '';
+        keyPassEl.type = 'password';
+        keyPassEl.placeholder = '已保存，留空则不修改';
+      }
+    });
+
+    const passRow = h('div', { class: 'row-inline' }, [
+      passEl,
+      hasPassword
+        ? h('label', { class: 'chk' }, [showPassChk, h('span', null, '显示')])
+        : null,
+      hasPassword ? clearPassBtn : null,
+    ]);
+    const keyPassRow = h('div', { class: 'row-inline' }, [
+      keyPassEl,
+      hasKeyPass ? h('label', { class: 'chk' }, [showKeyPassChk, h('span', null, '显示')]) : null,
+    ]);
+
+    let colorValue = existing?.color || COLORS[0];
+    if (!COLORS.includes(colorValue)) COLORS.push(colorValue);
+    const swatches = h('div', { class: 'swatches' });
+    const paintSwatches = (): void => {
+      clear(swatches);
+      for (const c of COLORS) {
+        swatches.append(
+          h('button', {
+            class: `swatch${c === colorValue ? ' active' : ''}`,
+            style: `background:${c}`,
+            title: c,
+            onclick: () => {
+              colorValue = c;
+              paintSwatches();
+            },
+          }),
+        );
+      }
+    };
+    paintSwatches();
+
+    const rules: ForwardRule[] = (existing?.forwards ?? []).map((r) => ({ ...r }));
+    const rulesBody = h('div', { class: 'rules' });
+    const renderRules = (): void => {
+      clear(rulesBody);
+      if (rules.length === 0) {
+        rulesBody.append(h('div', { class: 'hint' }, '暂无规则。连接后自动启动勾选的规则。'));
+        return;
+      }
+      rules.forEach((r, idx) => {
+        const type = h('select', { class: 'input mini' }) as HTMLSelectElement;
+        type.append(
+          h('option', { value: 'local' }, '本地'),
+          h('option', { value: 'remote' }, '远程'),
+          h('option', { value: 'socks' }, 'SOCKS5'),
+        );
+        type.value = r.type;
+        type.onchange = () => {
+          r.type = type.value as ForwardRule['type'];
+          renderRules();
+        };
+
+        const lh = input(r.listenHost || '127.0.0.1', '127.0.0.1');
+        lh.className = 'input mini w-host';
+        lh.oninput = () => (r.listenHost = lh.value);
+        const lp = input(String(r.listenPort || ''), '端口');
+        lp.className = 'input mini w-port';
+        lp.oninput = () => (r.listenPort = Number(lp.value) || 0);
+
+        const dh = input(r.destHost || '', '目标地址');
+        dh.className = 'input mini w-host';
+        dh.oninput = () => (r.destHost = dh.value);
+        const dp = input(String(r.destPort || ''), '端口');
+        dp.className = 'input mini w-port';
+        dp.oninput = () => (r.destPort = Number(dp.value) || 0);
+
+        const enabled = h('input', { type: 'checkbox' }) as HTMLInputElement;
+        enabled.checked = r.enabled;
+        enabled.onchange = () => (r.enabled = enabled.checked);
+
+        rulesBody.append(
+          h('div', { class: 'rule-row' }, [
+            type,
+            h('div', { class: 'rule-addr' }, [lh, lp]),
+            r.type === 'socks' ? h('span', { class: 'rule-arrow muted' }, '（本地起 SOCKS5）') : h('span', { class: 'rule-arrow' }, '→'),
+            r.type === 'socks' ? null : h('div', { class: 'rule-addr' }, [dh, dp]),
+            h('label', { class: 'chk' }, [enabled, h('span', null, '启用')]),
+            h('button', {
+              class: 'btn icon danger',
+              title: '删除规则',
+              onclick: () => {
+                rules.splice(idx, 1);
+                renderRules();
+              },
+            }, '✕'),
+          ]),
+        );
+      });
+    };
+    renderRules();
+
+    const addRule = h('button', {
+      class: 'btn',
+      onclick: () => {
+        rules.push({ type: 'local', listenHost: '127.0.0.1', listenPort: 0, destHost: '', destPort: 0, enabled: true });
+        renderRules();
+      },
+    }, '＋ 添加转发规则');
+
+    const authBlock = h('div', { class: 'auth-block' });
+    const renderAuth = (): void => {
+      clear(authBlock);
+      if (authEl.value === 'key') {
+        authBlock.append(
+          field('私钥文件', h('div', { class: 'row-inline' }, [keyEl, browseBtn])),
+          field('私钥口令', keyPassRow),
+        );
+      } else {
+        authBlock.append(field('密码', passRow));
+      }
+    };
+    authEl.onchange = renderAuth;
+    renderAuth();
+
+    const body = h('div', { class: 'session-form' }, [
+      h('div', { class: 'form-grid' }, [
+        field('名称', nameEl),
+        field('分组', groupEl),
+        groupList,
+        field('主机', hostEl),
+        field('端口', portEl),
+        field('用户名', userEl),
+        field('认证方式', authEl),
+        field('标记颜色', swatches),
+      ]),
+      authBlock,
+      h('div', { class: 'section-title' }, '端口转发'),
+      rulesBody,
+      addRule,
+    ]);
+
+    const cancel = h('button', { class: 'btn', onclick: () => finish(null) }, '取消');
+    const save = h('button', {
+      class: 'btn primary',
+      onclick: () => {
+        const host = hostEl.value.trim();
+        if (!host) {
+          toast('请填写主机地址', 'error');
+          hostEl.focus();
+          return;
+        }
+        const port = Number(portEl.value) || 22;
+        const input2: SessionInput = {
+          id: existing?.id ?? '',
+          kind: 'ssh',
+          name: nameEl.value.trim(),
+          group: groupEl.value.trim(),
+          host,
+          port,
+          user: userEl.value.trim() || 'root',
+          auth: authEl.value as 'password' | 'key',
+          password: passEl.value,
+          keyPath: keyEl.value.trim(),
+          keyPass: keyPassEl.value,
+          color: colorValue,
+          forwards: rules,
+        };
+        finish(input2);
+      },
+    }, existing ? '保存' : '创建');
+
+    const handle = openModal({
+      title: existing ? '编辑会话' : '新建会话',
+      body,
+      footer: [cancel, save],
+      width: 720,
+      onClose: () => {
+        if (!closing && !settled) {
+          closing = true;
+        }
+        finish(null);
+      },
+    });
+  });
+}

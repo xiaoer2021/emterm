@@ -1,0 +1,303 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// updateRepo 是发布版本的 GitHub 仓库（owner/name）。
+// 发布时可以用 -ldflags "-X main.updateRepo=someone/emterm" 覆盖。
+var updateRepo = "xiaoer2021/emterm"
+
+// UpdateInfo 是检查更新的结果。
+type UpdateInfo struct {
+	Current     string `json:"current"`
+	Latest      string `json:"latest"`
+	HasUpdate   bool   `json:"hasUpdate"`
+	Notes       string `json:"notes"`
+	PublishedAt string `json:"publishedAt"`
+	PageURL     string `json:"pageUrl"`
+	AssetURL    string `json:"assetUrl"`
+	AssetName   string `json:"assetName"`
+	Size        int64  `json:"size"`
+	Error       string `json:"error"`
+}
+
+// UpdateProgress 是下载进度事件。
+type UpdateProgress struct {
+	Done  int64 `json:"done"`
+	Total int64 `json:"total"`
+}
+
+type ghRelease struct {
+	TagName     string    `json:"tag_name"`
+	Name        string    `json:"name"`
+	Body        string    `json:"body"`
+	PublishedAt time.Time `json:"published_at"`
+	HTMLURL     string    `json:"html_url"`
+	Assets      []struct {
+		Name               string `json:"name"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+		Size               int64  `json:"size"`
+	} `json:"assets"`
+}
+
+// Version 返回当前程序版本。
+func (a *App) Version() string { return appVersion }
+
+// CheckUpdate 查询 GitHub 上最新的 Release，和当前版本比较。
+func (a *App) CheckUpdate() UpdateInfo {
+	info := UpdateInfo{Current: appVersion}
+
+	repo := strings.TrimSpace(updateRepo)
+	if repo == "" || strings.HasPrefix(repo, "YOUR") {
+		info.Error = "还没有配置更新源（updateRepo）"
+		return info
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		info.Error = "检查更新失败：" + err.Error()
+		return info
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		info.Error = "连不上 GitHub（网络或代理问题）：" + err.Error()
+		return info
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		info.Error = "仓库里还没有发布过版本"
+		return info
+	default:
+		info.Error = fmt.Sprintf("GitHub 返回 %d", resp.StatusCode)
+		return info
+	}
+
+	var rel ghRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
+		info.Error = "解析更新信息失败：" + err.Error()
+		return info
+	}
+
+	info.Latest = strings.TrimPrefix(rel.TagName, "v")
+	info.Notes = strings.TrimSpace(rel.Body)
+	info.PageURL = rel.HTMLURL
+	if !rel.PublishedAt.IsZero() {
+		info.PublishedAt = rel.PublishedAt.Local().Format("2006-01-02 15:04")
+	}
+
+	// 优先挑 Windows 的 exe 资源
+	for _, as := range rel.Assets {
+		name := strings.ToLower(as.Name)
+		if !strings.HasSuffix(name, ".exe") {
+			continue
+		}
+		if info.AssetURL == "" || strings.Contains(name, "windows") || strings.Contains(name, "emterm") {
+			info.AssetURL = as.BrowserDownloadURL
+			info.AssetName = as.Name
+			info.Size = as.Size
+			if strings.Contains(name, "windows") || strings.Contains(name, "emterm") {
+				break
+			}
+		}
+	}
+
+	info.HasUpdate = semverNewer(info.Latest, appVersion) && info.AssetURL != ""
+	return info
+}
+
+// semverNewer 判断 latest 是否比 current 新。都按 v1.2.3 这种数字段比较。
+func semverNewer(latest, current string) bool {
+	a, b := parseVer(latest), parseVer(current)
+	for i := 0; i < len(a) || i < len(b); i++ {
+		var x, y int
+		if i < len(a) {
+			x = a[i]
+		}
+		if i < len(b) {
+			y = b[i]
+		}
+		if x != y {
+			return x > y
+		}
+	}
+	return false
+}
+
+func parseVer(v string) []int {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V"))
+	if i := strings.IndexAny(v, "-+"); i >= 0 {
+		v = v[:i]
+	}
+	var out []int
+	for _, seg := range strings.Split(v, ".") {
+		n, _ := strconv.Atoi(strings.TrimSpace(seg))
+		out = append(out, n)
+	}
+	return out
+}
+
+// DownloadUpdate 把最新版 exe 下到临时目录，过程中发 update:progress 事件。
+func (a *App) DownloadUpdate() (string, error) {
+	info := a.CheckUpdate()
+	if info.Error != "" {
+		return "", errors.New(info.Error)
+	}
+	if !info.HasUpdate || info.AssetURL == "" {
+		return "", errors.New("已经是最新版本")
+	}
+
+	dir := filepath.Join(os.TempDir(), "emterm-update")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("无法创建临时目录: %w", err)
+	}
+	name := info.AssetName
+	if name == "" {
+		name = "emterm.exe"
+	}
+	dest := filepath.Join(dir, name)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.AssetURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+
+	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	if err != nil {
+		return "", fmt.Errorf("下载失败（网络或代理问题）：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+	}
+
+	f, err := os.Create(dest)
+	if err != nil {
+		return "", fmt.Errorf("无法写入临时文件: %w", err)
+	}
+	defer f.Close()
+
+	total := resp.ContentLength
+	if total <= 0 {
+		total = info.Size
+	}
+	var done int64
+	buf := make([]byte, 256*1024)
+	lastEmit := time.Now()
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, werr := f.Write(buf[:n]); werr != nil {
+				return "", fmt.Errorf("写入失败: %w", werr)
+			}
+			done += int64(n)
+			if time.Since(lastEmit) > 120*time.Millisecond {
+				lastEmit = time.Now()
+				wailsRuntime.EventsEmit(a.ctx, "update:progress", UpdateProgress{Done: done, Total: total})
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return "", fmt.Errorf("下载中断: %w", rerr)
+		}
+	}
+	wailsRuntime.EventsEmit(a.ctx, "update:progress", UpdateProgress{Done: done, Total: total})
+
+	if total > 0 && done != total {
+		return "", fmt.Errorf("下载不完整：收到 %d / %d 字节", done, total)
+	}
+	return dest, nil
+}
+
+// ApplyUpdate 用刚下载的 exe 替换当前程序并重启。
+//
+// Windows 上运行中的 exe 不能被覆盖，所以交给一个批处理：它等进程退出后
+// 把新文件 move 过去，再启动新版本，最后删掉自己。
+func (a *App) ApplyUpdate(newPath string) error {
+	if strings.TrimSpace(newPath) == "" {
+		return errors.New("没有可用的更新文件")
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		return fmt.Errorf("更新文件不存在: %w", err)
+	}
+
+	cur, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("找不到当前程序路径: %w", err)
+	}
+	if strings.EqualFold(filepath.Clean(cur), filepath.Clean(newPath)) {
+		return errors.New("更新文件和当前程序是同一个文件")
+	}
+
+	bat := filepath.Join(filepath.Dir(newPath), "emterm-update.bat")
+	script := fmt.Sprintf(`@echo off
+set "TARGET=%s"
+set "SRC=%s"
+:wait
+move /y "%%SRC%%" "%%TARGET%%" >nul 2>&1
+if errorlevel 1 (
+  ping -n 2 127.0.0.1 >nul
+  goto wait
+)
+start "" "%%TARGET%%"
+del "%%~f0"
+`, cur, newPath)
+	if err := os.WriteFile(bat, []byte(script), 0o644); err != nil {
+		return fmt.Errorf("无法写入更新脚本: %w", err)
+	}
+
+	cmd := exec.Command("cmd", "/c", "start", "/min", "", bat)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008 | 0x00000200} // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("无法启动更新程序: %w", err)
+	}
+
+	// 让窗口先消失，再退出，避免批处理等不到进程结束
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		wailsRuntime.Quit(a.ctx)
+	}()
+	return nil
+}
+
+// cleanupUpdateLeftovers 启动时清掉上一次更新留下的临时文件。
+func cleanupUpdateLeftovers() {
+	cur, err := os.Executable()
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(cur)
+	_ = os.Remove(cur + ".old")
+	_ = os.Remove(filepath.Join(dir, "emterm-update.bat"))
+	_ = os.RemoveAll(filepath.Join(os.TempDir(), "emterm-update"))
+}

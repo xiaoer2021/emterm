@@ -1,0 +1,768 @@
+// Headless UI smoke test: serves frontend/dist with a mocked Go backend and drives
+// the app in Chrome to catch runtime errors and layout breakage.
+// Usage: npm run build && node smoke.mjs
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dist = path.join(here, 'dist');
+const outDir = path.join(here, '..', 'build');
+const PORT = 4173;
+const CDP_PORT = 9333;
+
+const CHROME = [
+  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+].find((p) => fs.existsSync(p));
+
+if (!CHROME) {
+  console.error('没有找到 Chrome/Edge');
+  process.exit(1);
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.svg': 'image/svg+xml',
+};
+
+const server = http.createServer((req, res) => {
+  const url = decodeURIComponent((req.url || '/').split('?')[0]);
+  const rel = url === '/' ? 'index.html' : url.replace(/^\//, '');
+  const file = path.join(dist, rel);
+  if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    res.writeHead(404).end('not found');
+    return;
+  }
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+  fs.createReadStream(file).pipe(res);
+});
+
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+
+const profile = fs.mkdtempSync(path.join(process.env.TEMP || '.', 'emterm-smoke-'));
+const chrome = spawn(
+  CHROME,
+  [
+    '--headless=new',
+    `--remote-debugging-port=${CDP_PORT}`,
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    '--window-size=1280,820',
+    'about:blank',
+  ],
+  { stdio: 'ignore' },
+);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitCDP() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+      const list = await r.json();
+      const page = list.find((t) => t.type === 'page');
+      if (page) return page;
+    } catch {
+      /* retry */
+    }
+    await sleep(200);
+  }
+  throw new Error('CDP 没有就绪');
+}
+
+const target = await waitCDP();
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((res, rej) => {
+  ws.addEventListener('open', res, { once: true });
+  ws.addEventListener('error', rej, { once: true });
+});
+
+let seq = 0;
+const pending = new Map();
+const errors = [];
+const events = [];
+
+ws.addEventListener('message', (ev) => {
+  const msg = JSON.parse(ev.data);
+  if (msg.id && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+    else resolve(msg.result);
+    return;
+  }
+  if (msg.method === 'Runtime.exceptionThrown') {
+    errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
+  }
+  if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+    const line = msg.params.args.map((a) => a.value ?? a.description ?? '').join(' ');
+    if (!/WebSocket|Failed when connecting|127\.0\.0\.1:9\b/i.test(line)) errors.push(line);
+  }
+  if (msg.method === 'Log.entryAdded' && msg.params.entry.level === 'error') {
+    const entry = msg.params.entry;
+    const txt = entry.text || '';
+    // 图形桌面用例连的是假地址（mock 没有真的 VNC 服务），这类 ws 失败是预期内的
+    const expected = /favicon/i.test(txt) || /favicon/i.test(entry.url || '') ||
+      /WebSocket|Failed when connecting|127\.0\.0\.1:9\b/i.test(txt);
+    if (!expected) {
+      errors.push(`[log] ${txt}`);
+    }
+  }
+  events.push(msg.method);
+});
+
+function send(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+
+async function evaluate(expression) {
+  const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
+  return r.result.value;
+}
+
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png' });
+  const file = path.join(outDir, name);
+  fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
+  return file;
+}
+
+const MOCK = `
+(() => {
+  const SESSIONS = [
+    { id: 's1', kind: 'ssh', name: '生产 Web', group: '生产', host: '10.0.0.11', port: 22, user: 'root', auth: 'password',
+      keyPath: '', color: '#5b9dff', hasPassword: true, hasKeyPass: false,
+      forwards: [{ type: 'local', listenHost: '127.0.0.1', listenPort: 3306, destHost: '10.0.0.11', destPort: 3306, enabled: true }],
+      createdAt: 0, updatedAt: 0 },
+    { id: 's2', kind: 'ssh', name: '数据库跳板', group: '生产', host: '10.0.0.12', port: 2222, user: 'dba', auth: 'key',
+      keyPath: 'C:\\\\Users\\\\me\\\\.ssh\\\\id_ed25519', color: '#7fd88f', hasPassword: false, hasKeyPass: true,
+      forwards: [], createdAt: 0, updatedAt: 0 },
+    { id: 'fail', kind: 'ssh', name: '会失败的机器', group: '测试', host: '192.0.2.10', port: 22, user: 'root', auth: 'password',
+      keyPath: '', color: '#f07178', hasPassword: true, hasKeyPass: false, forwards: [], createdAt: 0, updatedAt: 0 },
+    { id: 's3', kind: 'desktop', name: '设计机', group: '设计', host: '10.0.0.20', port: 22, user: 'designer',
+      auth: 'password', keyPath: '', color: '#c792ea', hasPassword: true, hasKeyPass: false, forwards: [],
+      vncPort: 5900, hasVncPass: false, vncAuto: '', createdAt: 0, updatedAt: 0 },
+    { id: 's4', kind: 'desktop', name: '没装VNC的机器', group: '设计', host: '10.0.0.21', port: 22, user: 'root',
+      auth: 'password', keyPath: '', color: '#ffb454', hasPassword: true, hasKeyPass: false, forwards: [],
+      vncPort: 5900, hasVncPass: false, vncAuto: '', createdAt: 0, updatedAt: 0 },
+  ];
+  const uploaded = [];
+  const LOCAL = [
+    { name: 'Downloads', path: 'C:\\\\Users\\\\demo\\\\Downloads', size: 0, mode: 'drwxr-xr-x', isDir: true, isLink: false, modTime: 1764000000 },
+    { name: 'projects', path: 'C:\\\\Users\\\\demo\\\\projects', size: 0, mode: 'drwxr-xr-x', isDir: true, isLink: false, modTime: 1764000000 },
+    { name: 'notes.txt', path: 'C:\\\\Users\\\\demo\\\\notes.txt', size: 2048, mode: '-rw-r--r--', isDir: false, isLink: false, modTime: 1764000000 },
+    { name: 'setup.exe', path: 'C:\\\\Users\\\\demo\\\\setup.exe', size: 18432000, mode: '-rw-r--r--', isDir: false, isLink: false, modTime: 1764000000 },
+  ];
+  const REMOTE = [
+    { name: 'apps', path: '/home/demo/apps', size: 4096, mode: 'drwxr-xr-x', isDir: true, isLink: false, modTime: 1764000000 },
+    { name: 'logs', path: '/home/demo/logs', size: 4096, mode: 'drwxr-xr-x', isDir: true, isLink: false, modTime: 1764000000 },
+    { name: 'deploy.sh', path: '/home/demo/deploy.sh', size: 2048, mode: '-rwxr-xr-x', isDir: false, isLink: false, modTime: 1764000000 },
+    { name: 'nginx.conf', path: '/home/demo/nginx.conf', size: 3120, mode: '-rw-r--r--', isDir: false, isLink: false, modTime: 1764000000 },
+    { name: 'a-very-long-file-name-that-should-truncate-cleanly.tar.gz', path: '/home/demo/a-very-long-file-name-that-should-truncate-cleanly.tar.gz', size: 18432000, mode: '-rw-r--r--', isDir: false, isLink: false, modTime: 1764000000 },
+  ];
+  const SETTINGS = { fontFamily: 'Consolas, monospace', fontSize: 14, fontWeight: 500, lineHeight: 1.1, theme: 'One Half Dark',
+    scrollback: 5000, copyOnSelect: true, rightClickPaste: true, cursorStyle: 'bar', cursorBlink: true,
+    padding: 10, confirmClose: false, connectTimeout: 15, keepAlive: 45, disableHighlight: false,
+    disableEnglishInput: true, disableLineNumbers: false, disableRestoreTabs: true };
+  const handlers = {};
+  const emit = (name, payload) => (handlers[name] || []).forEach((cb) => cb(payload));
+  let n = 0;
+  window.runtime = {
+    EventsOn: (name, cb) => { (handlers[name] = handlers[name] || []).push(cb); },
+    EventsOff: () => {},
+  };
+  const runXfer = (dir, paths) => {
+    const items = paths.map((p) => {
+      const name = p.split(/[\\\\/]/).pop();
+      return { id: dir + '|' + p, name, direction: dir, done: 0, total: 1024, status: 'queued', error: '' };
+    });
+    setTimeout(() => emit('xfer:queue', items), 10);
+    setTimeout(() => emit('xfer:item', { ...items[0], status: 'running', done: 512 }), 120);
+    setTimeout(() => {
+      emit('xfer:item', { ...items[0], status: 'done', done: 1024, total: 1024 });
+      emit('xfer:finished', { direction: dir });
+    }, 320);
+  };
+  window.go = { main: { App: {
+    Info: async () => ({ version: '0.1.0', configPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.json', knownHostsPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
+    TakeAutoConnect: async () => '',
+    ListSessions: async () => SESSIONS,
+    SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
+    DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
+    GetSettings: async () => SETTINGS, SaveSettings: async () => {},
+    Connect: async (id) => {
+      if (id === 'fail') return { ok: false, termId: '', needTrust: false, host: '', fingerprint: '',
+        message: '认证失败：服务器拒绝了登录凭据。请依次检查：① 密码是否输错或已过期；② 这个账号是否只允许密钥登录；③ 服务器是否限制了登录的 IP。\\n技术细节：ssh: unable to authenticate, attempted methods [none password], no supported methods remain' };
+      const termId = 'term-' + id + '-' + (++n);
+      setTimeout(() => emit('term:data', { termId, data: btoa('2026-11-30 17:06:53 root@10.0.0.11:22 [ERROR] disk 84% used at /var/log/nginx.log\\r\\nnginx.service started on port 8080\\r\\n\\x1b[32mdemo@host\\x1b[0m:~$ ') }), 60);
+      return { ok: true, termId, needTrust: false, host: '', fingerprint: '', message: '' };
+    },
+    TrustHost: async () => {},
+    Write: async (termId, data) => { emit('term:data', { termId, data: btoa(data.replace(/\\r/g, '\\r\\n')) }); },
+    Resize: async () => {}, Disconnect: async () => {},
+    OpenDesktop: async (id) => {
+      if (id === 's4') throw new Error('远程 5900 端口上没有 VNC 服务。\\n\\n远程系统：Ubuntu 22.04\\n图形会话：X11（:0）\\n没装任何 VNC 服务端。');
+      return { id: 'desk-1', host: '198.51.100.5', url: 'ws://127.0.0.1:9/desktop/desk-1?t=demo', port: 5900, note: '', title: id };
+    },
+    CloseDesktop: async () => {},
+    PrepareDesktop: async (id, install) => ({
+      ok: false, port: 0, session: 'wayland',
+      hint: '图形会话：Wayland——x11vnc 在 Wayland 下拿不到整屏画面',
+      log: 'S:用 apt-get 安装 x11vnc\\nS:没装 x11vnc，先装\\nI:E: Unable to locate package x11vnc',
+    }),
+    SftpHome: async () => '/home/demo', SftpList: async () => REMOTE.concat(uploaded),
+    SftpMkdir: async () => {}, SftpRemove: async () => {}, SftpRename: async () => {},
+    LocalHome: async () => 'C:\\\\Users\\\\demo', LocalDownloads: async () => 'C:\\\\Users\\\\demo\\\\Downloads',
+    LocalRoots: async () => [{ name: 'C:', path: 'C:\\\\', isDir: true }],
+    LocalList: async () => LOCAL, LocalMkdir: async () => {}, LocalRemove: async () => {}, LocalRename: async () => {},
+    UploadPaths: async (t, locals) => {
+      const names = locals.map((p) => p.split(/[\\\\/]/).pop());
+      names.forEach((n, i) => uploaded.push({ name: String(n), path: '/home/demo/' + n, size: 1024, mode: '-rw-r--r--', isDir: false, isLink: false, modTime: 1764000000 + i }));
+      runXfer('up', locals);
+    },
+    DownloadPaths: async (t, remotes) => { runXfer('down', remotes); },
+    DropUpload: async (t, locals, dir) => {
+      runXfer('up', locals);
+      return { dir: dir || '/home/demo', count: locals.length,
+        names: locals.map((p) => p.split(/[\\\\/]/).pop()), total: 1024 * locals.length, note: '' };
+    },
+    StartForward: async (t, r) => ({ key: r.type + ':' + r.listenHost + ':' + r.listenPort, rule: r, listenAt: '127.0.0.1:' + r.listenPort }),
+    StopForward: async () => {},
+    RunningForwards: async () => [{ key: 'local:127.0.0.1:3306', rule: SESSIONS[0].forwards[0], listenAt: '127.0.0.1:3306' }],
+    PickFile: async () => 'C:\\\\Users\\\\me\\\\.ssh\\\\id_ed25519',
+    OpenConfigDir: async () => {},
+    StartMonitor: async (termId) => {
+      const base = {
+        supported: true, ready: true, message: '', hostname: 'demo-host', ip: '192.0.2.10',
+        kernel: '5.14.0-437.el9.x86_64', uptimeSec: 8123456, cores: 8,
+        cpuPercent: 12, cpuUser: 6, cpuSys: 6, cpuIoWait: 0.2, cpuTemp: 46.5,
+        coreList: [{ index: 0, percent: 3 }, { index: 1, percent: 8 }, { index: 2, percent: 0 }, { index: 3, percent: 22 }],
+        procs: [{ pid: 318779, user: 'root', cpu: 5.5, mem: 6.3, name: 'python', cmd: 'python -m app.worker_main' },
+                { pid: 9999, user: 'deploy', cpu: 2.4, mem: 7.2, name: 'java', cmd: '/usr/lib/jvm/java-1.8.0/bin/java -jar app.jar' }],
+        memTotal: 24910810, memUsed: 14700000, memFree: 900000, memCached: 6500000, memBuffers: 0, memAvail: 10000000,
+        memProcs: [{ pid: 9999, user: 'deploy', cpu: 2.4, mem: 7.2, name: 'java', cmd: '/usr/lib/jvm/java-1.8.0/bin/java -jar app.jar' },
+                   { pid: 318779, user: 'root', cpu: 5.5, mem: 6.3, name: 'python', cmd: 'python -m app.worker_main' }],
+        swapTotal: 12582912, swapUsed: 2400000,
+        load1: 1.2, load5: 0.8, load15: 0.6,
+        diskTotal: 85899345, diskUsed: 72155450,
+        parts: [{ mount: '/', device: '/dev/mapper/news-root', total: 85899345, used: 72155450, avail: 13743895, percent: 84 },
+                { mount: '/boot', device: '/dev/sda1', total: 1063256, used: 254000, avail: 809256, percent: 24 }],
+        net: [{ name: 'ens192', ip: '192.0.2.10', rxRate: 1200, txRate: 800 },
+              { name: 'ens256', ip: '198.51.100.25', rxRate: 0, txRate: 0 },
+              { name: 'docker0', ip: '172.17.0.1', rxRate: 0, txRate: 0 },
+              { name: 'br-1a2b3c4d5e6f', ip: '172.18.0.1', rxRate: 0, txRate: 0 }],
+        routes: [{ dest: 'default', gateway: '192.0.2.1', dev: 'ens192', src: '', proto: 'static', scope: '', metric: '100' },
+                 { dest: '192.0.2.0/24', gateway: '', dev: 'ens192', src: '192.0.2.10', proto: 'kernel', scope: 'link', metric: '' },
+                 { dest: '172.17.0.0/16', gateway: '', dev: 'docker0', src: '172.17.0.1', proto: 'kernel', scope: 'link', metric: '' }],
+        rxRate: 1200, txRate: 800, gateway: '192.0.2.1',
+        connStates: { LISTEN: 40, ESTAB: 8, 'TIME-WAIT': 2 }, connTotal: 357, fdUsed: 4832, fdMax: 1048576,
+        listenPorts: [{ proto: 'tcp', addr: '0.0.0.0', port: 22, proc: 'sshd', pid: 1065 },
+                      { proto: 'tcp', addr: '0.0.0.0', port: 80, proc: 'nginx', pid: 1124778 },
+                      { proto: 'udp', addr: '127.0.0.1', port: 323, proc: 'chronyd', pid: 944 }],
+        ts: 0 };
+      for (let i = 0; i < 4; i++) {
+        setTimeout(() => emit('monitor:data', { termId, info: {
+          ...base, cpuUser: 5 + i * 2, cpuSys: 4 + i, cpuPercent: 9 + i * 2, load1: 1.1 + i * 0.1,
+        } }), 150 + i * 220);
+      }
+    },
+    StopMonitor: async () => {},
+    ScanLargeFiles: async () => [
+      { size: 3221225472, path: '/var/log/big-app.log' },
+      { size: 1073741824, path: '/home/deploy/dump.sql' },
+      { size: 524288000, path: '/opt/backup.tar.gz' },
+    ],
+    DockerContainers: async () => [
+      { id: 'bf7889162fee', name: 'demo-app-1', image: 'demo/app:20261130-bc3f1840',
+        state: 'running', status: 'Up 6 hours (healthy)', ports: '0.0.0.0:13000->3000/tcp',
+        cpu: 2.1, memUsed: 268435456, memLimit: 2147483648, memPct: 12.5 },
+      { id: 'a9152e3f02fa', name: 'ams-ops-hub', image: 'demo/ops-hub:20261117',
+        state: 'running', status: 'Up 13 days (healthy)', ports: '0.0.0.0:8080->8080/tcp',
+        cpu: 0.3, memUsed: 104857600, memLimit: 1073741824, memPct: 9.8 },
+      { id: 'ae5a5f31a0a7', name: 'maomao', image: 'maomao',
+        state: 'exited', status: 'Exited (0) 2 weeks ago', ports: '',
+        cpu: 0, memUsed: 0, memLimit: 0, memPct: 0 },
+    ],
+    HostServices: async () => [
+      { name: 'nginx', state: 'active', version: 'nginx/1.24.0' },
+      { name: 'mysqld', state: 'active', version: '8.0.36' },
+      { name: 'docker', state: 'active', version: '' },
+    ],
+    K8sOverview: async () => ({ available: true, command: 'kubectl', message: '', nodes: [
+      { name: 'demo-host', status: 'Ready', roles: 'control-plane', version: 'v1.28.4', ip: '192.0.2.10' },
+    ], pods: [
+      { name: 'demo-app-1-7d9f8c', namespace: 'default', ready: '1/1', status: 'Running', restarts: '0', age: '6h', node: 'demo-host' },
+      { name: 'ams-ops-hub-55c8b7d', namespace: 'ops', ready: '2/2', status: 'Running', restarts: '1', age: '13d', node: 'demo-host' },
+    ] }),
+    CheckUpdate: async () => ({ current: '0.1.0', latest: '0.2.0', hasUpdate: true,
+      notes: '## 本次更新\\n- 修复一个测试问题\\n- 新增一个测试功能', publishedAt: '2026-12-03 10:00',
+      pageUrl: 'https://example.com/releases', assetUrl: 'https://example.com/a.exe', assetName: 'emterm.exe', size: 14356000, error: '' }),
+    DownloadUpdate: async () => '',
+    ApplyUpdate: async () => {},
+  } } };
+})();
+`;
+
+await send('Page.enable');
+await send('Runtime.enable');
+await send('Log.enable');
+await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+await send('Page.addScriptToEvaluateOnNewDocument', { source: MOCK });
+
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/` });
+let rendered = false;
+for (let i = 0; i < 100; i++) {
+  await sleep(200);
+  try {
+    const n = await evaluate(`document.querySelectorAll('.session-item').length`);
+    if (n >= 3) {
+      rendered = true;
+      break;
+    }
+  } catch {
+    /* 页面还没准备好 */
+  }
+}
+if (!rendered) console.error('警告：界面在 20 秒内没有渲染出来');
+if (!rendered) console.error('BOOT_ERRORS=' + JSON.stringify(errors));
+await sleep(400);
+
+const report = {};
+report.sessions = await evaluate(`document.querySelectorAll('.session-item').length`);
+report.groups = await evaluate(`document.querySelectorAll('.session-group').length`);
+report.emptyVisible = await evaluate(`!document.querySelector('.empty').classList.contains('hidden')`);
+report.overflowX = await evaluate(`document.documentElement.scrollWidth - window.innerWidth`);
+report.tabNewButtons = await evaluate(`document.querySelectorAll('.tab-new').length`);
+report.titlebar = await evaluate(`document.querySelectorAll('.titlebar').length`);
+report.winButtons = await evaluate(`document.querySelectorAll('.win-btn').length`);
+report.toolbar = await evaluate(`document.querySelectorAll('.toolbar').length`);
+report.oldTopbar = await evaluate(`document.querySelectorAll('.topbar').length`);
+await shot('ui-01-empty.png');
+
+// failing session -> Chinese error toast
+await evaluate(
+  `[...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('会失败')).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+);
+await sleep(600);
+report.toastText = await evaluate(`document.querySelector('.toast')?.textContent?.slice(0, 30) || ''`);
+report.toastBox = await evaluate(`(() => { const t = document.querySelector('.toast'); if (!t) return null; const r = t.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; })()`);
+await shot('ui-02-error-toast.png');
+
+// connect
+await evaluate(
+  `[...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('生产 Web')).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+);
+await sleep(800);
+report.tabs = await evaluate(`document.querySelectorAll('.tab').length`);
+report.termActive = await evaluate(`document.querySelectorAll('.term-pane.active').length`);
+report.sessionBars = await evaluate(`document.querySelectorAll('.session-bar').length`);
+report.sbSize = await evaluate(`document.querySelector('.sb-size')?.textContent || ''`);
+report.statusSize = await evaluate(`document.querySelector('.status-mid').textContent`);
+report.termDiag = await evaluate(`(() => {
+  const r = (sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return { w: Math.round(b.width), h: Math.round(b.height), top: Math.round(b.top) }; };
+  return {
+    pane: r('.term-pane.active'),
+    host: r('.term-host'),
+    canvas: r('.term-canvas'),
+    xterm: r('.xterm'),
+    screen: r('.xterm-screen'),
+    rows: document.querySelectorAll('.xterm-rows > div').length,
+    text: (document.querySelector('.xterm-rows')?.textContent || '').slice(0, 40),
+  };
+})()`);
+await evaluate(`document.querySelector('.term-canvas').click()`);
+await sleep(200);
+report.connectedRows = await evaluate(`document.querySelectorAll('.session-item.connected').length`);
+report.liveBadge = await evaluate(`document.querySelectorAll('.session-live').length`);
+report.gutterLines = await evaluate(`document.querySelectorAll('.term-gutter-line').length`);
+report.statusBtns = await evaluate(
+  `[...document.querySelectorAll('.status-btn')].map(b => b.textContent).join(' | ')`,
+);
+report.tabActions = await evaluate(`document.querySelectorAll('.tab-act').length`);
+report.railBtns = await evaluate(`document.querySelectorAll('.rail-btn').length`);
+report.railRect = await evaluate(
+  `(() => { const b = document.querySelector('.rail-btn'); if (!b) return 'none'; const r = b.getBoundingClientRect(); const cs = getComputedStyle(b); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), cs.display, cs.color, cs.fontSize, cs.visibility].join('|'); })()`,
+);
+report.railText = await evaluate(
+  `[...document.querySelectorAll('.rail-btn')].map(b => b.textContent + '/' + b.tagName).join(' | ')`,
+);
+report.railClip = await evaluate(
+  `(() => { const r = document.querySelector('.rail'); if (!r) return 'none'; const cs = getComputedStyle(r); return [cs.width, cs.height, cs.overflow, cs.display].join('|'); })()`,
+);
+report.railHit = await evaluate(
+  `(() => { const btn = document.querySelector('.rail-btn'); const b = btn.getBoundingClientRect(); const el = document.elementFromPoint(Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)); const cs = getComputedStyle(btn); const svg = btn.querySelector('svg'); return [el ? (el.className || el.tagName) : 'null', cs.opacity, cs.zIndex, cs.overflow, btn.innerHTML.slice(0, 60), svg ? svg.getBoundingClientRect().width : -1].join(' ~ '); })()`,
+);
+report.railGeom = await evaluate(
+  `(() => { const pick = (sel) => { const e = document.querySelector(sel); if (!e) return sel + ':none'; const r = e.getBoundingClientRect(); return sel + ':' + Math.round(r.x) + ',' + Math.round(r.width); }; return [pick('.workspace'), pick('.term-area'), pick('.term-pane.active'), pick('.term-host'), pick('.xterm'), pick('.xterm-screen'), pick('.xterm-viewport'), pick('.rail')].join(' | '); })()`,
+);
+{
+  const box = JSON.parse(
+    await evaluate(
+      `JSON.stringify((() => { const r = document.querySelector('.rail').getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })())`,
+    ),
+  );
+  const res = await send('Page.captureScreenshot', {
+    format: 'png',
+    clip: { x: box.x, y: box.y, width: box.width, height: box.height, scale: 3 },
+  });
+  fs.writeFileSync(path.join(outDir, 'rail-only.png'), Buffer.from(res.data, 'base64'));
+}
+report.newSessionBtn = await evaluate(`document.querySelector('.new-session-btn')?.textContent || ''`);
+await shot('ui-03-terminal.png');
+
+// 把文件拖进终端：悬停出蒙层，松手直接上传
+// 先让 shell 用 OSC 7 报一次当前目录，蒙层里应该显示它
+await evaluate(`(() => {
+  const host = document.querySelector('.term-pane.active .term-host');
+  return window.go.main.App.Write(host.dataset.term, '\\x1b]7;file://demo-host/home/demo/apps\\x1b\\\\');
+})()`);
+await sleep(250);
+await evaluate(`(() => {
+  const host = document.querySelector('.term-pane.active .term-host');
+  const r = host.getBoundingClientRect();
+  const dt = new DataTransfer();
+  const file = new File(['hello'], 'notes.txt');
+  Object.defineProperty(file, 'path', { value: 'C:\\\\Users\\\\demo\\\\notes.txt' });
+  dt.items.add(file);
+  window.__dropDt = dt;
+  host.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt,
+    clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) }));
+})()`);
+await sleep(200);
+report.dropVeil = await evaluate(`document.querySelectorAll('.drop-veil').length`);
+report.dropVeilPath = await evaluate(`document.querySelector('.drop-veil-path')?.textContent || ''`);
+await shot('ui-21-drop-veil.png');
+await evaluate(`(() => {
+  const host = document.querySelector('.term-pane.active .term-host');
+  const r = host.getBoundingClientRect();
+  host.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: window.__dropDt,
+    clientX: Math.round(r.left + r.width / 2), clientY: Math.round(r.top + r.height / 2) }));
+})()`);
+await sleep(220);
+report.dropVeilGone = await evaluate(`document.querySelectorAll('.drop-veil').length`);
+report.dropHud = await evaluate(`document.querySelectorAll('.drop-hud').length`);
+report.dropHudState = await evaluate(`document.querySelector('.drop-hud')?.dataset.state || ''`);
+report.dropHudPct = await evaluate(`document.querySelector('.drop-hud-pct')?.textContent || ''`);
+report.dropHudSub = await evaluate(`document.querySelector('.drop-hud-sub')?.textContent || ''`);
+report.dropToast = await evaluate(
+  `[...document.querySelectorAll('.toast')].filter(t => t.textContent.includes('上传')).length`,
+);
+await shot('ui-22-drop-progress.png');
+await sleep(900);
+report.dropHudDone = await evaluate(
+  `(() => { const h = document.querySelector('.drop-hud'); return h ? h.dataset.state + '|' + (h.querySelector('.drop-hud-title')?.textContent || '') + '|' + (h.querySelector('.drop-hud-pct')?.textContent || '') : 'none'; })()`,
+);
+await shot('ui-23-drop-done.png');
+await sleep(3200);
+report.dropHudGone = await evaluate(`document.querySelectorAll('.drop-hud').length`);
+
+// 会话组（左右分屏）
+await evaluate(`document.querySelectorAll('.tab-act')[0].click()`);
+await sleep(400);
+report.groupPicker = await evaluate(`document.querySelectorAll('.group-pick').length`);
+await evaluate(`(() => { const b=[...document.querySelectorAll('.group-pick input')]; b[0].click(); b[1].click(); })()`);
+await sleep(250);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent.includes('创建'))?.click()`);
+await sleep(1600);
+report.groupTabName = await evaluate(`document.querySelector('.tab.group .tab-name')?.textContent || ''`);
+report.groupPanes = await evaluate(`document.querySelectorAll('.term-pane.active').length`);
+report.paneHeads = await evaluate(`document.querySelectorAll('.pane-head').length`);
+report.toolsHiddenInGroup = await evaluate(`!document.querySelector('.tools-host').classList.contains('open')`);
+await shot('ui-22-group.png');
+// 再点一次 = 取消分组
+await evaluate(`document.querySelectorAll('.tab-act')[0].click()`);
+await sleep(600);
+report.groupGone = await evaluate(`!document.querySelector('.tab.group')`);
+
+// 沉浸式：全屏 + 隐藏界面，Esc 退出
+await evaluate(`document.querySelectorAll('.tab-act')[2].click()`);
+await sleep(500);
+report.immersiveOn = await evaluate(`document.body.classList.contains('immersive')`);
+report.immersiveExit = await evaluate(
+  `getComputedStyle(document.querySelector('.immersive-exit')).display !== 'none'`,
+);
+await shot('ui-23-immersive.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(500);
+report.immersiveOff = await evaluate(`!document.body.classList.contains('immersive')`);
+// 关掉多开的那个会话标签，回到单标签
+await evaluate(`(() => { const b=[...document.querySelectorAll('.tab .tab-close')]; if (b.length > 1) b[1].click(); })()`);
+await sleep(400);
+// 确保工具面板还开着
+await evaluate(`(() => { if (!document.querySelector('.tools-tab')) document.querySelector('.rail-btn[title*="工具"]').click(); })()`);
+await sleep(400);
+
+// completion
+await evaluate(`document.querySelector('.xterm-helper-textarea')?.focus()`);
+await send('Input.insertText', { text: 'df' });
+await sleep(350);
+report.ghostText = await evaluate(`(() => { const m = document.querySelector('.completion-menu'); if (!m) return ''; const r = m.getBoundingClientRect(); if (!r.width) return ''; return [...m.querySelectorAll('.completion-row')].slice(0, 5).map(x => x.textContent).join(' | '); })()`);
+report.tipText = await evaluate(`(() => { const m = document.querySelector('.completion-menu'); if (!m) return ''; return String(m.querySelectorAll('.completion-row').length); })()`);
+report.firstRow = await evaluate(
+  `document.querySelector('.completion-row .cx-cmd')?.textContent || ''`,
+);
+await shot('ui-12-completion.png');
+
+// Tab 不应夺走焦点，且应接受补全
+report.focusBeforeTab = await evaluate(`document.activeElement?.className || ''`);
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+await sleep(400);
+report.focusAfterTab = await evaluate(`document.activeElement?.className || ''`);
+report.ghostAfterTab = await evaluate(`(() => { const m = document.querySelector('.completion-menu'); return m ? m.style.display : null; })()`);
+
+// 回车：用选中的候选执行，而不是执行手动输入的前缀
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+await sleep(200);
+await send('Input.insertText', { text: 'df' });
+await sleep(300);
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+await sleep(200);
+report.selectedBeforeEnter = await evaluate(
+  `document.querySelector('.completion-row.sel')?.textContent || ''`,
+);
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+await sleep(300);
+report.menuAfterEnter = await evaluate(`document.querySelector('.completion-menu')?.style.display || 'none'`);
+
+// palette
+await evaluate(
+  `document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`,
+);
+await sleep(350);
+report.paletteRows = await evaluate(`document.querySelectorAll('.palette-row').length`);
+await shot('ui-11-palette.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(200);
+
+// tools panel (opened by default)
+await sleep(400);
+report.toolsOpen = await evaluate(`document.querySelector('.tools-host').classList.contains('open')`);
+report.toolCards = await evaluate(`document.querySelectorAll('.tcard').length`);
+report.toolHost = await evaluate(`document.querySelector('.th-name')?.textContent || ''`);
+report.toolCpu = await evaluate(`document.querySelector('.tcard .tv-big')?.textContent || ''`);
+report.toolParts = await evaluate(`document.querySelectorAll('.tlist .trow').length`);
+report.toolTabs = await evaluate(`document.querySelectorAll('.tools-tab').length`);
+report.toolRings = await evaluate(`document.querySelectorAll('.ring-item').length`);
+report.toolRingsText = await evaluate(
+  `[...document.querySelectorAll('.ring-item .ring-title')].map(e => e.textContent).join(' | ')`,
+);
+report.toolNetCount = await evaluate(`document.querySelectorAll('[data-ref="net"] .tnet').length`);
+report.toolRouteCount = await evaluate(`document.querySelectorAll('[data-ref="routes"] .troute').length`);
+await shot('ui-15-tools-overview.png');
+await evaluate(`(() => { const c = document.querySelector('.tools-view.active') || document.querySelector('.tools-content'); if (!c) return; const s = c.querySelector('.tools-scroll') || c; s.scrollTop = 9999; if (c.parentElement) c.parentElement.scrollTop = 9999; })()`);
+await sleep(250);
+report.netHiddenNote = await evaluate(
+  `[...document.querySelectorAll('.tempty')].map(e => e.textContent).filter(t => t.includes('隐藏')).join(' | ')`,
+);
+await shot('ui-16-tools-bottom.png');
+await shot('ui-04-tools.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '内存').click()`);
+await sleep(250);
+report.toolView = await evaluate(`document.querySelector('.tools-view.active')?.dataset.view || ''`);
+report.memDonut = await evaluate(`document.querySelectorAll('.mem-donut circle').length`);
+report.memProcs = await evaluate(`document.querySelectorAll('.tools-view.active [data-ref="memprocs"] .proc-row').length`);
+report.memAvail = await evaluate(`document.querySelector('[data-ref="memAvailV"]')?.textContent || ''`);
+await shot('ui-05-tools-mem.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '磁盘').click()`);
+await sleep(250);
+report.toolViewDisk = await evaluate(`document.querySelector('.tools-view.active')?.dataset.view || ''`);
+report.diskCards = await evaluate(`document.querySelectorAll('.tools-view.active .disk-card').length`);
+await evaluate(`document.querySelector('.tools-view.active .lf-results')?.scrollIntoView()`);
+await evaluate(`[...document.querySelectorAll('.tools-view.active .btn')].find(b => b.textContent.includes('扫描'))?.click()`);
+await sleep(500);
+report.lfItems = await evaluate(`document.querySelectorAll('.lf-item').length`);
+await shot('ui-06-tools-disk.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '网络').click()`);
+await sleep(300);
+report.netPorts = await evaluate(`document.querySelectorAll('.tools-view.active .lp-row').length`);
+report.netStatVal = await evaluate(`document.querySelector('.tools-view.active .scard-val')?.textContent || ''`);
+report.netChart = await evaluate(`document.querySelectorAll('[data-ref="netchart"] .spark-svg').length`);
+await shot('ui-18-tools-net.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '常用服务').click()`);
+await sleep(500);
+report.dockerCards = await evaluate(`document.querySelectorAll('.dc-card').length`);
+report.dockerName = await evaluate(`document.querySelector('.dc-name')?.textContent || ''`);
+report.svcRows = await evaluate(`document.querySelectorAll('.svc-row').length`);
+await shot('ui-19-tools-docker.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === 'K8s').click()`);
+await sleep(500);
+report.k8sNodes = await evaluate(`document.querySelectorAll('.k8s-row').length`);
+report.k8sPods = await evaluate(`document.querySelectorAll('.k8s-pod-row').length`);
+await shot('ui-21-tools-k8s.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '处理器').click()`);
+await sleep(300);
+report.cpuStatCards = await evaluate(`document.querySelectorAll('.tools-view.active .scard').length`);
+report.cpuStatVals = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .scard-val')].map(e => e.textContent).join(' | ')`,
+);
+report.cpuCores = await evaluate(`document.querySelectorAll('.tools-view.active .core-item').length`);
+report.cpuProcs = await evaluate(`document.querySelectorAll('.tools-view.active .proc-row').length`);
+report.cpuChart = await evaluate(`document.querySelectorAll('[data-ref="cpuchart"] .spark-svg').length`);
+await shot('ui-17-cpu.png');
+await evaluate(`document.querySelector('.tools-head .btn.icon[title*="关闭"]')?.click()`);
+await sleep(300);
+
+// transfer window
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', ctrlKey: true, shiftKey: true, bubbles: true }))`);
+await sleep(800);
+report.xferPanes = await evaluate(`document.querySelectorAll('.xpane').length`);
+report.xferLocalRows = await evaluate(`document.querySelectorAll('.xpane.local .ftile').length`);
+report.xferRemoteRows = await evaluate(`document.querySelectorAll('.xpane.remote .ftile').length`);
+await shot('ui-04-transfer.png');
+
+// 亮色主题下的传输窗口：应使用蓝白配色
+await evaluate(`document.documentElement.dataset.theme = 'light'`);
+await sleep(250);
+report.lightFolderFill = await evaluate(
+  `(() => { const p = document.querySelector('.ftile.dir .fo-front'); return p ? getComputedStyle(p).fill : ''; })()`,
+);
+await shot('ui-13-transfer-light.png');
+await evaluate(`document.documentElement.dataset.theme = 'dark'`);
+await sleep(150);
+
+// 多选：直接点文件即可累加选择
+await evaluate(`document.querySelectorAll('.xpane.local .ftile')[0].click()`);
+await sleep(120);
+await evaluate(`document.querySelectorAll('.xpane.local .ftile')[3].click()`);
+await sleep(150);
+report.checkedCount = await evaluate(`document.querySelectorAll('.xpane.local .ftile.sel').length`);
+report.upBtnText = await evaluate(`document.querySelector('.tbtn.up')?.textContent || ''`);
+await shot('ui-14-transfer-multi.png');
+// 只保留一个选中用于上传测试
+await evaluate(`document.querySelectorAll('.xpane.local .ftile')[0].click()`);
+
+// select a local file and upload
+await evaluate(`document.querySelector('.tbtn.up')?.click()`);
+await sleep(900);
+report.queueRows = await evaluate(`document.querySelectorAll('.qrow').length`);
+report.queueStatus = await evaluate(`document.querySelector('.qrow .qstatus')?.textContent || ''`);
+report.queueFill = await evaluate(`document.querySelector('.qrow .qfill')?.style.width || ''`);
+report.flashTiles = await evaluate(`document.querySelectorAll('.xpane.remote .ftile.flash').length`);
+await shot('ui-05-transfer-running.png');
+
+// drag & drop: local row -> remote pane
+await evaluate(`(() => {
+  const row = document.querySelectorAll('.xpane.local .ftile')[3];
+  const dt = new DataTransfer();
+  row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+  const list = document.querySelector('.xpane.remote .xpane-list');
+  list.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer: dt }));
+  list.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: dt }));
+})()`);
+await sleep(700);
+report.queueAfterDrag = await evaluate(`document.querySelectorAll('.qrow').length`);
+report.dragDropClass = await evaluate(`!!document.querySelector('.xpane.remote .xpane-list.drop')`);
+await shot('ui-06-transfer-drag.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(250);
+
+// edit session (rules + swatches)
+await evaluate(
+  `(() => { const el = [...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('生产 Web')); const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 30, clientY: r.top + 10 })); })()`,
+);
+await sleep(300);
+await evaluate(`[...document.querySelectorAll('.menu-item')].find(e => e.textContent.includes('编辑')).click()`);
+await sleep(500);
+report.editModal = await evaluate(`document.querySelectorAll('.session-form').length`);
+report.ruleRows = await evaluate(`document.querySelectorAll('.rule-row').length`);
+report.swatches = await evaluate(`document.querySelectorAll('.swatch').length`);
+await shot('ui-06-edit-session.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(250);
+
+// settings：深色/浅色开关 + 主题列表
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))`);
+await sleep(450);
+report.settingsModal = await evaluate(`document.querySelectorAll('.settings-form').length`);
+report.settingsSections = await evaluate(`document.querySelectorAll('.settings-section').length`);
+report.themeItemsBefore = await evaluate(`document.querySelectorAll('.dd-item').length`);
+await evaluate(`document.querySelector('.dd-btn')?.click()`);
+await sleep(250);
+report.themeItems = await evaluate(`document.querySelectorAll('.dd-item').length`);
+report.themeSeg = await evaluate(`document.querySelectorAll('.seg-btn').length`);
+await shot('ui-10-settings.png');
+const themeBefore = await evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim()`);
+await evaluate(`[...document.querySelectorAll('.dd-item')][1]?.click()`);
+await sleep(400);
+const themeAfter = await evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim()`);
+report.themeChanged = themeBefore !== themeAfter;
+report.themeBg = themeAfter;
+await shot('ui-09-theme-picker.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(300);
+
+// forwarding
+await evaluate(`document.querySelector('.rail-btn[title*="转发"]').click()`);
+await sleep(500);
+report.fwdRows = await evaluate(`document.querySelectorAll('.fwd-row').length`);
+report.fwdBadge = await evaluate(`document.querySelector('.fwd-row .badge')?.textContent || ''`);
+await shot('ui-08-forwards.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(250);
+
+// 高亮规则
+await evaluate(`document.querySelector('.status-btn[title*="高亮"]')?.click()`);
+await sleep(400);
+report.hlRows = await evaluate(`document.querySelectorAll('.hl-row').length`);
+report.hlNames = await evaluate(
+  `[...document.querySelectorAll('.hl-name')].slice(0, 4).map(e => e.textContent).join(' | ')`,
+);
+await shot('ui-20-highlight-rules.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(200);
+
+// 版本更新：标题栏版本号后面的红点 → 点开面板
+report.verDot = await evaluate(
+  `(() => { const d = document.querySelector('.ver-dot'); if (!d) return 'none'; return d.classList.contains('hidden') ? 'hidden' : 'shown'; })()`,
+);
+await evaluate(`document.querySelector('.ver-dot')?.click()`);
+await sleep(900);
+report.updateModal = await evaluate(`document.querySelectorAll('.upd').length`);
+report.updateSub = await evaluate(`document.querySelector('.upd-sub')?.textContent || ''`);
+report.updateNotes = await evaluate(
+  `[...document.querySelectorAll('.upd-notes-h, .upd-notes-li')].map(e => e.textContent).join(' | ')`,
+);
+report.updateBtns = await evaluate(
+  `[...document.querySelectorAll('.upd-foot .btn')].map(b => b.textContent).join(' | ')`,
+);
+await shot('ui-25-update.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(200);
+
+// 图形桌面功能已移除：确认界面里没有类型卡、桌面标签或诊断弹窗入口
+report.typeCards = await evaluate(`document.querySelectorAll('.type-card').length`);
+report.railDesktopBtn = await evaluate(
+  `[...document.querySelectorAll('.rail-btn')].some(b => b.title.includes('桌面'))`,
+);
+await shot('ui-24-no-desktop-ui.png');
+
+console.log(JSON.stringify({ report, errors }, null, 2));
+
+await send('Page.close').catch(() => {});
+ws.close();
+chrome.kill();
+server.close();
+try {
+  fs.rmSync(profile, { recursive: true, force: true });
+} catch {
+  /* chrome may still hold files */
+}
+process.exit(errors.length ? 1 : 0);

@@ -1,0 +1,571 @@
+export namespace main {
+	
+	export class AppInfo {
+	    version: string;
+	    configPath: string;
+	    knownHostsPath: string;
+	    bootError: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AppInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.configPath = source["configPath"];
+	        this.knownHostsPath = source["knownHostsPath"];
+	        this.bootError = source["bootError"];
+	    }
+	}
+	export class ConnectResult {
+	    ok: boolean;
+	    termId: string;
+	    needTrust: boolean;
+	    host: string;
+	    fingerprint: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConnectResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.termId = source["termId"];
+	        this.needTrust = source["needTrust"];
+	        this.host = source["host"];
+	        this.fingerprint = source["fingerprint"];
+	        this.message = source["message"];
+	    }
+	}
+	export class Container {
+	    id: string;
+	    name: string;
+	    image: string;
+	    state: string;
+	    status: string;
+	    ports: string;
+	    cpu: number;
+	    memUsed: number;
+	    memLimit: number;
+	    memPct: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Container(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.image = source["image"];
+	        this.state = source["state"];
+	        this.status = source["status"];
+	        this.ports = source["ports"];
+	        this.cpu = source["cpu"];
+	        this.memUsed = source["memUsed"];
+	        this.memLimit = source["memLimit"];
+	        this.memPct = source["memPct"];
+	    }
+	}
+	export class DesktopInfo {
+	    id: string;
+	    url: string;
+	    host: string;
+	    port: number;
+	    note: string;
+	    title: string;
+	    pass: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DesktopInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.url = source["url"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.note = source["note"];
+	        this.title = source["title"];
+	        this.pass = source["pass"];
+	    }
+	}
+	export class DropResult {
+	    dir: string;
+	    count: number;
+	    names: string[];
+	    total: number;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new DropResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.dir = source["dir"];
+	        this.count = source["count"];
+	        this.names = source["names"];
+	        this.total = source["total"];
+	        this.note = source["note"];
+	    }
+	}
+	export class K8sPod {
+	    name: string;
+	    namespace: string;
+	    ready: string;
+	    status: string;
+	    restarts: string;
+	    age: string;
+	    node: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new K8sPod(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.namespace = source["namespace"];
+	        this.ready = source["ready"];
+	        this.status = source["status"];
+	        this.restarts = source["restarts"];
+	        this.age = source["age"];
+	        this.node = source["node"];
+	    }
+	}
+	export class K8sNode {
+	    name: string;
+	    status: string;
+	    roles: string;
+	    version: string;
+	    ip: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new K8sNode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.status = source["status"];
+	        this.roles = source["roles"];
+	        this.version = source["version"];
+	        this.ip = source["ip"];
+	    }
+	}
+	export class K8sInfo {
+	    available: boolean;
+	    command: string;
+	    message: string;
+	    nodes: K8sNode[];
+	    pods: K8sPod[];
+	
+	    static createFrom(source: any = {}) {
+	        return new K8sInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.command = source["command"];
+	        this.message = source["message"];
+	        this.nodes = this.convertValues(source["nodes"], K8sNode);
+	        this.pods = this.convertValues(source["pods"], K8sPod);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	export class LargeFile {
+	    size: number;
+	    path: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LargeFile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.size = source["size"];
+	        this.path = source["path"];
+	    }
+	}
+	export class PrepareResult {
+	    ok: boolean;
+	    port: number;
+	    session: string;
+	    hint: string;
+	    log: string;
+	    pass: string;
+	    method: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PrepareResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.port = source["port"];
+	        this.session = source["session"];
+	        this.hint = source["hint"];
+	        this.log = source["log"];
+	        this.pass = source["pass"];
+	        this.method = source["method"];
+	    }
+	}
+	export class ServiceStatus {
+	    name: string;
+	    state: string;
+	    version: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServiceStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.state = source["state"];
+	        this.version = source["version"];
+	    }
+	}
+	export class UpdateInfo {
+	    current: string;
+	    latest: string;
+	    hasUpdate: boolean;
+	    notes: string;
+	    publishedAt: string;
+	    pageUrl: string;
+	    assetUrl: string;
+	    assetName: string;
+	    size: number;
+	    error: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.current = source["current"];
+	        this.latest = source["latest"];
+	        this.hasUpdate = source["hasUpdate"];
+	        this.notes = source["notes"];
+	        this.publishedAt = source["publishedAt"];
+	        this.pageUrl = source["pageUrl"];
+	        this.assetUrl = source["assetUrl"];
+	        this.assetName = source["assetName"];
+	        this.size = source["size"];
+	        this.error = source["error"];
+	    }
+	}
+	export class WindowHint {
+	    w: number;
+	    h: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new WindowHint(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.w = source["w"];
+	        this.h = source["h"];
+	    }
+	}
+
+}
+
+export namespace sshx {
+	
+	export class FileEntry {
+	    name: string;
+	    path: string;
+	    size: number;
+	    mode: string;
+	    isDir: boolean;
+	    isLink: boolean;
+	    modTime: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.size = source["size"];
+	        this.mode = source["mode"];
+	        this.isDir = source["isDir"];
+	        this.isLink = source["isLink"];
+	        this.modTime = source["modTime"];
+	    }
+	}
+	export class ForwardInfo {
+	    key: string;
+	    rule: store.Forward;
+	    listenAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ForwardInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.rule = this.convertValues(source["rule"], store.Forward);
+	        this.listenAt = source["listenAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
+export namespace store {
+	
+	export class Forward {
+	    type: string;
+	    listenHost: string;
+	    listenPort: number;
+	    destHost: string;
+	    destPort: number;
+	    enabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Forward(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.type = source["type"];
+	        this.listenHost = source["listenHost"];
+	        this.listenPort = source["listenPort"];
+	        this.destHost = source["destHost"];
+	        this.destPort = source["destPort"];
+	        this.enabled = source["enabled"];
+	    }
+	}
+	export class SessionInput {
+	    id: string;
+	    kind: string;
+	    name: string;
+	    group: string;
+	    host: string;
+	    port: number;
+	    user: string;
+	    auth: string;
+	    password: string;
+	    keyPath: string;
+	    keyPass: string;
+	    color: string;
+	    forwards: Forward[];
+	    vncHost: string;
+	    vncPort: number;
+	    vncPass: string;
+	    clearVncPass: boolean;
+	    vncAuto: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.name = source["name"];
+	        this.group = source["group"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.auth = source["auth"];
+	        this.password = source["password"];
+	        this.keyPath = source["keyPath"];
+	        this.keyPass = source["keyPass"];
+	        this.color = source["color"];
+	        this.forwards = this.convertValues(source["forwards"], Forward);
+	        this.vncHost = source["vncHost"];
+	        this.vncPort = source["vncPort"];
+	        this.vncPass = source["vncPass"];
+	        this.clearVncPass = source["clearVncPass"];
+	        this.vncAuto = source["vncAuto"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SessionView {
+	    id: string;
+	    kind: string;
+	    name: string;
+	    group: string;
+	    host: string;
+	    port: number;
+	    user: string;
+	    auth: string;
+	    keyPath: string;
+	    color: string;
+	    hasPassword: boolean;
+	    hasKeyPass: boolean;
+	    forwards: Forward[];
+	    vncHost: string;
+	    vncPort: number;
+	    hasVncPass: boolean;
+	    vncAuto: string;
+	    createdAt: number;
+	    updatedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new SessionView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.kind = source["kind"];
+	        this.name = source["name"];
+	        this.group = source["group"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.auth = source["auth"];
+	        this.keyPath = source["keyPath"];
+	        this.color = source["color"];
+	        this.hasPassword = source["hasPassword"];
+	        this.hasKeyPass = source["hasKeyPass"];
+	        this.forwards = this.convertValues(source["forwards"], Forward);
+	        this.vncHost = source["vncHost"];
+	        this.vncPort = source["vncPort"];
+	        this.hasVncPass = source["hasVncPass"];
+	        this.vncAuto = source["vncAuto"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Settings {
+	    fontFamily: string;
+	    fontSize: number;
+	    fontWeight: number;
+	    lineHeight: number;
+	    theme: string;
+	    scrollback: number;
+	    copyOnSelect: boolean;
+	    rightClickPaste: boolean;
+	    cursorStyle: string;
+	    cursorBlink: boolean;
+	    padding: number;
+	    confirmClose: boolean;
+	    connectTimeout: number;
+	    keepAlive: number;
+	    disableHighlight: boolean;
+	    disableEnglishInput: boolean;
+	    disableLineNumbers: boolean;
+	    disableRestoreTabs: boolean;
+	    disableAutoDesktop: boolean;
+	    disableUpdateCheck: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.fontFamily = source["fontFamily"];
+	        this.fontSize = source["fontSize"];
+	        this.fontWeight = source["fontWeight"];
+	        this.lineHeight = source["lineHeight"];
+	        this.theme = source["theme"];
+	        this.scrollback = source["scrollback"];
+	        this.copyOnSelect = source["copyOnSelect"];
+	        this.rightClickPaste = source["rightClickPaste"];
+	        this.cursorStyle = source["cursorStyle"];
+	        this.cursorBlink = source["cursorBlink"];
+	        this.padding = source["padding"];
+	        this.confirmClose = source["confirmClose"];
+	        this.connectTimeout = source["connectTimeout"];
+	        this.keepAlive = source["keepAlive"];
+	        this.disableHighlight = source["disableHighlight"];
+	        this.disableEnglishInput = source["disableEnglishInput"];
+	        this.disableLineNumbers = source["disableLineNumbers"];
+	        this.disableRestoreTabs = source["disableRestoreTabs"];
+	        this.disableAutoDesktop = source["disableAutoDesktop"];
+	        this.disableUpdateCheck = source["disableUpdateCheck"];
+	    }
+	}
+
+}
+

@@ -1,0 +1,12 @@
+Cascadia Mono
+=============
+
+EmTerm 内置了 Cascadia Mono 字体（frontend/public/fonts/CascadiaMono.ttf），
+用于保证在任何电脑上终端字体的外观一致。
+
+Cascadia Code / Cascadia Mono
+Copyright (c) Microsoft Corporation.
+Licensed under the SIL Open Font License, Version 1.1.
+https://openfontlicense.org
+
+该字体可以随软件一起分发；如需修改字体本身，请遵循 OFL 1.1 的条款。

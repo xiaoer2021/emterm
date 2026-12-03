@@ -1,0 +1,1490 @@
+import { api, type Container, type Route, type SysInfo } from './api';
+import { clear, h } from './dom';
+
+type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'k8s';
+
+function fmtBytes(n: number): string {
+  if (!n || n < 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+function fmtCount(n: number): string {
+  if (!n || n <= 0) return '0';
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}G`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e4) return `${(n / 1e3).toFixed(1)}K`;
+  return String(Math.round(n));
+}
+
+function fmtRate(n: number): string {
+  if (!n || n < 0) return '0 B/s';
+  return `${fmtBytes(n)}/s`;
+}
+
+function fmtBootTime(sec: number): string {
+  if (!sec || sec <= 0) return '—';
+  const boot = new Date(Date.now() - sec * 1000);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${boot.getFullYear()}-${p(boot.getMonth() + 1)}-${p(boot.getDate())} ${p(boot.getHours())}:${p(boot.getMinutes())}`;
+}
+
+function fmtDuration(sec: number): string {
+  if (!sec || sec <= 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const hh = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d} 天 ${hh} 小时`;
+  if (hh > 0) return `${hh} 小时 ${m} 分`;
+  return `${m} 分钟`;
+}
+
+function usageColor(p: number, accent: string): string {
+  if (p >= 90) return 'var(--danger)';
+  if (p >= 75) return '#e6c07b';
+  return accent;
+}
+
+const DOCKER_NET = /^(lo|docker|br-|veth|virbr|vnet|cni|flannel|cali|kube|tunl|dummy)/;
+
+interface SparkPoint {
+  l1: number;
+  l5: number;
+  l15: number;
+  user: number;
+  sys: number;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
+  cpu: '#5b9dff',
+  mem: '#e08ad8',
+  disk: '#e6c07b',
+  net: '#7fd88f',
+  docker: '#4aa8ff',
+  k8s: '#8aa0ff',
+};
+
+const RING_R = 34;
+const RING_C = 2 * Math.PI * RING_R;
+
+const ICONS: Record<string, string> = {
+  cpu: '<rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M9.5 2.5v2M14.5 2.5v2M9.5 19.5v2M14.5 19.5v2M2.5 9.5h2M2.5 14.5h2M19.5 9.5h2M19.5 14.5h2"/>',
+  mem: '<rect x="2.5" y="7" width="19" height="9" rx="2"/><path d="M6.5 16v3M10.5 16v3M14.5 16v3M18.5 16v3M6.5 10.5h11"/>',
+  disk: '<rect x="2.5" y="14" width="19" height="6" rx="2"/><path d="M4.5 14 7 5.5h10L19.5 14"/><path d="M6.5 17h.01M10 17h.01"/>',
+  net: '<path d="M4.5 12.5a10 10 0 0 1 15 0"/><path d="M7.8 15.8a5.6 5.6 0 0 1 8.4 0"/><circle cx="12" cy="19.5" r="1"/>',
+  route: '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h7a4 4 0 0 1 4 4v4"/><path d="M15 12l3 3 3-3"/>',
+  host: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+  gauge: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4.5-5.5"/><circle cx="12" cy="18" r="1.4"/>',
+  temp: '<path d="M10 13.6V5.2a2 2 0 1 1 4 0v8.4a4 4 0 1 1-4 0z"/><path d="M12 9.5v5"/>',
+  user: '<circle cx="12" cy="8" r="3.4"/><path d="M5.2 20a6.8 6.8 0 0 1 13.6 0"/>',
+  kernel: '<rect x="3.5" y="4" width="17" height="6" rx="1.6"/><rect x="3.5" y="14" width="17" height="6" rx="1.6"/><path d="M7 7h.01M7 17h.01"/>',
+  io: '<path d="M2.5 12h4l2.2-5.5 3.1 11 2.2-5.5h7.5"/>',
+  proc: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
+  box: '<path d="M20.5 7.8 12 3 3.5 7.8v8.4L12 21l8.5-4.8z"/><path d="M3.5 7.8 12 12.6l8.5-4.8"/><path d="M12 12.6V21"/>',
+};
+
+function iconEl(name: string): HTMLElement {
+  const span = h('span', { class: 'tcard-ico' });
+  span.innerHTML =
+    `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] ?? ''}</svg>`;
+  return span;
+}
+
+interface Ring {
+  el: HTMLElement;
+  arc: SVGCircleElement;
+  value: HTMLElement;
+  sub: HTMLElement;
+}
+
+export class ToolsPanel {
+  readonly el: HTMLElement;
+
+  private termId: string;
+  private started = false;
+  private history: SparkPoint[] = [];
+  private series: '1' | '5' | '15' = '1';
+  private views: Record<ViewKey, HTMLElement>;
+  private tabButtons: HTMLElement[] = [];
+  private message: HTMLElement;
+  private label: string;
+  private hideDocker = true;
+  private last: SysInfo | null = null;
+  private rings: Ring[] = [];
+  private showUser = true;
+  private showSys = true;
+  private memArcs: SVGCircleElement[] = [];
+  private netHistory: Array<{ rx: number; tx: number }> = [];
+  private lfPaths!: HTMLInputElement;
+  private lfMin!: HTMLSelectElement;
+  private lfTop!: HTMLSelectElement;
+  private lfBtn!: HTMLButtonElement;
+  private lfRes!: HTMLElement;
+  private dockerRes!: HTMLElement;
+  private dockerBtn!: HTMLButtonElement;
+  private dockerAt = 0;
+  private svcRes!: HTMLElement;
+  private k8sMsg!: HTMLElement;
+  private k8sNodes!: HTMLElement;
+  private k8sPods!: HTMLElement;
+  private k8sBtn!: HTMLButtonElement;
+  private k8sAt = 0;
+
+  constructor(termId: string, label: string, onClose: () => void) {
+    this.termId = termId;
+    this.label = label;
+
+    this.message = h('div', { class: 'tunsupported' }, '正在采集…');
+
+    this.views = {
+      all: this.buildAll(label),
+      cpu: this.buildCPU(),
+      mem: this.buildMem(),
+      disk: this.buildDisk(),
+      net: this.buildNet(),
+      docker: this.buildDocker(),
+      k8s: this.buildK8s(),
+    };
+
+    const tabs: Array<[ViewKey, string]> = [
+      ['all', '综合'],
+      ['cpu', '处理器'],
+      ['mem', '内存'],
+      ['disk', '磁盘'],
+      ['net', '网络'],
+      ['docker', '常用服务'],
+      ['k8s', 'K8s'],
+    ];
+
+    const tabBar = h('div', { class: 'tools-tabs' });
+    for (const [key, text] of tabs) {
+      const b = h('button', {
+        class: `tools-tab${key === 'all' ? ' active' : ''}`,
+        'data-tab': key,
+        onclick: () => this.switchTab(key),
+      }, text);
+      this.tabButtons.push(b);
+      tabBar.append(b);
+    }
+
+    const body = h('div', { class: 'tools-content' });
+    for (const key of Object.keys(this.views) as ViewKey[]) {
+      body.append(this.views[key]);
+    }
+
+    this.el = h('div', { class: 'tools-pane' }, [
+      h('div', { class: 'tools-head' }, [
+        h('span', { class: 'tools-title' }, '工具'),
+        h('span', { class: 'tools-sub' }, '实时监控'),
+        h('div', { class: 'spacer' }),
+        h('button', {
+          class: 'btn icon',
+          title: '立即刷新',
+          onclick: () => {
+            this.started = false;
+            void this.start();
+          },
+        }, '↻'),
+        h('button', { class: 'btn icon', title: '关闭工具面板', onclick: onClose }, '✕'),
+      ]),
+      tabBar,
+      this.message,
+      body,
+    ]);
+    this.message.style.display = 'none';
+    this.switchTab('all');
+  }
+
+  /* ---------- 视图构建 ---------- */
+
+  private makeView(key: ViewKey, children: HTMLElement[]): HTMLElement {
+    return h('div', { class: `tools-view${key === 'all' ? ' active' : ''}`, 'data-view': key }, children);
+  }
+
+  private head(text: string, ref?: string, icon?: string): HTMLElement {
+    return h('div', { class: 'tcard-head' }, [
+      h('span', { class: 'tcard-title' }, [icon ? iconEl(icon) : null, h('span', null, text)]),
+      ref ? h('span', { class: 'tv-big', 'data-ref': ref }, '—') : null,
+    ]);
+  }
+
+  private bar(ref: string): HTMLElement {
+    return h('div', { class: 'tbar', 'data-ref': ref }, [h('div', { class: 'tfill' })]);
+  }
+
+  private sub(ref: string, text = ''): HTMLElement {
+    return h('div', { class: 'tv-sub', 'data-ref': ref }, text);
+  }
+
+  private ring(title: string, color: string): Ring {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 80 80');
+    svg.setAttribute('class', 'ring-svg');
+
+    const bgCircle = document.createElementNS(SVG_NS, 'circle');
+    bgCircle.setAttribute('cx', '40');
+    bgCircle.setAttribute('cy', '40');
+    bgCircle.setAttribute('r', String(RING_R));
+    bgCircle.setAttribute('class', 'ring-bg');
+
+    const arc = document.createElementNS(SVG_NS, 'circle');
+    arc.setAttribute('cx', '40');
+    arc.setAttribute('cy', '40');
+    arc.setAttribute('r', String(RING_R));
+    arc.setAttribute('class', 'ring-arc');
+    arc.setAttribute('stroke', color);
+    arc.setAttribute('stroke-dasharray', String(RING_C));
+    arc.setAttribute('stroke-dashoffset', String(RING_C));
+    arc.setAttribute('transform', 'rotate(-90 40 40)');
+    svg.append(bgCircle, arc);
+
+    const value = h('div', { class: 'ring-val' }, '—');
+    const sub = h('div', { class: 'ring-sub' }, '');
+    const el = h('div', { class: 'ring-item' }, [
+      h('div', { class: 'ring-wrap' }, [svg, value]),
+      h('div', { class: 'ring-title' }, title),
+      sub,
+    ]);
+    return { el, arc, value, sub };
+  }
+
+  private setRing(r: Ring, pct: number, value: string, title: string, sub: string): void {
+    const p = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+    r.arc.setAttribute('stroke-dashoffset', String(RING_C * (1 - p / 100)));
+    r.value.textContent = value;
+    const t = r.el.querySelector('.ring-title');
+    if (t) t.textContent = title;
+    r.sub.textContent = sub;
+  }
+
+  private buildAll(label: string): HTMLElement {
+    const ringCpu = this.ring(`CPU · —`, ACCENT.cpu);
+    const ringMem = this.ring(`内存 · —`, ACCENT.mem);
+    const ringDisk = this.ring(`磁盘 · —`, ACCENT.disk);
+    this.rings = [ringCpu, ringMem, ringDisk];
+
+    return this.makeView('all', [
+      h('section', { class: 'tcard full host-card' }, [
+        h('div', { class: 'th-top' }, [
+          h('div', { class: 'th-main' }, [
+            h('div', { class: 'th-row' }, [
+              h('span', { class: 'th-name', 'data-ref': 'hostLabel' }, label),
+              h('span', { class: 'th-chip', 'data-ref': 'hostIp' }, ''),
+            ]),
+            h('div', { class: 'th-meta', 'data-ref': 'hostMeta' }, '读取中…'),
+          ]),
+          h('div', { class: 'th-times' }, [
+            h('div', { class: 'th-time-item' }, [
+              h('span', { class: 'th-time-k' }, '启动'),
+              h('span', { class: 'th-time-v', 'data-ref': 'bootAt' }, '—'),
+            ]),
+            h('div', { class: 'th-time-item' }, [
+              h('span', { class: 'th-time-k' }, '已运行'),
+              h('span', { class: 'th-time-v', 'data-ref': 'uptimeAgo' }, '—'),
+            ]),
+          ]),
+        ]),
+        h('div', { class: 'rings' }, [ringCpu.el, ringMem.el, ringDisk.el]),
+      ]),
+
+      h('div', { class: 'tgrid' }, [
+        h('section', { class: 'tcard cpu' }, [
+          this.head('CPU', 'cpuPct', 'cpu'),
+          this.bar('cpuBar'),
+          this.sub('cpuSub', 'User — · Sys —'),
+        ]),
+        h('section', { class: 'tcard mem' }, [
+          this.head('内存', 'memPct', 'mem'),
+          this.bar('memBar'),
+          this.sub('memSub'),
+        ]),
+        h('section', { class: 'tcard disk' }, [
+          this.head('磁盘', 'diskPct', 'disk'),
+          this.bar('diskBar'),
+          this.sub('diskSub'),
+        ]),
+        h('section', { class: 'tcard net' }, [
+          this.head('网络', undefined, 'net'),
+          h('div', { class: 'tn-rates card' }, [
+            h('span', { class: 'tn-rate down', 'data-ref': 'netRx' }, '↓ —'),
+            h('span', { class: 'tn-rate up', 'data-ref': 'netTx' }, '↑ —'),
+          ]),
+          this.sub('netGw'),
+        ]),
+      ]),
+
+      h('section', { class: 'tcard full cpu' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('cpu'), h('span', null, 'CPU 负载趋势')]),
+          h('div', { class: 'spacer' }),
+          ...this.seriesBtns(),
+        ]),
+        h('div', { class: 'tload' }, [
+          h('span', { class: 'tl-value', 'data-ref': 'loadCur' }, '0.00'),
+          h('div', { class: 'tspark', 'data-ref': 'spark' }),
+        ]),
+      ]),
+
+      h('section', { class: 'tcard full disk' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('disk'), h('span', null, '磁盘分区')]),
+        ]),
+        h('div', { class: 'tlist', 'data-ref': 'parts' }),
+      ]),
+
+      h('section', { class: 'tcard full net' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('net'), h('span', null, '网络接口')]),
+          h('div', { class: 'spacer' }),
+          this.dockerToggle(),
+        ]),
+        h('div', { class: 'tlist', 'data-ref': 'net' }),
+      ]),
+
+      h('section', { class: 'tcard full net' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('route'), h('span', null, '路由表')]),
+        ]),
+        this.sub('routeHint'),
+        h('div', { class: 'tlist', 'data-ref': 'routes' }),
+      ]),
+    ]);
+  }
+
+  private dockerToggle(): HTMLElement {
+    const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    box.checked = this.hideDocker;
+    box.addEventListener('change', () => {
+      this.hideDocker = box.checked;
+      if (this.last) {
+        this.renderNet(this.last);
+        this.renderRoutes(this.last);
+      }
+    });
+    return h('label', { class: 'tchk', title: '隐藏 docker0 / br-* / veth* 等容器虚拟网卡' }, [
+      box,
+      h('span', null, '隐藏 docker 网络'),
+    ]);
+  }
+
+  private buildCPU(): HTMLElement {
+    return this.makeView('cpu', [
+      h('div', { class: 'stat-grid' }, [
+        this.statCard('总负载', 'cpuPct', 'cpu', 'coreSub', '核心数 —'),
+        this.statCard('负载均值 (1M)', 'loadCur', 'gauge', 'loadSub', '5m — · 15m —'),
+        this.statCard('CPU 温度', 'cpuTemp', 'temp', '', '温度传感器'),
+        this.statCard('用户态 (USER)', 'userPct', 'user', '', '用户进程'),
+        this.statCard('内核态 (SYS)', 'sysPct', 'kernel', '', '系统调用/中断'),
+        this.statCard('IO 等待', 'ioPct', 'io', '', '磁盘等待'),
+      ]),
+      h('section', { class: 'tcard full cpu' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('cpu'), h('span', null, '负载历史')]),
+          h('div', { class: 'spacer' }),
+          ...this.seriesBtns(),
+          this.legendBtn('sys', 'Sys', ACCENT.mem),
+          this.legendBtn('user', 'User', ACCENT.cpu),
+        ]),
+        h('div', { class: 'tload' }, [h('div', { class: 'tspark tall', 'data-ref': 'cpuchart' })]),
+      ]),
+      h('section', { class: 'tcard full cpu' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('cpu'), h('span', null, '核心详情')]),
+        ]),
+        h('div', { class: 'core-grid', 'data-ref': 'cores' }),
+      ]),
+      h('section', { class: 'tcard full cpu' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '进程 CPU 占用排行')]),
+          h('div', { class: 'spacer' }),
+          h('span', { class: 'tv-sub', 'data-ref': 'procHint' }, ''),
+        ]),
+        h('div', { class: 'proc-list', 'data-ref': 'procs' }),
+      ]),
+    ]);
+  }
+
+  private statCard(title: string, ref: string, icon: string, subRef: string, subText: string): HTMLElement {
+    return h('section', { class: 'scard' }, [
+      h('div', { class: 'scard-head' }, [iconEl(icon), h('span', null, title)]),
+      h('div', { class: 'scard-val', 'data-ref': ref }, '—'),
+      subRef
+        ? h('div', { class: 'scard-sub', 'data-ref': subRef }, subText)
+        : h('div', { class: 'scard-sub' }, subText),
+    ]);
+  }
+
+  private legendBtn(key: 'user' | 'sys', text: string, color: string): HTMLElement {
+    const on = key === 'user' ? this.showUser : this.showSys;
+    return h('button', {
+      class: `legend-btn${on ? ' on' : ''}`,
+      'data-legend': key,
+      onclick: () => {
+        if (key === 'user') this.showUser = !this.showUser;
+        else this.showSys = !this.showSys;
+        this.el.querySelectorAll('.legend-btn').forEach((b) => {
+          const k = (b as HTMLElement).dataset.legend;
+          b.classList.toggle('on', k === 'user' ? this.showUser : this.showSys);
+        });
+        this.drawSparks();
+      },
+    }, [h('span', { class: 'legend-dot', style: `background:${color}` }), h('span', null, text)]);
+  }
+
+  private buildMem(): HTMLElement {
+    const donut = document.createElementNS(SVG_NS, 'svg');
+    donut.setAttribute('viewBox', '0 0 140 140');
+    donut.setAttribute('class', 'mem-donut');
+    const R = 54;
+    const C = 2 * Math.PI * R;
+    const mkArc = (color: string): SVGCircleElement => {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', '70');
+      c.setAttribute('cy', '70');
+      c.setAttribute('r', String(R));
+      c.setAttribute('fill', 'none');
+      c.setAttribute('stroke', color);
+      c.setAttribute('stroke-width', '15');
+      c.setAttribute('stroke-dasharray', `0 ${C}`);
+      c.setAttribute('stroke-dashoffset', '0');
+      c.setAttribute('transform', 'rotate(-90 70 70)');
+      donut.append(c);
+      return c;
+    };
+    const base = document.createElementNS(SVG_NS, 'circle');
+    base.setAttribute('cx', '70');
+    base.setAttribute('cy', '70');
+    base.setAttribute('r', String(R));
+    base.setAttribute('fill', 'none');
+    base.setAttribute('stroke', 'var(--bg-3)');
+    base.setAttribute('stroke-width', '15');
+    donut.append(base);
+    this.memArcs = [mkArc(ACCENT.mem), mkArc(ACCENT.disk), mkArc('#3a4150')];
+
+    const memRow = (label: string, ref: string, color: string): HTMLElement =>
+      h('div', { class: 'mem-line' }, [
+        h('div', { class: 'mem-line-top' }, [
+          h('span', { class: 'mem-dot', style: `background:${color}` }),
+          h('span', { class: 'mem-line-k' }, label),
+          h('span', { class: 'mem-line-v', 'data-ref': ref }, '—'),
+        ]),
+        h('div', { class: 'mem-line-bar' }, [
+          h('div', { class: 'mem-line-fill', 'data-ref': `${ref}Bar`, style: `background:${color}` }),
+        ]),
+      ]);
+
+    return this.makeView('mem', [
+      h('section', { class: 'tcard full mem' }, [
+        h('div', { class: 'mem-donut-wrap' }, [
+          donut,
+          h('div', { class: 'mem-donut-center' }, [
+            h('b', { 'data-ref': 'memPct' }, '—'),
+            h('span', { 'data-ref': 'memDonutSub' }, '— / —'),
+          ]),
+        ]),
+        h('div', { class: 'mem-two' }, [
+          h('div', { class: 'mem-box ok' }, [
+            h('div', { class: 'mb-k' }, '可用内存'),
+            h('div', { class: 'mb-v', 'data-ref': 'memAvailV' }, '—'),
+            h('div', { class: 'mb-s' }, '应用可立即使用'),
+          ]),
+          h('div', { class: 'mem-box bad' }, [
+            h('div', { class: 'mb-k' }, '已用内存'),
+            h('div', { class: 'mb-v', 'data-ref': 'memUsedV' }, '—'),
+            h('div', { class: 'mb-s' }, '总计 - 可用'),
+          ]),
+        ]),
+        h('div', { class: 'mem-lines' }, [
+          memRow('页面缓存 (Cached)', 'memCachedV', ACCENT.disk),
+          memRow('缓冲区 (Buffers)', 'memBuffersV', ACCENT.mem),
+          memRow('空闲内存 (Free)', 'memFreeV', '#6b7480'),
+        ]),
+        h('div', { class: 'swap-card' }, [
+          h('div', { class: 'swap-head' }, [
+            iconEl('mem'),
+            h('span', null, 'Swap 交换分区'),
+            h('div', { class: 'spacer' }),
+            h('span', { class: 'swap-pct', 'data-ref': 'swapPct' }, '—'),
+          ]),
+          this.bar('swapBar'),
+          h('div', { class: 'tv-sub', 'data-ref': 'swapSub' }, '—'),
+        ]),
+      ]),
+      h('section', { class: 'tcard full mem' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '内存占用排行')]),
+          h('div', { class: 'spacer' }),
+          h('span', { class: 'tv-sub', 'data-ref': 'memProcHint' }, ''),
+        ]),
+        h('div', { class: 'proc-list', 'data-ref': 'memprocs' }),
+      ]),
+    ]);
+  }
+
+  private buildDisk(): HTMLElement {
+    this.lfPaths = h('input', { class: 'input', spellcheck: 'false' }) as HTMLInputElement;
+    this.lfPaths.value = '/home /var /opt';
+
+    this.lfMin = h('select', { class: 'input' }, [
+      h('option', { value: '100' }, '≥ 100MB'),
+      h('option', { value: '500' }, '≥ 500MB'),
+      h('option', { value: '1024' }, '≥ 1GB'),
+      h('option', { value: '5120' }, '≥ 5GB'),
+    ]) as HTMLSelectElement;
+
+    this.lfTop = h('select', { class: 'input' }, [
+      h('option', { value: '20' }, 'Top 20'),
+      h('option', { value: '50' }, 'Top 50'),
+      h('option', { value: '100' }, 'Top 100'),
+    ]) as HTMLSelectElement;
+
+    this.lfBtn = h('button', { class: 'btn primary', onclick: () => void this.scanLarge() }, '扫描大文件');
+    this.lfRes = h('div', { class: 'lf-results' }, [
+      h('div', { class: 'tempty' }, '点击「扫描大文件」按钮开始分析'),
+    ]);
+
+    return this.makeView('disk', [
+      h('section', { class: 'tcard full disk' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('disk'), h('span', null, '磁盘分区')]),
+        ]),
+        h('div', { class: 'disk-list', 'data-ref': 'diskcards' }),
+      ]),
+      h('section', { class: 'tcard full disk' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('search'), h('span', null, '大文件分析')]),
+          h('div', { class: 'spacer' }),
+          this.lfBtn,
+        ]),
+        h('div', { class: 'lf-label' }, '搜索路径（空格分隔多个目录）'),
+        this.lfPaths,
+        h('div', { class: 'lf-row' }, [
+          h('div', { class: 'lf-col' }, [h('div', { class: 'lf-label' }, '最小大小'), this.lfMin]),
+          h('div', { class: 'lf-col' }, [h('div', { class: 'lf-label' }, '显示数量'), this.lfTop]),
+        ]),
+        this.lfRes,
+      ]),
+    ]);
+  }
+
+  private buildNet(): HTMLElement {
+    return this.makeView('net', [
+      h('div', { class: 'stat-grid' }, [
+        this.statCard('总连接数', 'connTotal', 'net', 'connSub', ''),
+        this.statCard('TCP 连接', 'connEstab', 'net', 'connTcpSub', ''),
+        this.statCard('文件句柄', 'fdUsed', 'proc', 'fdSub', ''),
+      ].slice(0, 3)),
+      h('section', { class: 'tcard full net' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('net'), h('span', null, '流量监控')]),
+          h('div', { class: 'spacer' }),
+          h('span', { class: 'tn-rates' }, [
+            h('span', { class: 'tn-rate down', 'data-ref': 'trafficRx' }, '↓ —'),
+            h('span', { class: 'tn-rate up', 'data-ref': 'trafficTx' }, '↑ —'),
+          ]),
+        ]),
+        h('div', { class: 'tspark tall', 'data-ref': 'netchart' }),
+      ]),
+      h('section', { class: 'tcard full net' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('net'), h('span', null, '监听端口')]),
+          h('span', { class: 'lp-count', 'data-ref': 'lpCount' }, '0'),
+        ]),
+        h('div', { class: 'lp-list', 'data-ref': 'ports' }),
+      ]),
+      h('section', { class: 'tcard full net' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('net'), h('span', null, '网络接口')]),
+          h('div', { class: 'spacer' }),
+          this.dockerToggle(),
+        ]),
+        h('div', { class: 'tlist', 'data-ref': 'net' }),
+      ]),
+      h('section', { class: 'tcard full net' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('route'), h('span', null, '路由表')]),
+        ]),
+        this.sub('routeHint'),
+        h('div', { class: 'tlist', 'data-ref': 'routes' }),
+      ]),
+    ]);
+  }
+
+  private seriesBtns(): HTMLElement[] {
+    const make = (key: '1' | '5' | '15', text: string): HTMLElement =>
+      h('button', {
+        class: `tl-tab${this.series === key ? ' active' : ''}`,
+        'data-series': key,
+        onclick: () => {
+          this.series = key;
+          this.el.querySelectorAll('.tl-tab').forEach((b) => {
+            b.classList.toggle('active', (b as HTMLElement).dataset.series === key);
+          });
+          this.drawSparks();
+        },
+      }, text);
+    return [make('1', '1 分钟'), make('5', '5 分钟'), make('15', '15 分钟')];
+  }
+
+  /* ---------- 交互 ---------- */
+
+  private switchTab(key: ViewKey): void {
+    for (const b of this.tabButtons) b.classList.toggle('active', b.dataset.tab === key);
+    for (const k of Object.keys(this.views) as ViewKey[]) {
+      this.views[k].classList.toggle('active', k === key);
+    }
+    if (key === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
+    if (key === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
+  }
+
+  private buildK8s(): HTMLElement {
+    this.k8sMsg = h('div', { class: 'tempty' }, '正在读取集群…');
+    this.k8sNodes = h('div', { class: 'tlist' });
+    this.k8sPods = h('div', { class: 'k8s-pods' });
+    this.k8sBtn = h('button', { class: 'btn', onclick: () => void this.loadK8s() }, '刷新');
+
+    return this.makeView('k8s', [
+      h('section', { class: 'tcard full k8s' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, '节点')]),
+          h('span', { class: 'lp-count', 'data-ref': 'k8sNodeCount' }, '0'),
+          h('div', { class: 'spacer' }),
+          this.k8sBtn,
+        ]),
+        this.k8sMsg,
+        this.k8sNodes,
+      ]),
+      h('section', { class: 'tcard full k8s' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, 'Pod')]),
+          h('span', { class: 'lp-count', 'data-ref': 'k8sPodCount' }, '0'),
+        ]),
+        this.k8sPods,
+      ]),
+    ]);
+  }
+
+  async loadK8s(): Promise<void> {
+    this.k8sAt = Date.now();
+    this.k8sBtn.disabled = true;
+    clear(this.k8sMsg);
+    this.k8sMsg.append('正在读取集群…');
+    try {
+      const info = await api.k8sOverview(this.termId);
+      clear(this.k8sMsg);
+      if (!info.available) {
+        this.k8sMsg.append(info.message || '这台主机上没有 kubectl / k3s');
+        this.setText('k8sNodeCount', '0');
+        this.setText('k8sPodCount', '0');
+        return;
+      }
+      this.k8sMsg.style.display = info.message ? '' : 'none';
+      if (info.message) this.k8sMsg.append(info.message);
+
+      clear(this.k8sNodes);
+      const nodes = info.nodes ?? [];
+      this.setText('k8sNodeCount', String(nodes.length));
+      for (const n of nodes) {
+        const ready = n.status === 'Ready';
+        this.k8sNodes.append(
+          h('div', { class: 'k8s-row' }, [
+            h('span', { class: `dc-dot${ready ? ' on' : ''}` }),
+            h('span', { class: 'k8s-name' }, n.name),
+            h('span', { class: 'k8s-badge' }, n.roles || 'node'),
+            h('span', { class: 'k8s-ver' }, n.version || ''),
+            h('span', { class: 'k8s-ip' }, n.ip || ''),
+          ]),
+        );
+      }
+
+      clear(this.k8sPods);
+      const pods = info.pods ?? [];
+      this.setText('k8sPodCount', String(pods.length));
+      for (const p of pods.slice(0, 120)) {
+        const running = p.status === 'Running' || p.status === 'Completed';
+        this.k8sPods.append(
+          h('div', { class: 'k8s-pod-row' }, [
+            h('span', { class: `dc-dot${running ? ' on' : ''}` }),
+            h('span', { class: 'k8s-ns' }, p.namespace),
+            h('span', { class: 'k8s-pod' }, p.name),
+            h('span', { class: 'k8s-ready' }, p.ready),
+            h('span', { class: 'k8s-status' }, p.status),
+            h('span', { class: 'k8s-age' }, p.age),
+          ]),
+        );
+      }
+      if (pods.length === 0) this.k8sPods.append(h('div', { class: 'tempty' }, '没有读到 Pod'));
+    } catch (e) {
+      clear(this.k8sMsg);
+      this.k8sMsg.append(String(e));
+    } finally {
+      this.k8sBtn.disabled = false;
+    }
+  }
+
+  private buildDocker(): HTMLElement {
+    this.dockerRes = h('div', { class: 'docker-list' }, [
+      h('div', { class: 'tempty' }, '正在读取容器…'),
+    ]);
+    this.dockerBtn = h('button', { class: 'btn', onclick: () => void this.loadDocker() }, '刷新');
+    this.svcRes = h('div', { class: 'svc-list' }, [h('div', { class: 'tempty' }, '读取中…')]);
+
+    return this.makeView('docker', [
+      h('section', { class: 'tcard full docker' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, 'Docker 容器')]),
+          h('span', { class: 'lp-count', 'data-ref': 'dockerCount' }, '0'),
+          h('div', { class: 'spacer' }),
+          this.dockerBtn,
+        ]),
+        this.dockerRes,
+      ]),
+      h('section', { class: 'tcard full docker' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '常用服务')]),
+          h('span', { class: 'lp-count', 'data-ref': 'svcCount' }, '0'),
+        ]),
+        this.svcRes,
+      ]),
+    ]);
+  }
+
+  private renderServices(list: Array<{ name: string; state: string; version: string }>): void {
+    clear(this.svcRes);
+    this.setText('svcCount', String(list.length));
+    if (list.length === 0) {
+      this.svcRes.append(h('div', { class: 'tempty' }, '没有检测到 nginx / mysql / redis 等常见服务'));
+      return;
+    }
+    for (const s of list) {
+      const active = s.state === 'active';
+      this.svcRes.append(
+        h('div', { class: 'svc-row' }, [
+          h('span', { class: `dc-dot${active ? ' on' : ''}` }),
+          h('span', { class: 'svc-name' }, s.name),
+          h('span', { class: 'svc-state' }, active ? '运行中' : s.state),
+          s.version ? h('span', { class: 'svc-ver' }, s.version) : null,
+        ]),
+      );
+    }
+  }
+
+  async loadDocker(): Promise<void> {
+    if (!this.dockerRes) return;
+    this.dockerAt = Date.now();
+    this.dockerBtn.disabled = true;
+    clear(this.dockerRes);
+    this.dockerRes.append(h('div', { class: 'tempty' }, '正在读取容器…'));
+
+    // 两块数据互不影响：没装 Docker 也能看到 nginx 等服务
+    const [containers, services] = await Promise.all([
+      api.dockerContainers(this.termId).then(
+        (v) => ({ ok: true as const, v }),
+        (e) => ({ ok: false as const, e }),
+      ),
+      api.hostServices(this.termId).then(
+        (v) => ({ ok: true as const, v }),
+        (e) => ({ ok: false as const, e }),
+      ),
+    ]);
+
+    if (containers.ok) {
+      this.renderDocker(containers.v);
+    } else {
+      clear(this.dockerRes);
+      this.dockerRes.append(h('div', { class: 'tempty error' }, String(containers.e)));
+      this.setText('dockerCount', '0');
+    }
+
+    if (services.ok) {
+      this.renderServices(services.v);
+    } else {
+      clear(this.svcRes);
+      this.svcRes.append(h('div', { class: 'tempty error' }, String(services.e)));
+      this.setText('svcCount', '0');
+    }
+
+    this.dockerBtn.disabled = false;
+  }
+
+  private renderDocker(list: Container[]): void {
+    clear(this.dockerRes);
+    this.setText('dockerCount', String(list.length));
+    if (list.length === 0) {
+      this.dockerRes.append(h('div', { class: 'tempty' }, '这台主机上没有容器'));
+      return;
+    }
+    for (const c of list) {
+      const running = c.state === 'running';
+      this.dockerRes.append(
+        h('div', { class: `dc-card${running ? ' running' : ''}` }, [
+          h('div', { class: 'dc-top' }, [
+            h('span', { class: `dc-dot${running ? ' on' : ''}` }),
+            h('span', { class: 'dc-name' }, c.name),
+            h('span', { class: 'dc-state' }, running ? '运行中' : c.state || '已停止'),
+          ]),
+          h('div', { class: 'dc-image' }, c.image || '—'),
+          running
+            ? h('div', { class: 'dc-metrics' }, [
+                h('span', { class: 'dc-metric' }, [
+                  h('b', null, `${c.cpu.toFixed(1)}%`),
+                  h('i', null, 'CPU'),
+                ]),
+                h('span', { class: 'dc-metric' }, [
+                  h('b', null, `${c.memPct.toFixed(1)}%`),
+                  h('i', null, 'MEM'),
+                ]),
+                h('span', { class: 'dc-mem' }, `${fmtBytes(c.memUsed)} / ${fmtBytes(c.memLimit)}`),
+              ])
+            : null,
+          c.ports ? h('div', { class: 'dc-ports', title: c.ports }, c.ports) : null,
+          h('div', { class: 'dc-status' }, c.status || ''),
+        ]),
+      );
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    try {
+      await api.startMonitor(this.termId);
+    } catch (e) {
+      this.showMessage(String(e));
+    }
+  }
+
+  stop(): void {
+    if (!this.started) return;
+    this.started = false;
+    void api.stopMonitor(this.termId).catch(() => undefined);
+  }
+
+  /* ---------- 数据更新 ---------- */
+
+  private setText(ref: string, v: string): void {
+    this.el.querySelectorAll(`[data-ref="${ref}"]`).forEach((e) => {
+      (e as HTMLElement).textContent = v;
+    });
+  }
+
+  private setBar(ref: string, pct: number, color: string): void {
+    const p = Math.max(0, Math.min(100, pct || 0));
+    this.el.querySelectorAll(`[data-ref="${ref}"]`).forEach((e) => {
+      const fill = e.firstElementChild as HTMLElement | null;
+      if (fill) {
+        fill.style.width = `${p}%`;
+        fill.style.background = color;
+      }
+    });
+  }
+
+  update(info: SysInfo): void {
+    if (!info.supported) {
+      this.showMessage(info.message || '这台主机不支持监控');
+      return;
+    }
+    this.message.style.display = 'none';
+    for (const k of Object.keys(this.views) as ViewKey[]) this.views[k].style.display = '';
+    this.last = info;
+
+    // 标题保持会话备注，主机名放到副标题
+    this.setText('hostLabel', this.label);
+    this.setText('hostIp', info.ip || '');
+    this.setText('hostMeta', [info.hostname, `Linux ${info.kernel}`.trim(), info.cores ? `${info.cores} 核` : '']
+      .filter(Boolean)
+      .join(' · '));
+    this.setText('bootAt', fmtBootTime(info.uptimeSec));
+    this.setText('uptimeAgo', fmtDuration(info.uptimeSec));
+
+    const memPct = info.memTotal > 0 ? (info.memUsed / info.memTotal) * 100 : 0;
+    const diskPct = info.diskTotal > 0 ? (info.diskUsed / info.diskTotal) * 100 : 0;
+
+    // 环形图：总量 + 已用
+    this.setRing(
+      this.rings[0],
+      info.ready ? info.cpuPercent : 0,
+      info.ready ? `${info.cpuPercent.toFixed(0)}%` : '…',
+      `CPU · ${info.cores || '—'} 核`,
+      `负载 ${info.load1.toFixed(2)}`,
+    );
+    this.setRing(
+      this.rings[1],
+      memPct,
+      `${memPct.toFixed(0)}%`,
+      `内存 · ${fmtBytes(info.memTotal)}`,
+      `已用 ${fmtBytes(info.memUsed)}`,
+    );
+    this.setRing(
+      this.rings[2],
+      diskPct,
+      `${diskPct.toFixed(0)}%`,
+      `磁盘 · ${fmtBytes(info.diskTotal)}`,
+      `已用 ${fmtBytes(info.diskUsed)}`,
+    );
+
+    const cpuColor = usageColor(info.cpuPercent, ACCENT.cpu);
+    if (info.ready) {
+      this.setText('cpuPct', `${info.cpuPercent.toFixed(0)}%`);
+      this.setBar('cpuBar', info.cpuPercent, cpuColor);
+      this.setText('cpuSub', `User ${info.cpuUser.toFixed(1)}% · Sys ${info.cpuSys.toFixed(1)}%`);
+    } else {
+      this.setText('cpuPct', '…');
+      this.setText('cpuSub', '采样中…');
+    }
+    this.setText('userPct', `${info.cpuUser.toFixed(1)}%`);
+    this.setText('sysPct', `${info.cpuSys.toFixed(1)}%`);
+    this.setText('ioPct', `${info.cpuIoWait.toFixed(0)}%`);
+    this.setText('cpuTemp', info.cpuTemp > 0 ? `${info.cpuTemp.toFixed(0)}°C` : 'N/A');
+    this.setText('coreSub', `核心数 ${info.cores || '—'}`);
+    this.setText('loadSub', `5m ${info.load5.toFixed(2)} · 15m ${info.load15.toFixed(2)}`);
+    this.setText('load1', info.load1.toFixed(2));
+    this.setText('load5', info.load5.toFixed(2));
+    this.setText('load15', info.load15.toFixed(2));
+
+    this.setText('memPct', `${memPct.toFixed(0)}%`);
+    this.setBar('memBar', memPct, usageColor(memPct, ACCENT.mem));
+    this.setText('memSub', `${fmtBytes(info.memUsed)} / ${fmtBytes(info.memTotal)}`);
+    this.setText('memTotal', fmtBytes(info.memTotal));
+    this.setText('memUsed', fmtBytes(info.memUsed));
+    this.setText('memFree', fmtBytes(Math.max(0, info.memTotal - info.memUsed)));
+
+    // 内存页：环形分段 + 明细
+    this.setText('memDonutSub', `${fmtBytes(info.memUsed)} / ${fmtBytes(info.memTotal)}`);
+    this.setText('memAvailV', fmtBytes(info.memAvail));
+    this.setText('memUsedV', fmtBytes(info.memUsed));
+    this.setText('memCachedV', fmtBytes(info.memCached));
+    this.setText('memBuffersV', fmtBytes(info.memBuffers));
+    this.setText('memFreeV', fmtBytes(info.memFree));
+
+    const memBase = Math.max(1, info.memTotal);
+    const segPct = [
+      (info.memUsed / memBase) * 100,
+      (info.memCached / memBase) * 100,
+      (info.memFree / memBase) * 100,
+    ];
+    const CIRC = 2 * Math.PI * 54;
+    let cum = 0;
+    this.memArcs.forEach((arc, i) => {
+      const pct = Math.max(0, Math.min(100, segPct[i] ?? 0));
+      const len = (pct / 100) * CIRC;
+      arc.setAttribute('stroke-dasharray', `${len} ${CIRC - len}`);
+      arc.setAttribute('stroke-dashoffset', String(-((cum / 100) * CIRC)));
+      cum += pct;
+    });
+    this.setWidth('memCachedVBar', (info.memCached / memBase) * 100);
+    this.setWidth('memBuffersVBar', (info.memBuffers / memBase) * 100);
+    this.setWidth('memFreeVBar', (info.memFree / memBase) * 100);
+
+    const swapPct = info.swapTotal > 0 ? (info.swapUsed / info.swapTotal) * 100 : 0;
+    this.setText('swapPct', info.swapTotal > 0 ? `${swapPct.toFixed(0)}%` : '无');
+    this.setBar('swapBar', swapPct, usageColor(swapPct, ACCENT.mem));
+    this.setText(
+      'swapSub',
+      info.swapTotal > 0 ? `${fmtBytes(info.swapUsed)} / ${fmtBytes(info.swapTotal)}` : '未启用交换分区',
+    );
+
+    this.setText('diskPct', `${diskPct.toFixed(0)}%`);
+    this.setBar('diskBar', diskPct, usageColor(diskPct, ACCENT.disk));
+    this.setText('diskSub', `${fmtBytes(info.diskUsed)} / ${fmtBytes(info.diskTotal)}`);
+
+    // 网络页：连接数 / 句柄 / 流量 / 端口
+    const states = info.connStates ?? {};
+    const listen = states['LISTEN'] ?? 0;
+    const estab = states['ESTAB'] ?? states['ESTABLISHED'] ?? 0;
+    const tw = states['TIME-WAIT'] ?? 0;
+    this.setText('connTotal', String(info.connTotal || 0));
+    this.setText('connSub', `LISTEN ${listen} · TIME-WAIT ${tw}`);
+    this.setText('connEstab', String(estab));
+    this.setText('connTcpSub', tw > 0 ? `TIME-WAIT ${tw}` : '已建立连接');
+    this.setText('fdUsed', info.fdUsed > 0 ? fmtCount(info.fdUsed) : '—');
+    this.setText('fdSub', info.fdMax > 0 && info.fdMax < 1e12 ? `上限 ${fmtCount(info.fdMax)}` : '系统上限');
+    this.setText('trafficRx', `↓ ${fmtRate(info.rxRate)}`);
+    this.setText('trafficTx', `↑ ${fmtRate(info.txRate)}`);
+
+    this.netHistory.push({ rx: info.rxRate, tx: info.txRate });
+    if (this.netHistory.length > 60) this.netHistory.shift();
+    this.drawNetChart();
+
+    this.renderPorts(info);
+    this.renderDisks(info);
+    this.renderMemProcs(info);
+
+    if (info.ready) {
+      this.setText('netRx', `↓ ${fmtRate(info.rxRate)}`);
+      this.setText('netTx', `↑ ${fmtRate(info.txRate)}`);
+    } else {
+      this.setText('netRx', '↓ 采样中');
+      this.setText('netTx', '↑ 采样中');
+    }
+
+    const defRoute = (info.routes ?? []).find((r) => r.dest === 'default');
+    this.setText(
+      'netGw',
+      defRoute
+        ? `默认网关 ${defRoute.gateway || '—'} · 出口 ${defRoute.dev || '—'}${defRoute.metric ? ` · metric ${defRoute.metric}` : ''}`
+        : info.gateway
+          ? `默认网关 ${info.gateway}`
+          : '',
+    );
+
+    this.history.push({ l1: info.load1, l5: info.load5, l15: info.load15, user: info.cpuUser, sys: info.cpuSys });
+    if (this.history.length > 60) this.history.shift();
+    const cur = this.series === '1' ? info.load1 : this.series === '5' ? info.load5 : info.load15;
+    this.setText('loadCur', cur.toFixed(2));
+    this.drawSparks();
+
+    this.renderParts(info);
+    this.renderNet(info);
+    this.renderRoutes(info);
+    this.renderCores(info);
+    this.renderProcs(info);
+  }
+
+  private renderCores(info: SysInfo): void {
+    const hosts = this.el.querySelectorAll('[data-ref="cores"]');
+    const cores = info.coreList ?? [];
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (cores.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '正在采样…'));
+        return;
+      }
+      for (const c of cores) {
+        const color = usageColor(c.percent, ACCENT.cpu);
+        host.append(
+          h('div', { class: 'core-item' }, [
+            h('div', { class: 'core-top' }, [
+              h('span', { class: 'core-name' }, `#${c.index}`),
+              h('span', { class: 'core-pct', style: `color:${color}` }, `${c.percent.toFixed(0)}%`),
+            ]),
+            h('div', { class: 'core-bar' }, [
+              h('div', { class: 'core-fill', style: `width:${Math.min(100, c.percent)}%;background:${color}` }),
+            ]),
+          ]),
+        );
+      }
+    });
+  }
+
+  private setWidth(ref: string, pct: number): void {
+    const p = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+    this.el.querySelectorAll(`[data-ref="${ref}"]`).forEach((e) => {
+      (e as HTMLElement).style.width = `${p}%`;
+    });
+  }
+
+  private drawNetChart(): void {
+    this.el.querySelectorAll('[data-ref="netchart"]').forEach((host) => {
+      clear(host as HTMLElement);
+      const pts = this.netHistory;
+      if (pts.length < 2) {
+        host.append(h('div', { class: 'tempty' }, '正在采集流量…'));
+        return;
+      }
+      const w = 320;
+      const hgt = 96;
+      const max = Math.max(1024, ...pts.map((p) => Math.max(p.rx, p.tx))) * 1.15;
+
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${w} ${hgt}`);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('class', 'spark-svg');
+
+      const line = (key: 'rx' | 'tx', color: string): void => {
+        const str = pts
+          .map((p, i) => {
+            const x = (i / (pts.length - 1)) * w;
+            const v = key === 'rx' ? p.rx : p.tx;
+            const y = hgt - (v / max) * (hgt - 6) - 3;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          })
+          .join(' ');
+        const pl = document.createElementNS(SVG_NS, 'polyline');
+        pl.setAttribute('points', str);
+        pl.setAttribute('fill', 'none');
+        pl.setAttribute('stroke', color);
+        pl.setAttribute('stroke-width', '1.6');
+        pl.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(pl);
+      };
+
+      line('rx', ACCENT.net);
+      line('tx', ACCENT.mem);
+      host.append(svg);
+    });
+  }
+
+  private renderPorts(info: SysInfo): void {
+    const ports = info.listenPorts ?? [];
+    this.setText('lpCount', String(ports.length));
+    const hosts = this.el.querySelectorAll('[data-ref="ports"]');
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (ports.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有读到监听端口'));
+        return;
+      }
+      for (const p of ports.slice(0, 80)) {
+        host.append(
+          h('div', { class: 'lp-row' }, [
+            h('span', { class: 'lp-port' }, `:${p.port}`),
+            h('span', { class: `lp-proto ${p.proto}` }, p.proto.toUpperCase()),
+            h('span', { class: 'lp-proc' }, p.proc || '—'),
+            h('span', { class: 'lp-pid' }, p.pid > 0 ? String(p.pid) : ''),
+            h('span', { class: 'lp-addr' }, p.addr || ''),
+          ]),
+        );
+      }
+    });
+  }
+
+  private renderDisks(info: SysInfo): void {
+    const parts = (info.parts ?? []).slice().sort((a, b) => b.percent - a.percent);
+    const hosts = this.el.querySelectorAll('[data-ref="diskcards"]');
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (parts.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有可用的分区信息'));
+        return;
+      }
+      for (const p of parts) {
+        const color = usageColor(p.percent, ACCENT.net);
+        host.append(
+          h('div', { class: 'disk-card' }, [
+            h('div', { class: 'disk-head' }, [
+              h('span', { class: 'disk-ico' }, [iconEl('disk')]),
+              h('div', { class: 'disk-name' }, [
+                h('b', null, p.mount),
+                h('span', { class: 'disk-dev' }, p.device || ''),
+              ]),
+              h('div', { class: 'disk-pct', style: `color:${color}` }, [
+                h('b', null, `${p.percent.toFixed(0)}%`),
+                h('span', null, '已使用'),
+              ]),
+            ]),
+            h('div', { class: 'disk-bar' }, [
+              h('div', { class: 'disk-fill', style: `width:${Math.min(100, p.percent)}%;background:${color}` }),
+            ]),
+            h('div', { class: 'disk-cols' }, [
+              h('div', { class: 'disk-col' }, [
+                h('span', null, '已使用'),
+                h('b', null, fmtBytes(p.used)),
+              ]),
+              h('div', { class: 'disk-col' }, [
+                h('span', null, '可用'),
+                h('b', { class: 'ok' }, fmtBytes(p.avail || Math.max(0, p.total - p.used))),
+              ]),
+              h('div', { class: 'disk-col' }, [
+                h('span', null, '总计'),
+                h('b', null, fmtBytes(p.total)),
+              ]),
+            ]),
+          ]),
+        );
+      }
+    });
+  }
+
+  private renderMemProcs(info: SysInfo): void {
+    const procs = (info.memProcs ?? []).filter((p) => p.mem > 0).slice(0, 10);
+    this.setText('memProcHint', procs.length > 0 ? `${procs.length} 个进程` : '');
+    const hosts = this.el.querySelectorAll('[data-ref="memprocs"]');
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (procs.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有采集到进程数据'));
+        return;
+      }
+      for (const p of procs) {
+        host.append(
+          h('div', { class: 'proc-row' }, [
+            h('div', { class: 'proc-top' }, [
+              h('span', { class: 'proc-pid' }, String(p.pid)),
+              h('span', { class: 'proc-name' }, p.name),
+              h('div', { class: 'proc-metrics' }, [
+                h('span', { class: 'proc-mem' }, [h('b', null, `${p.mem.toFixed(1)}%`), h('i', null, 'MEM')]),
+                h('span', { class: 'proc-cpu' }, [h('b', null, `${p.cpu.toFixed(1)}%`), h('i', null, 'CPU')]),
+              ]),
+            ]),
+            h('div', { class: 'proc-bottom' }, [
+              h('span', { class: 'proc-user' }, p.user),
+              h('span', { class: 'proc-cmd', title: p.cmd || p.name }, p.cmd || p.name),
+            ]),
+          ]),
+        );
+      }
+    });
+  }
+
+  private async scanLarge(): Promise<void> {
+    const minMB = Number(this.lfMin.value) || 100;
+    const top = Number(this.lfTop.value) || 20;
+    this.lfBtn.disabled = true;
+    this.lfBtn.textContent = '扫描中…';
+    clear(this.lfRes);
+    this.lfRes.append(h('div', { class: 'tempty' }, '正在扫描，大目录可能需要几十秒…'));
+    try {
+      const files = await api.scanLargeFiles(this.termId, this.lfPaths.value, minMB, top);
+      clear(this.lfRes);
+      if (files.length === 0) {
+        this.lfRes.append(h('div', { class: 'tempty' }, '没有找到符合条件的文件'));
+        return;
+      }
+      for (const f of files) {
+        this.lfRes.append(
+          h('div', { class: 'lf-item' }, [
+            h('span', { class: 'lf-size' }, fmtBytes(f.size)),
+            h('span', { class: 'lf-path', title: f.path }, f.path),
+          ]),
+        );
+      }
+    } catch (e) {
+      clear(this.lfRes);
+      this.lfRes.append(h('div', { class: 'tempty error' }, String(e)));
+    } finally {
+      this.lfBtn.disabled = false;
+      this.lfBtn.textContent = '扫描大文件';
+    }
+  }
+  private renderProcs(info: SysInfo): void {
+    const procs = (info.procs ?? []).filter((p) => p.cpu > 0).slice(0, 10);
+    this.setText('procHint', procs.length > 0 ? `${procs.length} 个进程` : '');
+    const hosts = this.el.querySelectorAll('[data-ref="procs"]');
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (procs.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有采集到进程数据'));
+        return;
+      }
+      for (const p of procs) {
+        host.append(
+          h('div', { class: 'proc-row' }, [
+            h('div', { class: 'proc-top' }, [
+              h('span', { class: 'proc-pid' }, String(p.pid)),
+              h('span', { class: 'proc-name' }, p.name),
+              h('div', { class: 'proc-metrics' }, [
+                h('span', { class: 'proc-cpu' }, [h('b', null, `${p.cpu.toFixed(1)}%`), h('i', null, 'CPU')]),
+                h('span', { class: 'proc-mem' }, [h('b', null, `${p.mem.toFixed(1)}%`), h('i', null, 'MEM')]),
+              ]),
+            ]),
+            h('div', { class: 'proc-bottom' }, [
+              h('span', { class: 'proc-user' }, p.user),
+              h('span', { class: 'proc-cmd', title: p.cmd || p.name }, p.cmd || p.name),
+            ]),
+          ]),
+        );
+      }
+    });
+  }
+
+  private showMessage(msg: string): void {
+    for (const k of Object.keys(this.views) as ViewKey[]) this.views[k].style.display = 'none';
+    this.message.style.display = '';
+    this.message.textContent = msg;
+  }
+
+  private drawSparks(): void {
+    const values = this.history.map((p) =>
+      this.series === '1' ? p.l1 : this.series === '5' ? p.l5 : p.l15,
+    );
+    this.el.querySelectorAll('[data-ref="spark"]').forEach((host) => {
+      clear(host as HTMLElement);
+      const w = 300;
+      const hgt = 64;
+      const max = Math.max(1, ...values) * 1.15;
+
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${w} ${hgt}`);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('class', 'spark-svg');
+
+      const pts = values.map((v, i) => {
+        const x = values.length <= 1 ? 0 : (i / (values.length - 1)) * w;
+        const y = hgt - (v / max) * (hgt - 6) - 3;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+
+      if (values.length > 1) {
+        const area = document.createElementNS(SVG_NS, 'polygon');
+        area.setAttribute('points', `0,${hgt} ${pts.join(' ')} ${w},${hgt}`);
+        area.setAttribute('fill', 'rgba(91,157,255,0.16)');
+        svg.append(area);
+      }
+
+      const line = document.createElementNS(SVG_NS, 'polyline');
+      line.setAttribute('points', pts.join(' '));
+      line.setAttribute('fill', 'none');
+      line.setAttribute('stroke', ACCENT.cpu);
+      line.setAttribute('stroke-width', '1.6');
+      line.setAttribute('vector-effect', 'non-scaling-stroke');
+      svg.append(line);
+
+      host.append(svg);
+    });
+
+    // 处理器页：用户态 / 内核态双线
+    this.el.querySelectorAll('[data-ref="cpuchart"]').forEach((host) => {
+      clear(host as HTMLElement);
+      const w = 320;
+      const hgt = 96;
+      const pts = this.history;
+
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', `0 0 ${w} ${hgt}`);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('class', 'spark-svg');
+
+      for (const y of [0.25, 0.5, 0.75]) {
+        const gl = document.createElementNS(SVG_NS, 'line');
+        gl.setAttribute('x1', '0');
+        gl.setAttribute('x2', String(w));
+        gl.setAttribute('y1', String(hgt * y));
+        gl.setAttribute('y2', String(hgt * y));
+        gl.setAttribute('stroke', 'rgba(255,255,255,0.06)');
+        gl.setAttribute('stroke-width', '1');
+        gl.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(gl);
+      }
+
+      const line = (key: 'user' | 'sys', color: string): void => {
+        if (pts.length < 2) return;
+        const str = pts
+          .map((p, i) => {
+            const x = (i / (pts.length - 1)) * w;
+            const v = Math.max(0, Math.min(100, key === 'user' ? p.user : p.sys));
+            const y = hgt - (v / 100) * (hgt - 4) - 2;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          })
+          .join(' ');
+        const pl = document.createElementNS(SVG_NS, 'polyline');
+        pl.setAttribute('points', str);
+        pl.setAttribute('fill', 'none');
+        pl.setAttribute('stroke', color);
+        pl.setAttribute('stroke-width', '1.6');
+        pl.setAttribute('stroke-linejoin', 'round');
+        pl.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(pl);
+      };
+
+      if (this.showSys) line('sys', ACCENT.mem);
+      if (this.showUser) line('user', ACCENT.cpu);
+
+      if (pts.length < 2) {
+        host.append(h('div', { class: 'tempty' }, '正在采集数据…'));
+        return;
+      }
+      host.append(svg);
+    });
+  }
+
+  private renderParts(info: SysInfo): void {
+    const hosts = this.el.querySelectorAll('[data-ref="parts"]');
+    const parts = info.parts ?? [];
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (parts.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有可用的分区信息'));
+        return;
+      }
+      for (const p of parts) {
+        const color = usageColor(p.percent, ACCENT.disk);
+        host.append(
+          h('div', { class: 'trow' }, [
+            h('div', { class: 'trow-top' }, [
+              h('span', { class: 'trow-name' }, p.mount),
+              h('span', { class: 'trow-pct', style: `color:${color}` }, `${p.percent.toFixed(0)}%`),
+            ]),
+            h('div', { class: 'tbar' }, [
+              h('div', { class: 'tfill', style: `width:${Math.min(100, p.percent)}%;background:${color}` }),
+            ]),
+            h('div', { class: 'tv-sub' }, `${fmtBytes(p.used)} / ${fmtBytes(p.total)}`),
+          ]),
+        );
+      }
+    });
+  }
+
+  private visibleNets(info: SysInfo): Array<{ name: string; ip: string; rxRate: number; txRate: number }> {
+    const nets = info.net ?? [];
+    return this.hideDocker ? nets.filter((n) => !DOCKER_NET.test(n.name)) : nets;
+  }
+
+  private renderNet(info: SysInfo): void {
+    const hosts = this.el.querySelectorAll('[data-ref="net"]');
+    const nets = this.visibleNets(info);
+    const hidden = (info.net ?? []).length - nets.length;
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (nets.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有检测到网卡'));
+        return;
+      }
+      for (const n of nets) {
+        host.append(
+          h('div', { class: 'tnet' }, [
+            h('div', { class: 'tnet-main' }, [
+              h('span', { class: 'trow-name' }, n.name),
+              h('span', { class: 'tnet-ip' }, n.ip || '无 IPv4'),
+            ]),
+            h('div', { class: 'tnet-rates' }, [
+              h('span', { class: 'tn-rate down' }, `↓ ${fmtRate(n.rxRate)}`),
+              h('span', { class: 'tn-rate up' }, `↑ ${fmtRate(n.txRate)}`),
+            ]),
+          ]),
+        );
+      }
+      if (hidden > 0) {
+        host.append(h('div', { class: 'tempty' }, `已隐藏 ${hidden} 个容器虚拟网卡`));
+      }
+    });
+  }
+
+  private visibleRoutes(info: SysInfo): Route[] {
+    const routes = info.routes ?? [];
+    if (!this.hideDocker) return routes;
+    return routes.filter((r) => !DOCKER_NET.test(r.dev || ''));
+  }
+
+  private renderRoutes(info: SysInfo): void {
+    const routes = this.visibleRoutes(info);
+    const def = routes.find((r) => r.dest === 'default');
+    this.setText(
+      'routeHint',
+      def ? `${routes.length} 条路由 · 默认出口 ${def.dev || '—'} → ${def.gateway || '—'}` : `${routes.length} 条路由`,
+    );
+
+    const hosts = this.el.querySelectorAll('[data-ref="routes"]');
+    hosts.forEach((host) => {
+      clear(host as HTMLElement);
+      if (routes.length === 0) {
+        host.append(h('div', { class: 'tempty' }, '没有读到路由表'));
+        return;
+      }
+      for (const r of routes) {
+        const isDefault = r.dest === 'default';
+        host.append(
+          h('div', { class: `troute${isDefault ? ' def' : ''}` }, [
+            h('div', { class: 'troute-line1' }, [
+              h('span', { class: 'troute-dest' }, isDefault ? 'default（默认路由）' : r.dest),
+              r.metric ? h('span', { class: 'troute-metric' }, `metric ${r.metric}`) : null,
+            ]),
+            h('div', { class: 'troute-line2' }, [
+              h('span', null, r.gateway ? `via ${r.gateway}` : '直连'),
+              h('span', { class: 'troute-dev' }, r.dev ? `dev ${r.dev}` : ''),
+              r.src ? h('span', null, `src ${r.src}`) : null,
+            ]),
+          ]),
+        );
+      }
+    });
+  }
+}

@@ -1,0 +1,60 @@
+package main
+
+import (
+	"embed"
+	"os"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func main() {
+	// 清掉上次更新留下的临时文件
+	cleanupUpdateLeftovers()
+
+	// 先确认 WebView2 运行时在，缺了就弹窗带进度条自动安装
+	if !ensureWebView2() {
+		return
+	}
+
+	app := NewApp()
+	if len(os.Args) > 1 {
+		app.autoConnect = os.Args[1]
+	}
+
+	err := wails.Run(&options.App{
+		Title:     "EmTerm",
+		Width:     1280,
+		Height:    820,
+		MinWidth:  780,
+		MinHeight: 480,
+		Frameless: true,
+		AssetServer: &assetserver.Options{
+			Assets: assets,
+		},
+		// 允许把文件从资源管理器拖进窗口（终端面板会把真实路径交给前端，直接上传）
+		DragAndDrop: &options.DragAndDrop{
+			EnableFileDrop: true,
+		},
+		BackgroundColour: &options.RGBA{R: 18, G: 20, B: 24, A: 255},
+		OnStartup:        app.startup,
+		OnShutdown:       app.shutdown,
+		Bind: []interface{}{
+			app,
+		},
+		Windows: &windows.Options{
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			Theme:                windows.Dark,
+		},
+	})
+
+	if err != nil {
+		println("Error:", err.Error())
+	}
+}

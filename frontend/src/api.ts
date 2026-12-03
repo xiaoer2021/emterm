@@ -1,0 +1,439 @@
+export interface ForwardRule {
+  type: 'local' | 'remote' | 'socks';
+  listenHost: string;
+  listenPort: number;
+  destHost: string;
+  destPort: number;
+  enabled: boolean;
+}
+
+export interface SessionView {
+  id: string;
+  /** ssh = 命令行终端；desktop = 直接看图形画面（VNC over SSH） */
+  kind: 'ssh' | 'desktop';
+  name: string;
+  group: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: 'password' | 'key';
+  keyPath: string;
+  color: string;
+  hasPassword: boolean;
+  hasKeyPass: boolean;
+  forwards: ForwardRule[] | null;
+  /** 图形桌面（VNC）端口，0 = 自动探测 5900-5910 */
+  /** 隧道另一端要连的地址，空 = 自动探测实际监听地址 */
+  vncHost: string;
+  vncPort: number;
+  hasVncPass: boolean;
+  /** 端口没服务时自动执行的一行命令，空 = 不自动启动 */
+  vncAuto: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionInput {
+  id: string;
+  kind: 'ssh' | 'desktop';
+  name: string;
+  group: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: 'password' | 'key';
+  password: string;
+  keyPath: string;
+  keyPass: string;
+  color: string;
+  forwards: ForwardRule[];
+}
+
+export interface Settings {
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number;
+  lineHeight: number;
+  theme: string;
+  scrollback: number;
+  copyOnSelect: boolean;
+  rightClickPaste: boolean;
+  cursorStyle: 'block' | 'underline' | 'bar';
+  cursorBlink: boolean;
+  padding: number;
+  confirmClose: boolean;
+  connectTimeout: number;
+  keepAlive: number;
+  disableHighlight: boolean;
+  disableEnglishInput: boolean;
+  disableLineNumbers: boolean;
+  disableRestoreTabs: boolean;
+  disableUpdateCheck: boolean;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  size: number;
+  mode: string;
+  isDir: boolean;
+  isLink: boolean;
+  modTime: number;
+}
+
+export interface ConnectResult {
+  ok: boolean;
+  termId: string;
+  needTrust: boolean;
+  host: string;
+  fingerprint: string;
+  message: string;
+}
+
+export interface ForwardInfo {
+  key: string;
+  rule: ForwardRule;
+  listenAt: string;
+}
+
+export interface AppInfo {
+  version: string;
+  configPath: string;
+  knownHostsPath: string;
+  bootError: string;
+}
+
+export interface XferItem {
+  id: string;
+  name: string;
+  direction: 'up' | 'down';
+  done: number;
+  total: number;
+  status: 'queued' | 'running' | 'done' | 'error';
+  error: string;
+}
+
+/** 把文件拖进终端后，后端回的上传结果 */
+export interface DropResult {
+  dir: string;
+  count: number;
+  names: string[];
+  total: number;
+  note: string;
+}
+
+/** 打开图形桌面后后端给的通道信息 */
+export interface DesktopInfo {
+  id: string;
+  /** 本机回环的 WebSocket 地址（带一次性令牌），直接交给 noVNC */
+  url: string;
+  /** 隧道在远程那头连的地址（可能是某块网卡的 IP，不是 127.0.0.1） */
+  host: string;
+  port: number;
+  note: string;
+  title: string;
+  /**
+   * 走 GNOME 自带远程桌面时，后端刚给它设上的 VNC 密码。
+   * 有值就用它连，并顺手存进会话；空表示沿用会话里已存的那份。
+   */
+  pass: string;
+}
+
+/** 「自动准备远程桌面」的结果：过程日志 + 是否就绪 */
+export interface PrepareResult {
+  ok: boolean;
+  port: number;
+  session: string;
+  hint: string;
+  log: string;
+  /** 改成密码模式时后端设上的密码，前端直接拿去连并存进会话 */
+  pass: string;
+  /** 这次用哪种方式把桌面弄起来的：grd（GNOME 自带）/ x11vnc / existing（本来就有服务在跑） */
+  method: string;
+}
+
+export interface Partition {
+  mount: string;
+  device: string;
+  total: number;
+  used: number;
+  avail: number;
+  percent: number;
+}
+
+export interface ListenPort {
+  proto: string;
+  addr: string;
+  port: number;
+  proc: string;
+  pid: number;
+}
+
+export interface LargeFile {
+  size: number;
+  path: string;
+}
+
+export interface Container {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  cpu: number;
+  memUsed: number;
+  memLimit: number;
+  memPct: number;
+}
+
+export interface ServiceStatus {
+  name: string;
+  state: string;
+  version: string;
+}
+
+export interface K8sNode {
+  name: string;
+  status: string;
+  roles: string;
+  version: string;
+  ip: string;
+}
+
+export interface K8sPod {
+  name: string;
+  namespace: string;
+  ready: string;
+  status: string;
+  restarts: string;
+  age: string;
+  node: string;
+}
+
+export interface K8sInfo {
+  available: boolean;
+  command: string;
+  message: string;
+  nodes: K8sNode[] | null;
+  pods: K8sPod[] | null;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  notes: string;
+  publishedAt: string;
+  pageUrl: string;
+  assetUrl: string;
+  assetName: string;
+  size: number;
+  error: string;
+}
+
+export interface UpdateProgress {
+  done: number;
+  total: number;
+}
+
+export interface NetIface {
+  name: string;
+  ip: string;
+  rxRate: number;
+  txRate: number;
+}
+
+export interface Route {
+  dest: string;
+  gateway: string;
+  dev: string;
+  src: string;
+  proto: string;
+  scope: string;
+  metric: string;
+}
+
+export interface CoreStat {
+  index: number;
+  percent: number;
+}
+
+export interface ProcStat {
+  pid: number;
+  user: string;
+  cpu: number;
+  mem: number;
+  name: string;
+  cmd: string;
+}
+
+export interface SysInfo {
+  supported: boolean;
+  ready: boolean;
+  message: string;
+  hostname: string;
+  ip: string;
+  kernel: string;
+  uptimeSec: number;
+  cores: number;
+  cpuPercent: number;
+  cpuUser: number;
+  cpuSys: number;
+  cpuIoWait: number;
+  cpuTemp: number;
+  coreList: CoreStat[] | null;
+  procs: ProcStat[] | null;
+  memTotal: number;
+  memUsed: number;
+  memFree: number;
+  memCached: number;
+  memBuffers: number;
+  memAvail: number;
+  memProcs: ProcStat[] | null;
+  swapTotal: number;
+  swapUsed: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  diskTotal: number;
+  diskUsed: number;
+  parts: Partition[] | null;
+  net: NetIface[] | null;
+  routes: Route[] | null;
+  rxRate: number;
+  txRate: number;
+  gateway: string;
+  listenPorts: ListenPort[] | null;
+  connStates: Record<string, number> | null;
+  connTotal: number;
+  fdUsed: number;
+  fdMax: number;
+  ts: number;
+}
+
+export interface MonitorEvent {
+  termId: string;
+  info: SysInfo;
+}
+
+export interface TermDataEvent {
+  termId: string;
+  data: string;
+}
+
+export interface TermExitEvent {
+  termId: string;
+  reason: string;
+  normal: boolean;
+}
+
+type GoApp = Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+function app(): GoApp {
+  return window.go.main.App;
+}
+
+export const api = {
+  info: () => app().Info() as Promise<AppInfo>,
+  openConfigDir: () => app().OpenConfigDir() as Promise<void>,
+  takeAutoConnect: () => app().TakeAutoConnect() as Promise<string>,
+  pickFile: (title: string) => app().PickFile(title) as Promise<string>,
+  windowHint: () => app().WindowHint() as Promise<{ w: number; h: number }>,
+  setWindowSize: (w: number, h: number) => app().SetWindowSize(w, h) as Promise<void>,
+  saveWindowSize: () => app().SaveWindowSize() as Promise<void>,
+  setEnglishInput: (on: boolean) => app().SetEnglishInput(on) as Promise<void>,
+
+  listSessions: () => app().ListSessions() as Promise<SessionView[]>,
+  saveSession: (s: SessionInput) => app().SaveSession(s) as Promise<SessionView>,
+  deleteSession: (id: string) => app().DeleteSession(id) as Promise<void>,
+  getSecret: (id: string, field: 'password' | 'keyPass' | 'vncPass') =>
+    app().GetSecret(id, field) as Promise<string>,
+  clearSecret: (id: string, field: 'password' | 'keyPass' | 'vncPass') =>
+    app().ClearSecret(id, field) as Promise<void>,
+
+  getSettings: () => app().GetSettings() as Promise<Settings>,
+  saveSettings: (s: Settings) => app().SaveSettings(s) as Promise<void>,
+
+  connect: (id: string, cols: number, rows: number) =>
+    app().Connect(id, cols, rows) as Promise<ConnectResult>,
+  openDesktop: (id: string) => app().OpenDesktop(id) as Promise<DesktopInfo>,
+  closeDesktop: (id: string) => app().CloseDesktop(id) as Promise<void>,
+  prepareDesktop: (id: string, allowInstall: boolean) =>
+    app().PrepareDesktop(id, allowInstall) as Promise<PrepareResult>,
+  trustHost: (host: string) => app().TrustHost(host) as Promise<void>,
+  write: (termId: string, data: string) => app().Write(termId, data) as Promise<void>,
+  resize: (termId: string, cols: number, rows: number) =>
+    app().Resize(termId, cols, rows) as Promise<void>,
+  disconnect: (termId: string) => app().Disconnect(termId) as Promise<void>,
+
+  sftpHome: (termId: string) => app().SftpHome(termId) as Promise<string>,
+  sftpList: (termId: string, dir: string) =>
+    app().SftpList(termId, dir) as Promise<FileEntry[]>,
+  sftpMkdir: (termId: string, p: string) => app().SftpMkdir(termId, p) as Promise<void>,
+  sftpRemove: (termId: string, p: string, isDir: boolean) =>
+    app().SftpRemove(termId, p, isDir) as Promise<void>,
+  sftpRename: (termId: string, from: string, to: string) =>
+    app().SftpRename(termId, from, to) as Promise<void>,
+
+  localHome: () => app().LocalHome() as Promise<string>,
+  localDownloads: () => app().LocalDownloads() as Promise<string>,
+  localRoots: () => app().LocalRoots() as Promise<FileEntry[]>,
+  localList: (dir: string) => app().LocalList(dir) as Promise<FileEntry[]>,
+  localMkdir: (p: string) => app().LocalMkdir(p) as Promise<void>,
+  localRemove: (p: string, isDir: boolean) => app().LocalRemove(p, isDir) as Promise<void>,
+  localRename: (from: string, to: string) => app().LocalRename(from, to) as Promise<void>,
+
+  uploadPaths: (termId: string, locals: string[], remoteDir: string) =>
+    app().UploadPaths(termId, locals, remoteDir) as Promise<void>,  downloadPaths: (termId: string, remotes: string[], localDir: string) =>
+    app().DownloadPaths(termId, remotes, localDir) as Promise<void>,
+  dropUpload: (termId: string, locals: string[], remoteDir: string) =>
+    app().DropUpload(termId, locals, remoteDir) as Promise<DropResult>,
+
+  startForward: (termId: string, rule: ForwardRule) =>
+    app().StartForward(termId, rule) as Promise<ForwardInfo>,
+  stopForward: (termId: string, key: string) =>
+    app().StopForward(termId, key) as Promise<void>,
+  runningForwards: (termId: string) => app().RunningForwards(termId) as Promise<ForwardInfo[]>,
+
+  startMonitor: (termId: string) => app().StartMonitor(termId) as Promise<void>,
+  stopMonitor: (termId: string) => app().StopMonitor(termId) as Promise<void>,
+  scanLargeFiles: (termId: string, paths: string, minMB: number, top: number) =>
+    app().ScanLargeFiles(termId, paths, minMB, top) as Promise<LargeFile[]>,
+  dockerContainers: (termId: string) => app().DockerContainers(termId) as Promise<Container[]>,
+  hostServices: (termId: string) => app().HostServices(termId) as Promise<ServiceStatus[]>,
+  k8sOverview: (termId: string) => app().K8sOverview(termId) as Promise<K8sInfo>,
+
+  checkUpdate: () => app().CheckUpdate() as Promise<UpdateInfo>,
+  downloadUpdate: () => app().DownloadUpdate() as Promise<string>,
+  applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
+};
+
+declare global {
+  interface Window {
+    go: { main: { App: GoApp } };
+    runtime: {
+      EventsOn: (name: string, cb: (...data: never[]) => void) => void;
+      EventsOff: (name: string) => void;
+      /** Wails 的文件拖放：回调拿到落点坐标和真实文件路径 */
+      OnFileDrop?: (
+        cb: (x: number, y: number, paths: string[]) => void,
+        useDropTarget?: boolean,
+      ) => void;
+      OnFileDropOff?: () => void;
+      WindowMinimise?: () => void;
+      WindowToggleMaximise?: () => void;
+      WindowIsMaximised?: () => boolean;
+      WindowFullscreen?: () => void;
+      WindowUnfullscreen?: () => void;
+      WindowIsFullscreen?: () => Promise<boolean>;
+      BrowserOpenURL?: (url: string) => void;
+      Quit?: () => void;
+    };
+  }
+}
+
+export function onEvent<T>(name: string, cb: (payload: T) => void): () => void {
+  window.runtime.EventsOn(name, cb as (...data: never[]) => void);
+  return () => window.runtime.EventsOff(name);
+}

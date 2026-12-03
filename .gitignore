@@ -1,0 +1,27 @@
+# 构建产物
+build/bin/
+frontend/dist/
+
+# 依赖
+frontend/node_modules/
+node_modules/
+
+# 本地运行数据（会话、密码、known_hosts）
+config.bin
+config.bin.bak
+config.json
+known_hosts
+tmp/
+
+# 更新与日志残留
+*.old
+*.new
+*.log
+emterm-update.bat
+
+# 编辑器 / 系统
+.commandcode/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
