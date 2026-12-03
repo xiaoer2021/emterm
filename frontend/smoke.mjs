@@ -744,6 +744,14 @@ report.updateBtns = await evaluate(
   `[...document.querySelectorAll('.upd-foot .btn')].map(b => b.textContent).join(' | ')`,
 );
 await shot('ui-25-update.png');
+// 点「忽略本次更新」→ 标题栏红点消失
+await evaluate(
+  `[...document.querySelectorAll('.upd-foot .btn')].find(b => b.textContent.includes('忽略'))?.click()`,
+);
+await sleep(500);
+report.dotAfterIgnore = await evaluate(
+  `(() => { const d = document.querySelector('.ver-dot'); return !d || d.classList.contains('hidden'); })()`,
+);
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(200);
 
