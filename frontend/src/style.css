@@ -1627,6 +1627,9 @@ select.input {
   background: var(--bg-2);
   border-left: 1px solid var(--border);
 }
+.rail.hidden {
+  display: none;
+}
 .rail-btn {
   width: 42px;
   height: 46px;

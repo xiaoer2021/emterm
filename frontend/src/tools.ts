@@ -138,7 +138,12 @@ export class ToolsPanel {
   private k8sBtn!: HTMLButtonElement;
   private k8sAt = 0;
 
-  constructor(termId: string, label: string, onClose: () => void) {
+  constructor(
+    termId: string,
+    label: string,
+    onClose: () => void,
+    actions?: { transfer?: () => void; forwards?: () => void },
+  ) {
     this.termId = termId;
     this.label = label;
 
@@ -185,6 +190,12 @@ export class ToolsPanel {
         h('span', { class: 'tools-title' }, '工具'),
         h('span', { class: 'tools-sub' }, '实时监控'),
         h('div', { class: 'spacer' }),
+        actions?.transfer
+          ? h('button', { class: 'btn sm', title: '文件传输', onclick: actions.transfer }, '传输')
+          : null,
+        actions?.forwards
+          ? h('button', { class: 'btn sm', title: '端口转发', onclick: actions.forwards }, '转发')
+          : null,
         h('button', {
           class: 'btn icon',
           title: '立即刷新',

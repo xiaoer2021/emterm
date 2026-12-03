@@ -287,6 +287,7 @@ function buildLayout(): void {
       () => void openForwards(),
     ),
   ]);
+  railEl = rail;
 
   const immersiveExitBtn = h('button', {
     class: 'immersive-exit',
@@ -616,6 +617,9 @@ async function createGroup(dir: 'h' | 'v', sessionIds: string[]): Promise<void> 
 /** 工具面板宽度（CSS px），和样式里的 .tools-host width 保持一致 */
 const TOOLS_W = 380;
 
+/** 右侧工具图标条：面板打开时隐藏，避免中间多出一条 */
+let railEl: HTMLElement | null = null;
+
 /** 打开工具面板前把窗口加宽，保证终端宽度不变；放不下就返回 false（退回停靠） */
 let grownFrom: { x: number; y: number; w: number; h: number } | null = null;
 
@@ -660,6 +664,8 @@ function syncToolsVisibility(): void {
   const host = ui.toolsHost;
   if (!host) return;
   const wasOpen = host.classList.contains('open');
+  // 面板打开时收起工具图标条，布局就是「终端 + 工具面板」两条
+  railEl?.classList.toggle('hidden', on);
 
   const refitAll = (): void => {
     for (const x of state.tabs) {
@@ -744,9 +750,10 @@ function showToolsFor(tab: Tab): void {
   }
   if (!tab.tools) {
     const s = state.sessions.find((x) => x.id === tab.sessionId);
-    tab.tools = new ToolsPanel(tab.termId, s ? s.name : tab.name, () =>
-      toggleTools(false),
-    );
+    tab.tools = new ToolsPanel(tab.termId, s ? s.name : tab.name, () => toggleTools(false), {
+      transfer: () => openTransferForActive(),
+      forwards: () => void openForwards(),
+    });
     ui.toolsHost!.append(tab.tools.el);
   }
   tab.tools.el.classList.remove('hidden');

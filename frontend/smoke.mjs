@@ -135,7 +135,16 @@ async function evaluate(expression) {
 }
 
 async function shot(name) {
-  const r = await send('Page.captureScreenshot', { format: 'png' });
+  let r;
+  try {
+    r = await send('Page.captureScreenshot', { format: 'png' });
+  } catch (e) {
+    const info = await evaluate(
+      `JSON.stringify({ iw: innerWidth, ih: innerHeight, bw: document.body.clientWidth, bh: document.body.clientHeight })`,
+    ).catch(() => 'no-page');
+    console.log(`[shot] ${name} 失败：${e.message} 视口=${info}`);
+    throw e;
+  }
   const file = path.join(outDir, name);
   fs.writeFileSync(file, Buffer.from(r.data, 'base64'));
   return file;
@@ -201,6 +210,8 @@ const MOCK = `
     Info: async () => ({ version: '0.1.0', configPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.json', knownHostsPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
     TakeAutoConnect: async () => '',
     ListSessions: async () => SESSIONS,
+    WindowHint: async () => ({ w: 0, h: 0 }), SetWindowSize: async () => {}, SaveWindowSize: async () => {},
+    WindowBounds: async () => ({ x: 0, y: 0, w: 1200, h: 800 }), SetWindowBounds: async () => {},
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
     DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
     GetSettings: async () => SETTINGS, SaveSettings: async () => {},
@@ -409,6 +420,15 @@ report.railHit = await evaluate(
 report.railGeom = await evaluate(
   `(() => { const pick = (sel) => { const e = document.querySelector(sel); if (!e) return sel + ':none'; const r = e.getBoundingClientRect(); return sel + ':' + Math.round(r.x) + ',' + Math.round(r.width); }; return [pick('.workspace'), pick('.term-area'), pick('.term-pane.active'), pick('.term-host'), pick('.xterm'), pick('.xterm-screen'), pick('.xterm-viewport'), pick('.rail')].join(' | '); })()`,
 );
+// 工具面板打开时图标条是隐藏的，先关掉面板再量图标条
+await evaluate(`document.querySelector('.tools-head .btn.icon[title="关闭工具面板"]')?.click()`);
+await sleep(400);
+report.railHiddenWithPanel = await evaluate(
+  `getComputedStyle(document.querySelector('.rail')).display === 'none'`,
+);
+report.railVisibleClosed = await evaluate(
+  `getComputedStyle(document.querySelector('.rail')).display !== 'none'`,
+);
 {
   const box = JSON.parse(
     await evaluate(
@@ -421,6 +441,13 @@ report.railGeom = await evaluate(
   });
   fs.writeFileSync(path.join(outDir, 'rail-only.png'), Buffer.from(res.data, 'base64'));
 }
+// 再点「工具」把面板打开，验证“面板开 → 图标条收”，并留一张截图
+await evaluate(`document.querySelector('.rail-btn')?.click()`);
+await sleep(600);
+report.railHiddenAgain = await evaluate(
+  `getComputedStyle(document.querySelector('.rail')).display === 'none'`,
+);
+await shot('ui-03b-tools-docked.png');
 report.newSessionBtn = await evaluate(`document.querySelector('.new-session-btn')?.textContent || ''`);
 await shot('ui-03-terminal.png');
 
