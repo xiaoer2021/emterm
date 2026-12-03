@@ -15,7 +15,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.2.3"
+const appVersion = "0.2.4"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，

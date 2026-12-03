@@ -217,6 +217,23 @@ function buildLayout(): void {
   ui.tabbar = h('div', { class: 'tabbar' }, [
     ui.tabsEl,
     h('div', { class: 'tabbar-actions' }, [
+      h('button', {
+        class: 'tab-act wide',
+        title: '文件传输 (Ctrl+Shift+F)',
+        onclick: () => openTransferForActive(),
+      }, [
+        glyphIcon('M4.5 2.5v9M4.5 11.5L2.2 9.2M4.5 11.5l2.3-2.3M11.5 13.5v-9M11.5 4.5l2.3 2.3M11.5 4.5L9.2 6.8'),
+        h('span', null, '传输'),
+      ]),
+      h('button', {
+        class: 'tab-act wide',
+        title: '端口转发：把远端端口映射到本机（或反过来），不改动服务器的防火墙',
+        onclick: () => void openForwards(),
+      }, [
+        glyphIcon('M2.5 4.5h3.5a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h3.5M11.5 9.5 14 11.5l-2.5 2'),
+        h('span', null, '转发'),
+      ]),
+      h('div', { class: 'tab-act-sep' }),
       h('button', { class: 'tab-act', title: '左右分屏（会话组）', onclick: () => void toggleGroup('h') }, [
         glyphIcon('M1.5 3h5.5v10H1.5zM9 3h5.5v10H9z'),
       ]),
@@ -616,12 +633,46 @@ async function createGroup(dir: 'h' | 'v', sessionIds: string[]): Promise<void> 
 
 /** 工具面板宽度（CSS px），和样式里的 .tools-host width 保持一致 */
 const TOOLS_W = 380;
+/** 图标条宽度，面板展开时它让位，所以窗口只补差出来的那部分 */
+const RAIL_W = 52;
 
 /** 右侧工具图标条：面板打开时隐藏，避免中间多出一条 */
 let railEl: HTMLElement | null = null;
 
-/** 打开工具面板前把窗口加宽，保证终端宽度不变；放不下就返回 false（退回停靠） */
+/** 打开工具面板前把窗口加宽，保证终端宽度不变 */
 let grownFrom: { x: number; y: number; w: number; h: number } | null = null;
+
+type Bounds = { x: number; y: number; w: number; h: number };
+
+/** 面板展开/收起动画期间不要 refit，否则终端会先按中间尺寸重排、把布局撑出去 */
+let panelAnimating = false;
+
+/** 分步改窗口宽度，和 CSS 的 240ms 一起走，看起来是滑出来的而不是跳变 */
+async function animateBounds(from: Bounds, to: Bounds): Promise<void> {
+  const steps = 9;
+  panelAnimating = true;
+  try {
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const e = 1 - Math.pow(1 - t, 3);
+      try {
+        await api.setWindowBounds(
+          Math.round(from.x + (to.x - from.x) * e),
+          from.y,
+          Math.round(from.w + (to.w - from.w) * e),
+          from.h,
+        );
+      } catch {
+        return;
+      }
+    }
+  } finally {
+    // 等 CSS 宽度过渡也走完，再放开 refit
+    setTimeout(() => {
+      panelAnimating = false;
+    }, 120);
+  }
+}
 
 async function growForPanel(): Promise<void> {
   if (grownFrom) return;
@@ -630,16 +681,19 @@ async function growForPanel(): Promise<void> {
     if (maximised) return; // 最大化时没法再变宽
     const b = await api.windowBounds();
     if (!b || b.w <= 0 || b.h <= 0) return;
+    const delta = TOOLS_W - RAIL_W;
     const availW = window.screen.availWidth;
     const roomRight = availW - (b.x + b.w);
-    if (roomRight >= TOOLS_W) {
-      await api.setWindowBounds(b.x, b.y, b.w + TOOLS_W, b.h);
-    } else if (b.x >= TOOLS_W - roomRight) {
-      const shift = TOOLS_W - roomRight;
-      await api.setWindowBounds(b.x - shift, b.y, b.w + TOOLS_W, b.h);
+    let target: Bounds;
+    if (roomRight >= delta) {
+      target = { x: b.x, y: b.y, w: b.w + delta, h: b.h };
+    } else if (b.x >= delta - roomRight) {
+      const shift = delta - roomRight;
+      target = { x: b.x - shift, y: b.y, w: b.w + delta, h: b.h };
     } else {
       return; // 右边和左边都没空间，保持停靠
     }
+    await animateBounds(b, target);
     grownFrom = b;
   } catch {
     /* ignore */
@@ -651,7 +705,8 @@ async function shrinkForPanel(): Promise<void> {
   if (!b) return;
   grownFrom = null;
   try {
-    await api.setWindowBounds(b.x, b.y, b.w, b.h);
+    const now = await api.windowBounds();
+    await animateBounds(now, b);
   } catch {
     /* ignore */
   }
@@ -674,20 +729,18 @@ function syncToolsVisibility(): void {
   };
 
   if (on && !wasOpen) {
-    // 先把窗口加宽，再把面板插进去——这样终端宽度不变
-    void growForPanel().then(() => {
-      host.classList.add('open');
-      const tab = activeTab();
-      if (tab) showToolsFor(tab);
-      refitAll();
-    });
+    // 面板展开（CSS 宽度过渡）和窗口加宽同时开始，肉眼是"滑出来"的
+    host.classList.add('open');
+    const tab = activeTab();
+    if (tab) showToolsFor(tab);
+    void growForPanel().finally(refitAll);
     return;
   }
 
   if (!on && wasOpen) {
     host.classList.remove('open');
     for (const x of state.tabs) x.tools?.stop();
-    void shrinkForPanel().then(refitAll);
+    void shrinkForPanel().finally(refitAll);
     return;
   }
 
@@ -750,10 +803,7 @@ function showToolsFor(tab: Tab): void {
   }
   if (!tab.tools) {
     const s = state.sessions.find((x) => x.id === tab.sessionId);
-    tab.tools = new ToolsPanel(tab.termId, s ? s.name : tab.name, () => toggleTools(false), {
-      transfer: () => openTransferForActive(),
-      forwards: () => void openForwards(),
-    });
+    tab.tools = new ToolsPanel(tab.termId, s ? s.name : tab.name, () => toggleTools(false));
     ui.toolsHost!.append(tab.tools.el);
   }
   tab.tools.el.classList.remove('hidden');
@@ -1454,7 +1504,10 @@ async function boot(): Promise<void> {
     }
   });
 
-  window.addEventListener('resize', () => activeTab()?.view?.refit());
+  window.addEventListener('resize', () => {
+    if (panelAnimating) return; // 面板展开/收起过程中不重排，等动画结束统一 refit
+    activeTab()?.view?.refit();
+  });
 
   // 启动后静默检查更新（设置里可关）
   if (!state.settings?.disableUpdateCheck) autoCheckUpdate();

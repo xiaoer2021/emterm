@@ -399,6 +399,32 @@ body {
   background: var(--bg-3);
   color: var(--accent);
 }
+/* 传输 / 转发：比图标按钮更显眼一点，别看着像工具面板的一部分 */
+.tab-act.wide {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  height: 26px;
+  font-size: 12px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.tab-act.wide:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--bg-3);
+}
+.tab-act.wide svg {
+  width: 15px;
+  height: 15px;
+}
+.tab-act-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border);
+}
 
 .tab {
   position: relative;
@@ -486,6 +512,7 @@ body {
   flex: 1;
   min-width: 0;
   position: relative;
+  overflow: hidden;
   background: var(--bg);
 }
 .term-area.split-h,
@@ -1626,9 +1653,15 @@ select.input {
   padding-top: 10px;
   background: var(--bg-2);
   border-left: 1px solid var(--border);
+  overflow: hidden;
+  transition: width 0.24s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.18s, border-left-color 0.24s;
 }
+/* 面板展开时图标条让位：宽度收到 0，和面板的展开同时进行 */
 .rail.hidden {
-  display: none;
+  width: 0;
+  opacity: 0;
+  pointer-events: none;
+  border-left-color: transparent;
 }
 .rail-btn {
   width: 42px;
@@ -1758,18 +1791,26 @@ select.input {
 
 /* ---------- tools panel ---------- */
 
-/* 工具面板是右侧停靠栏：占布局宽度，贴在窗口右边缘（在工具图标条的右边） */
+/* 工具面板是右侧停靠栏：宽度过渡展开，占布局宽度，在工具图标条的右边 */
 .tools-host {
-  display: none;
+  display: block;
   flex: none;
-  width: 380px;
-  min-width: 320px;
+  position: relative;
+  z-index: 6;
+  width: 0;
+  min-width: 0;
   background: var(--bg-2);
-  border-left: 1px solid var(--border);
+  border-left: 1px solid transparent;
   overflow: hidden;
+  transition: width 0.24s cubic-bezier(0.4, 0, 0.2, 1), border-left-color 0.24s;
 }
 .tools-host.open {
-  display: block;
+  width: 380px;
+  border-left-color: var(--border);
+}
+/* 过渡过程中内容保持固定宽度，避免文字在小宽度里反复重排 */
+.tools-host > .tools-pane {
+  width: 380px;
 }
 
 .tools-pane {

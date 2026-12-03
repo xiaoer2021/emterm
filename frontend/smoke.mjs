@@ -423,11 +423,8 @@ report.railGeom = await evaluate(
 // 工具面板打开时图标条是隐藏的，先关掉面板再量图标条
 await evaluate(`document.querySelector('.tools-head .btn.icon[title="关闭工具面板"]')?.click()`);
 await sleep(400);
-report.railHiddenWithPanel = await evaluate(
-  `getComputedStyle(document.querySelector('.rail')).display === 'none'`,
-);
 report.railVisibleClosed = await evaluate(
-  `getComputedStyle(document.querySelector('.rail')).display !== 'none'`,
+  `getComputedStyle(document.querySelector('.rail')).width !== '0px'`,
 );
 {
   const box = JSON.parse(
@@ -445,7 +442,13 @@ report.railVisibleClosed = await evaluate(
 await evaluate(`document.querySelector('.rail-btn')?.click()`);
 await sleep(600);
 report.railHiddenAgain = await evaluate(
-  `getComputedStyle(document.querySelector('.rail')).display === 'none'`,
+  `parseFloat(getComputedStyle(document.querySelector('.rail')).width) <= 1`,
+);
+report.tabActLabels = await evaluate(
+  `[...document.querySelectorAll('.tab-act')].map(b => b.textContent.trim() || b.title).join(' | ')`,
+);
+report.layoutDebug = await evaluate(
+  `(() => { const g = (s) => { const e = document.querySelector(s); if (!e) return s + ':none'; const r = e.getBoundingClientRect(); return s + ':' + Math.round(r.x) + ',' + Math.round(r.width); }; return [g('.main'), g('.workspace'), g('.term-area'), g('.term-host'), g('.xterm'), g('.rail'), g('.tools-host')].join(' | '); })()`,
 );
 await shot('ui-03b-tools-docked.png');
 report.newSessionBtn = await evaluate(`document.querySelector('.new-session-btn')?.textContent || ''`);
@@ -498,7 +501,7 @@ await sleep(3200);
 report.dropHudGone = await evaluate(`document.querySelectorAll('.drop-hud').length`);
 
 // 会话组（左右分屏）
-await evaluate(`document.querySelectorAll('.tab-act')[0].click()`);
+await evaluate(`document.querySelector('.tab-act[title^="左右分屏"]').click()`);
 await sleep(400);
 report.groupPicker = await evaluate(`document.querySelectorAll('.group-pick').length`);
 await evaluate(`(() => { const b=[...document.querySelectorAll('.group-pick input')]; b[0].click(); b[1].click(); })()`);
@@ -511,12 +514,12 @@ report.paneHeads = await evaluate(`document.querySelectorAll('.pane-head').lengt
 report.toolsHiddenInGroup = await evaluate(`!document.querySelector('.tools-host').classList.contains('open')`);
 await shot('ui-22-group.png');
 // 再点一次 = 取消分组
-await evaluate(`document.querySelectorAll('.tab-act')[0].click()`);
+await evaluate(`document.querySelector('.tab-act[title^="左右分屏"]').click()`);
 await sleep(600);
 report.groupGone = await evaluate(`!document.querySelector('.tab.group')`);
 
 // 沉浸式：全屏 + 隐藏界面，Esc 退出
-await evaluate(`document.querySelectorAll('.tab-act')[2].click()`);
+await evaluate(`document.querySelector('.tab-act[title^="全屏"]').click()`);
 await sleep(500);
 report.immersiveOn = await evaluate(`document.body.classList.contains('immersive')`);
 report.immersiveExit = await evaluate(
