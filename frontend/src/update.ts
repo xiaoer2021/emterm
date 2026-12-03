@@ -204,16 +204,7 @@ function showInfo(info: UpdateInfo): void {
       },
     }, '忽略本次更新');
 
-    const openPage = h('button', {
-      class: 'btn',
-      title: '在浏览器里看完整说明',
-      onclick: () => {
-        if (!info.pageUrl) return;
-        window.runtime.BrowserOpenURL?.(info.pageUrl);
-      },
-    }, '查看发布页');
-
-    setFooter([openPage, ignoreBtn, closeBtn(), startBtn]);
+    setFooter([ignoreBtn, startBtn]);
   };
 
   const startDownload = async (info: UpdateInfo): Promise<void> => {
@@ -227,7 +218,7 @@ function showInfo(info: UpdateInfo): void {
         label,
       ]),
     );
-    setFooter([closeBtn('后台下载，稍后再说')]);
+    setFooter([closeBtn('关闭')]);
 
     const fill = bar.firstElementChild as HTMLElement;
     const off = onEvent<UpdateProgress>('update:progress', (p) => {
@@ -296,12 +287,33 @@ function showInfo(info: UpdateInfo): void {
  * 用户点红点才进面板看更新说明并决定要不要更。
  */
 export function autoCheckUpdate(): void {
-  setTimeout(() => {
+  let tries = 0;
+  const run = (): void => {
+    tries += 1;
     void api
       .checkUpdate()
-      .then((info) => emit(info.error ? null : info))
-      .catch(() => emit(null));
-  }, 3000);
+      .then((info) => {
+        if (info.error) {
+          // 网络抖动 / 限流都很常见：失败就退避重试几次，别等用户去点才亮红点
+          if (tries < 4) setTimeout(run, 6000 * tries);
+          return;
+        }
+        emit(info);
+      })
+      .catch(() => {
+        if (tries < 4) setTimeout(run, 6000 * tries);
+      });
+  };
+  setTimeout(run, 1500);
+
+  // 切回窗口时再复查一次（10 分钟内不重复）
+  let last = Date.now();
+  window.addEventListener('focus', () => {
+    if (Date.now() - last < 10 * 60 * 1000) return;
+    last = Date.now();
+    tries = 0;
+    run();
+  });
 }
 
 /** 手动再查一次（红点消失后想复查） */

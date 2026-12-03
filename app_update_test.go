@@ -65,3 +65,32 @@ func TestCheckUpdateLive(t *testing.T) {
 	}
 	t.Logf("current=%s latest=%s hasUpdate=%v asset=%s", info.Current, info.Latest, info.HasUpdate, info.AssetName)
 }
+
+// atom 兜底路径：不消耗 API 配额，但要拿到版本号、说明和 exe 地址
+func TestFetchReleaseFallbackLive(t *testing.T) {
+	if os.Getenv("EMTERM_LIVE_UPDATE") != "1" {
+		t.Skip("设置 EMTERM_LIVE_UPDATE=1 才跑真实请求")
+	}
+	info, err := fetchReleaseFallback(updateRepo)
+	if err != nil {
+		t.Fatalf("atom 兜底失败：%v", err)
+	}
+	if info.Latest == "" {
+		t.Fatal("没拿到版本号")
+	}
+	if info.Notes == "" || info.Notes == "（暂时拿不到这一版的详细说明）" {
+		t.Fatalf("没拿到更新说明：%q", info.Notes)
+	}
+	if info.AssetURL == "" {
+		t.Fatal("没拿到 exe 下载地址")
+	}
+	t.Logf("latest=%s asset=%s\n%s", info.Latest, info.AssetName, info.Notes[:min(120, len(info.Notes))])
+}
+
+func TestHTMLToText(t *testing.T) {
+	got := htmlToText("<h2>界面</h2>\n<ul>\n<li>第一项</li>\n<li>A &amp; B</li>\n</ul>")
+	want := "## 界面\n- 第一项\n- A & B"
+	if got != want {
+		t.Fatalf("htmlToText =\n%q\nwant\n%q", got, want)
+	}
+}

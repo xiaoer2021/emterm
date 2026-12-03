@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -82,7 +85,10 @@ func (a *App) CheckUpdate() UpdateInfo {
 
 	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
 	if err != nil {
-		// 网络问题先别放弃：GitHub 的 releases/latest 跳转页不需要 API 配额，用它能拿到最新 tag
+		// 网络问题先别放弃：releases.atom 和 releases/latest 跳转都不需要 API 配额
+		if fb, ferr := fetchReleaseFallback(repo); ferr == nil {
+			return fb
+		}
 		if tag, rerr := latestTagByRedirect(repo); rerr == nil {
 			return infoFromTag(repo, tag)
 		}
@@ -97,7 +103,10 @@ func (a *App) CheckUpdate() UpdateInfo {
 		info.Error = "仓库里还没有发布过版本"
 		return info
 	default:
-		// 403 / 429 多半是未登录请求被限流（每小时 60 次）：退回跳转页拿 tag
+		// 403 / 429 多半是未登录请求被限流（每小时 60 次）：改走不需要配额的两条路
+		if fb, ferr := fetchReleaseFallback(repo); ferr == nil {
+			return fb
+		}
 		if tag, rerr := latestTagByRedirect(repo); rerr == nil {
 			return infoFromTag(repo, tag)
 		}
@@ -136,6 +145,120 @@ func (a *App) CheckUpdate() UpdateInfo {
 
 	info.HasUpdate = semverNewer(info.Latest, appVersion) && info.AssetURL != ""
 	return info
+}
+
+// atomFeed 是 releases.atom 的最小结构：只取最新一条的标题、时间、正文。
+type atomFeed struct {
+	Entries []struct {
+		Title   string `xml:"title"`
+		Updated string `xml:"updated"`
+		Content string `xml:"content"`
+		Link    struct {
+			Href string `xml:"href,attr"`
+		} `xml:"link"`
+	} `xml:"entry"`
+}
+
+var (
+	reOpenH  = regexp.MustCompile(`(?i)<h[1-6][^>]*>`)
+	reCloseH = regexp.MustCompile(`(?i)</h[1-6]>`)
+	reLi     = regexp.MustCompile(`(?i)<li[^>]*>`)
+	rePOpen  = regexp.MustCompile(`(?i)<(p|div|ul|ol|tr|br)[^>]*>`)
+	reAnyTag = regexp.MustCompile(`(?s)<[^>]+>`)
+	reBlank  = regexp.MustCompile(`\n[ \t]*\n`)
+	reSpaces = regexp.MustCompile(`[ \t]+\n`)
+)
+
+// htmlToText 把 Release 正文的 HTML 转成和 GitHub 上一样的 Markdown 片段。
+func htmlToText(src string) string {
+	s := strings.ReplaceAll(src, "\r\n", "\n")
+	s = reOpenH.ReplaceAllString(s, "\n## ")
+	s = reCloseH.ReplaceAllString(s, "\n")
+	s = reLi.ReplaceAllString(s, "\n- ")
+	s = rePOpen.ReplaceAllString(s, "\n")
+	s = reAnyTag.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	s = reSpaces.ReplaceAllString(s, "\n")
+	// GitHub 的 HTML 是一行一个标签，去掉标签后会留下空行，压成单行换行
+	for i := 0; i < 4 && reBlank.MatchString(s); i++ {
+		s = reBlank.ReplaceAllString(s, "\n")
+	}
+	return strings.TrimSpace(s)
+}
+
+// findAssetURL 从发布页的资源列表里找 exe 下载地址（不需要 API 配额）。
+func findAssetURL(repo, tag string) string {
+	url := fmt.Sprintf("https://github.com/%s/releases/expanded_assets/%s", repo, tag)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return ""
+	}
+	re := regexp.MustCompile(`href="(/[^"]*/releases/download/[^"]+?\.exe)"`)
+	m := re.FindSubmatch(body)
+	if len(m) < 2 {
+		return ""
+	}
+	return "https://github.com" + string(m[1])
+}
+
+// fetchReleaseFallback 走 releases.atom：这条路径不消耗 API 配额，
+// 既能拿到最新版本号，也能拿到完整更新说明。
+func fetchReleaseFallback(repo string) (UpdateInfo, error) {
+	info := UpdateInfo{Current: appVersion}
+
+	req, err := http.NewRequest(http.MethodGet, "https://github.com/"+repo+"/releases.atom", nil)
+	if err != nil {
+		return info, err
+	}
+	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	if err != nil {
+		return info, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return info, fmt.Errorf("atom 返回 %d", resp.StatusCode)
+	}
+
+	var feed atomFeed
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&feed); err != nil {
+		return info, err
+	}
+	if len(feed.Entries) == 0 {
+		return info, errors.New("atom 里没有发布记录")
+	}
+
+	e := feed.Entries[0]
+	tag := strings.TrimSpace(e.Title)
+	if tag == "" {
+		return info, errors.New("atom 条目没有标题")
+	}
+	info.Latest = strings.TrimPrefix(tag, "v")
+	info.Notes = htmlToText(e.Content)
+	info.PageURL = e.Link.Href
+	if t, perr := time.Parse(time.RFC3339, strings.TrimSpace(e.Updated)); perr == nil {
+		info.PublishedAt = t.Local().Format("2006-01-02 15:04")
+	}
+	if u := findAssetURL(repo, tag); u != "" {
+		info.AssetURL = u
+		info.AssetName = filepath.Base(strings.SplitN(u, "?", 2)[0])
+	}
+	info.HasUpdate = semverNewer(info.Latest, appVersion) && info.AssetURL != ""
+	return info, nil
 }
 
 // latestTagByRedirect 用 releases/latest 的 302 跳转拿最新 tag。
@@ -185,7 +308,7 @@ func infoFromTag(repo, tag string) UpdateInfo {
 	info.PageURL = "https://github.com/" + repo + "/releases/tag/" + tag
 	info.AssetURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/emterm.exe", repo, tag)
 	info.AssetName = "emterm.exe"
-	info.Notes = "（GitHub 接口暂时不可用，只能拿到版本号；完整说明请点「查看发布页」）"
+	info.Notes = "（暂时拿不到这一版的详细说明）"
 	info.HasUpdate = semverNewer(info.Latest, appVersion)
 	return info
 }

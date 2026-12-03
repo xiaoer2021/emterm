@@ -3464,7 +3464,8 @@ select.input {
   background: #ff4d4f;
   cursor: pointer;
   flex: none;
-  margin-left: 5px;
+  align-self: center;
+  margin-left: -3px;
   animation: verBreath 1.7s ease-in-out infinite;
   transition: transform 0.15s;
 }
