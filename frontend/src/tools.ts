@@ -142,6 +142,7 @@ export class ToolsPanel {
   private fwRes!: HTMLElement;
   private fwBtn!: HTMLButtonElement;
   private fwPort!: HTMLInputElement;
+  private fwProto!: HTMLSelectElement;
   private fwAt = 0;
   private fwLast: FirewallInfo | null = null;
   private fwHideDocker = true;
@@ -889,27 +890,35 @@ export class ToolsPanel {
   private fwAllowBlock(): HTMLElement {
     this.fwPort = h('input', {
       class: 'input',
-      placeholder: '8080/tcp，多个用逗号分隔',
+      placeholder: '8080 或 3306-3310，多个用逗号',
     }) as HTMLInputElement;
     this.fwPort.addEventListener('keydown', (e: Event) => {
       if ((e as KeyboardEvent).key === 'Enter') void this.fwPortAction(false);
     });
 
+    this.fwProto = h('select', { class: 'input fw-proto' }) as HTMLSelectElement;
+    this.fwProto.append(
+      h('option', { value: 'tcp' }, 'TCP'),
+      h('option', { value: 'udp' }, 'UDP'),
+      h('option', { value: 'both' }, 'TCP+UDP'),
+    );
+
     const quick: Array<[string, string]> = [
-      ['SSH', '22/tcp'],
-      ['HTTP', '80/tcp'],
-      ['HTTPS', '443/tcp'],
-      ['MySQL', '3306/tcp'],
-      ['Redis', '6379/tcp'],
+      ['SSH', '22'],
+      ['HTTP', '80'],
+      ['HTTPS', '443'],
+      ['MySQL', '3306'],
+      ['Redis', '6379'],
     ];
     const quickBar = h('div', { class: 'fw-quick' });
     for (const [name, port] of quick) {
       quickBar.append(
         h('button', {
           class: 'fw-quick-chip',
-          title: `放行 ${port}`,
+          title: `填 ${port}`,
           onclick: () => {
             this.fwPort.value = this.fwPort.value ? `${this.fwPort.value}, ${port}` : port;
+            this.fwPort.focus();
           },
         }, name),
       );
@@ -918,12 +927,12 @@ export class ToolsPanel {
     return h('div', { class: 'fw-allow' }, [
       h('div', { class: 'fw-block-title' }, '放行端口（firewalld）'),
       h('div', { class: 'fw-port-row' }, [
+        this.fwProto,
         this.fwPort,
         h('button', { class: 'btn primary', onclick: () => void this.fwPortAction(false) }, '放行'),
-        h('button', { class: 'btn', onclick: () => void this.fwPortAction(true) }, '撤销'),
       ]),
       quickBar,
-      h('div', { class: 'fw-hint' }, '支持批量：8080/tcp, 3306-3310/tcp；也可以点上面的快捷标签先填进去'),
+      h('div', { class: 'fw-hint' }, '端口只写数字或范围；协议在上面选 TCP / UDP / 两个都要。常用端口点标签直接填进去。'),
     ]);
   }
 
@@ -983,11 +992,21 @@ export class ToolsPanel {
       );
     }
 
-    const listBox = (title: string, items: string[]): HTMLElement =>
+    const listBox = (title: string, items: string[], removable = false): HTMLElement =>
       h('div', { class: 'fw-list' }, [
         h('div', { class: 'fw-list-title' }, `${title}（${items.length}）`),
         ...(items.length
-          ? items.map((x) => h('span', { class: 'fw-tag' }, x))
+          ? items.map((x) =>
+              removable
+                ? h('span', { class: 'fw-tag removable', title: '点右边的 ✕ 撤销这个放行' }, [
+                    h('span', null, x),
+                    h('button', {
+                      class: 'fw-tag-x',
+                      onclick: () => void this.fwPortAction(true, x),
+                    }, '✕'),
+                  ])
+                : h('span', { class: 'fw-tag' }, x),
+            )
           : [h('span', { class: 'fw-muted' }, '无')]),
       ]);
 
@@ -996,7 +1015,7 @@ export class ToolsPanel {
       actions,
       this.fwAllowBlock(),
       listBox('放行服务', info.services),
-      listBox('放行端口', info.ports),
+      listBox('放行端口', info.ports, true),
       listBox('rich 规则', info.richRules),
     );
 
@@ -1101,16 +1120,31 @@ export class ToolsPanel {
     await this.loadFw();
   }
 
-  private async fwPortAction(remove: boolean): Promise<void> {
-    const ports = this.fwPort.value.trim();
-    if (!ports) {
-      toast('先填端口，例如 8080/tcp（多个用逗号分隔）', 'error');
-      return;
+  private async fwPortAction(remove: boolean, one?: string): Promise<void> {
+    let specs: string[] = [];
+    if (one) {
+      specs = [one];
+    } else {
+      const raw = this.fwPort.value.trim();
+      if (!raw) {
+        toast('先填端口，例如 8080（多个用逗号）', 'error');
+        return;
+      }
+      const protos = this.fwProto?.value === 'both' ? ['tcp', 'udp'] : [this.fwProto?.value || 'tcp'];
+      const items = raw.split(/[,，\s;]+/).filter(Boolean);
+      for (const item of items) {
+        if (!/^\d{1,5}(-\d{1,5})?$/.test(item)) {
+          toast(`端口写法不对：${item}（只写数字或范围，如 8080、3306-3310）`, 'error', 6000);
+          return;
+        }
+        for (const p of protos) specs.push(`${item}/${p}`);
+      }
     }
     try {
-      const out = await api.firewallAction(this.termId, remove ? 'remove-ports' : 'add-ports', ports);
-      toast(out ? out.split('\n').filter(Boolean).slice(-1)[0] : '完成', 'ok', 5000);
-      this.fwPort.value = '';
+      const out = await api.firewallAction(this.termId, remove ? 'remove-ports' : 'add-ports', specs.join(','));
+      const last = out ? out.split('\n').filter(Boolean).slice(-1)[0] : '完成';
+      toast(last, 'ok', 5000);
+      if (!one) this.fwPort.value = '';
     } catch (e) {
       toast(String(e), 'error', 8000);
     }

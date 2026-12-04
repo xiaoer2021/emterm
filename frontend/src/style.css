@@ -4836,3 +4836,16 @@ body.immersive .immersive-exit {
 .fw-hint { font-size: 11px; color: var(--text-dim); line-height: 1.5; }
 .fw-rules-head { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .fw-rules-block { display: flex; flex-direction: column; gap: 2px; }
+/* 放行端口：协议选择 + 可撤销标签 */
+.fw-proto { flex: none; width: 92px; }
+.fw-tag.removable { display: inline-flex; align-items: center; gap: 4px; padding-right: 4px; }
+.fw-tag-x {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 10px;
+  padding: 0 2px;
+  line-height: 1;
+}
+.fw-tag-x:hover { color: var(--danger); }

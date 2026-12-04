@@ -1425,7 +1425,12 @@ function bindShortcuts(): void {
       if (e.ctrlKey && e.key === ',' && !modalOpen()) {
         return run(() => void openSettings());
       }
-      if (e.ctrlKey && (e.code === 'Space' || e.key.toLowerCase() === 'k') && !modalOpen()) {
+      // Ctrl+Space / Ctrl+K 搜会话；中文输入法常把 Ctrl+Space 抢走，所以再加 Ctrl+Shift+Space 作为备选
+      if (
+        e.ctrlKey &&
+        !modalOpen() &&
+        (e.code === 'Space' || e.key === ' ' || e.key.toLowerCase() === 'k')
+      ) {
         return run(() => openPalette());
       }
       if (e.ctrlKey && e.key === 'Tab' && !modalOpen()) {
