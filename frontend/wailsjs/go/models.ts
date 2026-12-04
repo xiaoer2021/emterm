@@ -358,13 +358,17 @@ export namespace main {
 	export class LogInsight {
 	    key: string;
 	    level: string;
+	    kind: string;
 	    cat: string;
 	    title: string;
 	    meaning: string;
+	    impact: string;
 	    advice: string;
 	    count: number;
 	    sample: string;
 	    time: string;
+	    unit: string;
+	    span: string;
 	    context: string[];
 	
 	    static createFrom(source: any = {}) {
@@ -375,13 +379,17 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.key = source["key"];
 	        this.level = source["level"];
+	        this.kind = source["kind"];
 	        this.cat = source["cat"];
 	        this.title = source["title"];
 	        this.meaning = source["meaning"];
+	        this.impact = source["impact"];
 	        this.advice = source["advice"];
 	        this.count = source["count"];
 	        this.sample = source["sample"];
 	        this.time = source["time"];
+	        this.unit = source["unit"];
+	        this.span = source["span"];
 	        this.context = source["context"];
 	    }
 	}

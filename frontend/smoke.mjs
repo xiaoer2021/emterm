@@ -323,7 +323,7 @@ const MOCK = `
     NginxAction: async () => 'nginx: configuration file test is successful',
     DockerService: async () => '',
     DockerContainer: async () => 'ok',
-    DockerLogs: async () => '2026-12-04T13:18:02Z  [INFO] started\\n2026-12-04T13:18:03Z  [WARN] upstream slow',
+    DockerLogs: async () => '2026-12-04T13:18:02Z  [INFO] container started successfully\\n2026-12-04T13:18:05Z  [INFO] listening on 0.0.0.0:8080\\n2026-12-04T13:18:09Z  [WARN] upstream response slow: 2.4s\\n2026-12-04T13:18:11Z  [ERROR] connection refused to redis:6379\\n2026-12-04T13:18:12Z  [ERROR] failed to poll task: timeout',
     ProcList: async () => ({ root: true, note: '', items: [
       { pid: 8123, ppid: 1, user: 'root', cpu: 32.4, mem: 18.2, rss: 1288490188, state: 'S', etimes: 90210, kind: 'java', name: 'dsh-8080.jar', cmd: 'java -jar /opt/apps/dsh/dsh-8080.jar --spring.profiles.active=prod', exe: '/usr/lib/jvm/java-17/bin/java' },
       { pid: 2211, ppid: 1, user: 'www', cpu: 4.1, mem: 2.3, rss: 201326592, state: 'S', etimes: 3600, kind: 'python', name: 'collector.py', cmd: 'python3 /opt/scripts/collector.py', exe: '/usr/bin/python3' },
@@ -358,9 +358,9 @@ const MOCK = `
     LogQuery: async () => ({ source: 'journalctl', total: 3, hours: 72, scanned: 812, message: '', counts: { auth: 1, app: 1, service: 1 },
       summary: ['服务有 1 条启停/失败记录，最频繁的是「Started nginx.service」× 1', '登录失败 1 次（来自 192.0.2.5）', '报错 1 条，最多的是「upstream timed out (110: Connection timed out)」× 1'],
       insights: [
-        { key: 'auth-fail', level: 'warn', title: '有登录失败记录', count: 1, meaning: '有人用错密码或脚本配错账号登录过。', advice: '确认是不是你自己/自动化脚本；不是就改密码。', sample: 'Failed password for root from 192.0.2.5', time: '12-04 13:00' },
-        { key: 'session', level: 'info', title: '会话开启很频繁（一般是你自己或脚本）', count: 708, meaning: 'systemd-logind 记录到大量 session 开启，SSH 登录、cron、CI 拉起的 shell 都会产生这种记录，本身不是故障。', advice: '如果不是你在操作，查一下定时任务（crontab -l）和监控探活。', sample: 'Started Session 11130 of User root.', time: '12-04 14:09' },
-        { key: 'app', level: 'warn', title: '应用报错（最多的一类）', count: 40, meaning: '日志里出现 error/failed/exception，数量最多的是下面这条。', advice: '点开下面「按问题归纳」看同一条报错的次数和跨度。', sample: 'upstream timed out (110: Connection timed out)', time: '12-04 13:18' },
+        { key: 'auth-fail', level: 'warn', kind: '告警', cat: 'auth', title: '有登录失败记录', count: 7, meaning: 'sshd 上出现 Failed password / Invalid user：有人用错密码或脚本配错账号。', impact: '有人在尝试登录这台机器；密码弱的话可能被入侵', advice: '确认是不是你自己/自动化脚本；不是就改密码，或装 fail2ban。', sample: 'Failed password for root from 192.0.2.5', time: '12-04 13:00', unit: 'sshd', span: '09:47 → 10:12', context: ['2026-12-04T09:47:00+0800 host sshd[1]: Failed password for root from 192.0.2.5', '2026-12-04T10:12:00+0800 host sshd[2]: Invalid user test from 192.0.2.9'] },
+        { key: 'session', level: 'info', kind: '提示', cat: 'auth', title: '会话开启很频繁（一般是你自己或脚本）', count: 708, meaning: 'systemd-logind 记录到大量 session 开启，SSH 登录、cron、CI 拉起的 shell 都会产生这种记录。', impact: '没有直接故障，只说明登录/定时任务/探活很频繁', advice: '如果不是你在操作，查一下定时任务（crontab -l）和监控探活。', sample: 'Started Session 11130 of User root.', time: '12-04 14:09', unit: 'systemd-logind', span: '12-04 00:00 → 14:09', context: ['2026-12-04T14:09:00+0800 host systemd-logind: New session 11130 of user root.'] },
+        { key: 'app', level: 'warn', kind: '告警', cat: 'app', title: '应用报错（最多的一类）', count: 40, meaning: '日志里出现 error/failed/exception，数量最多的是下面这条。', impact: '相关接口会报错，用户可能看到 5xx 或功能不可用', advice: '点开下面「按问题归纳」看同一条报错的次数和跨度。', sample: 'upstream timed out (110: Connection timed out)', time: '12-04 13:18', unit: 'nginx', span: '09:50 → 13:18', context: ['2026-12-04T09:50:00+0800 host nginx[2]: upstream timed out'] },
       ],
       groups: [
         { category: 'auth', level: 'warn', sample: 'Failed password for root from 192.0.2.5 port 51022 ssh2', count: 7, first: '12-04 09:47', last: '12-04 10:12', raw: '2026-12-04T09:47:00+0800 localhost sshd[1]: Failed password for root from 192.0.2.5 port 51022 ssh2' },
@@ -722,6 +722,15 @@ report.dockerCards = await evaluate(`document.querySelectorAll('.dc-card').lengt
 report.dockerName = await evaluate(`document.querySelector('.dc-name')?.textContent || ''`);
 report.svcRows = await evaluate(`document.querySelectorAll('.svc-row').length`);
 await shot('ui-19-tools-docker.png');
+// 容器日志配色
+await evaluate(`[...document.querySelectorAll('.tools-view.active .dc-card .btn')].find(b => b.textContent === '日志')?.click()`);
+await sleep(700);
+report.dockerLogLevels = await evaluate(
+  `(() => { const all = [...document.querySelectorAll('.dl-line')]; return all.length + ' 行 / ' + ['dl-error','dl-warn','dl-ok','dl-info'].map(c => c + ':' + all.filter(x => x.classList.contains(c)).length).join(', '); })()`,
+);
+await shot('ui-37-docker-log.png');
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '关闭')?.click()`);
+await sleep(300);
 await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === 'K8s')?.click()`);
 await sleep(500);
 report.k8sNodes = await evaluate(`document.querySelectorAll('.tools-view.active .k8s-row').length`);
@@ -869,6 +878,7 @@ report.logSummary = await evaluate(
   `[...document.querySelectorAll('.tools-view.active .log-summary-line')].map(e => e.textContent).join(' | ')`,
 );
 report.logGroups = await evaluate(`document.querySelectorAll('.tools-view.active .log-group').length`);
+await shot('ui-38-logs.png');
 await evaluate(`[...document.querySelectorAll('.tools-view.active .log-view-btn')].find(b => b.textContent === '时间线')?.click()`);
 await sleep(300);
 report.logRows = await evaluate(`document.querySelectorAll('.tools-view.active .log-row').length`);

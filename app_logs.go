@@ -42,13 +42,17 @@ type LogGroup struct {
 type LogInsight struct {
 	Key     string   `json:"key"`
 	Level   string   `json:"level"` // bad | warn | info | ok
+	Kind    string   `json:"kind"`  // 故障 | 告警 | 提示 | 正常
 	Cat     string   `json:"cat"`
 	Title   string   `json:"title"`
 	Meaning string   `json:"meaning"`
+	Impact  string   `json:"impact"`
 	Advice  string   `json:"advice"`
 	Count   int      `json:"count"`
 	Sample  string   `json:"sample"`
 	Time    string   `json:"time"`
+	Unit    string   `json:"unit"`
+	Span    string   `json:"span"`
 	Context []string `json:"context"`
 }
 
@@ -384,28 +388,87 @@ func buildInsights(res LogResult) []LogInsight {
 	rank := map[string]int{"bad": 0, "warn": 1, "info": 2, "ok": 3}
 	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].Level] < rank[out[j].Level] })
 
-	// 每条结论附上附近几条原始日志，点开就能看到上下文
+	// 每条结论附上附近几条原始日志 + 来源服务 + 时间跨度
+	kindText := map[string]string{"bad": "故障", "warn": "告警", "info": "提示", "ok": "正常"}
 	for i := range out {
-		cat := out[i].Cat
+		it := &out[i]
+		it.Kind = kindText[it.Level]
+		it.Impact = impactOf(it.Key)
+		cat := it.Cat
 		seen := map[string]bool{}
+		units := map[string]int{}
 		var ctx []string
+		first, last := "", ""
 		for _, e := range res.Entries {
 			if e.Category != cat {
 				continue
 			}
+			if e.Unit != "" {
+				units[e.Unit]++
+			}
+			if first == "" {
+				first = e.Time
+			}
+			last = e.Time
 			raw := strings.TrimSpace(e.Raw)
 			if raw == "" || seen[raw] {
 				continue
 			}
 			seen[raw] = true
-			ctx = append(ctx, raw)
-			if len(ctx) >= 3 {
-				break
+			if len(ctx) < 3 {
+				ctx = append(ctx, raw)
 			}
 		}
-		out[i].Context = ctx
+		it.Context = ctx
+		if first != "" && last != "" && first != last {
+			it.Span = first + " → " + last
+		} else if first != "" {
+			it.Span = first
+		}
+		best, bestN := "", 0
+		for u, n := range units {
+			if n > bestN {
+				best, bestN = u, n
+			}
+		}
+		it.Unit = best
 	}
 	return out
+}
+
+// impactOf 说明这个问题会带来什么后果，帮助判断要不要处理。
+func impactOf(key string) string {
+	switch {
+	case key == "oom":
+		return "被杀的进程会突然消失，正在处理的请求直接失败"
+	case key == "disk":
+		return "写日志/写数据会失败，服务和数据库可能直接退出"
+	case key == "auth-fail":
+		return "有人在尝试登录这台机器；密码弱的话可能被入侵"
+	case key == "session":
+		return "没有直接故障，只说明登录/定时任务/探活很频繁"
+	case key == "svc-failed":
+		return "对应服务没起来，依赖它的功能全部不可用"
+	case strings.HasPrefix(key, "svc-loop-"):
+		return "服务反复崩溃重启，期间请求会间歇性失败"
+	case key == "ssl":
+		return "程序调用外部 HTTPS 接口失败，相关业务报错或数据不更新"
+	case key == "refused":
+		return "程序连不上目标端口，相关功能直接报错"
+	case key == "link":
+		return "网络中断或网卡掉线，外部访问会失败"
+	case key == "reboot":
+		return "重启期间所有服务中断，未持久化的状态会丢失"
+	case key == "kernel":
+		return "可能引发机器崩溃、卡死或硬件故障"
+	case key == "fw":
+		return "规则变化会让端口突然不通，或者意外对外开放"
+	case key == "pkg":
+		return "升级可能带来依赖/配置变化，服务行为可能改变"
+	case key == "app":
+		return "相关接口会报错，用户可能看到 5xx 或功能不可用"
+	}
+	return ""
 }
 
 // buildSummary 兼容旧版：把 insights 压成几行人话。

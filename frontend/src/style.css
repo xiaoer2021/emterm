@@ -5957,3 +5957,47 @@ body.resizing-h .term-area { pointer-events: none; }
   padding: 0 4px;
   flex: none;
 }
+
+/* 修复：列表行被 flex 压缩成一坨 */
+.pr-list { display: block; max-height: 60vh; overflow-y: auto; }
+.pr-row { flex: none; margin-bottom: 6px; }
+.rt-row { flex: none; }
+.pf-item { flex: none; }
+.log-ins { flex: none; }
+.tools-view, .tools-view > .tcard { min-height: 0; }
+.pr-actions { display: flex; gap: 4px; flex: none; }
+
+/* Docker / 进程日志：按级别上色 */
+.fw-pre.docker-log, .fw-pre.pr-log {
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  background: #0f1319;
+  border-radius: 8px;
+}
+.dl-line { white-space: pre-wrap; word-break: break-all; padding: 0 2px; border-left: 2px solid transparent; }
+.dl-error { color: #ff8a8a; border-left-color: #f07178; background: rgba(240, 113, 120, 0.07); }
+.dl-warn  { color: #ffd38a; border-left-color: #e6c07b; background: rgba(230, 192, 123, 0.06); }
+.dl-ok    { color: #8ce49c; border-left-color: #7fd88f; }
+.dl-info  { color: #9fb3cc; }
+.dl-debug { color: #5c6a7d; }
+/* 日志结论：概览条 + 来源/时间 + 影响 */
+.log-brief {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+}
+.log-brief.bad { border-color: rgba(240, 113, 120, 0.45); color: #ff8a8a; background: rgba(240, 113, 120, 0.08); }
+.log-brief.warn { border-color: rgba(230, 192, 123, 0.4); color: #ffd38a; background: rgba(230, 192, 123, 0.07); }
+.log-brief.ok { border-color: rgba(127, 216, 143, 0.35); color: #8ce49c; }
+.log-brief span { color: var(--text-dim); font-size: 10.5px; }
+.log-ins-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font-size: 10px; color: var(--text-dim); }
+.log-ins-impact { margin-top: 4px; font-size: 11px; color: #e6c07b; line-height: 1.6; }
+.log-ins-impact b { color: var(--text); }

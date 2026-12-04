@@ -207,6 +207,30 @@ interface Ring {
   sub: HTMLElement;
 }
 
+/** 日志行按级别上色：错误红、告警黄、成功绿、信息蓝、调试灰 */
+function renderLogLines(box: HTMLElement, text: string): void {
+  const lines = text.split('\n');
+  const frag = document.createDocumentFragment();
+  for (const line of lines) {
+    const lc = line.toLowerCase();
+    let cls = 'dl-info';
+    if (/\b(error|err|fatal|panic|exception|traceback|fail(ed|ure)?|critical|crit|denied|refused|timeout|timed out)\b/.test(lc)) {
+      cls = 'dl-error';
+    } else if (/\b(warn|warning|deprecated|retry|slow|degraded|oom)\b/.test(lc)) {
+      cls = 'dl-warn';
+    } else if (/\b(started|ready|success|succeeded|listening|connected|ok|complete|done|healthy|up)\b/.test(lc)) {
+      cls = 'dl-ok';
+    } else if (/\b(debug|trace)\b/.test(lc)) {
+      cls = 'dl-debug';
+    }
+    const row = document.createElement('div');
+    row.className = `dl-line ${cls}`;
+    row.textContent = line || ' ';
+    frag.append(row);
+  }
+  box.replaceChildren(frag);
+}
+
 export class ToolsPanel {
   readonly el: HTMLElement;
 
@@ -1444,10 +1468,16 @@ export class ToolsPanel {
     const insights: LogInsight[] = res.insights || [];
     const lvlText: Record<string, string> = { bad: '严重', warn: '注意', info: '说明', ok: '正常' };
     if (insights.length) {
+      const badCount = insights.filter((x) => x.level === 'bad').length;
+      const warnCount = insights.filter((x) => x.level === 'warn').length;
       this.logSummary.append(
         h('div', { class: 'log-ins-head' }, [
           h('span', { class: 'log-ins-title' }, `这 ${res.hours || this.logHours} 小时发生了什么`),
           h('span', { class: 'log-ins-sub' }, '按要紧程度排序，点开看细节'),
+        ]),
+        h('div', { class: `log-brief ${badCount ? 'bad' : warnCount ? 'warn' : 'ok'}` }, [
+          h('b', null, badCount ? `需要处理：${badCount} 个故障` : warnCount ? `${warnCount} 个告警要留意` : '没有需要处理的问题'),
+          h('span', null, `  ·  ${badCount} 故障 / ${warnCount} 告警 / ${insights.length - badCount - warnCount} 提示`),
         ]),
         ...insights.map((it) =>
           h('div', { class: `log-ins ${it.level}` }, [
@@ -1455,10 +1485,16 @@ export class ToolsPanel {
               h('span', { class: 'log-ins-dot' }),
               h('span', { class: 'log-ins-name' }, it.title),
               it.count > 0 ? h('span', { class: 'log-ins-count' }, `${it.count} 条`) : null,
-              it.time ? h('span', { class: 'log-ins-time' }, it.time) : null,
-              h('span', { class: 'log-ins-level' }, lvlText[it.level] || it.level),
+              h('span', { class: 'log-ins-level' }, it.kind || lvlText[it.level] || it.level),
             ]),
+            (it.unit || it.span)
+              ? h('div', { class: 'log-ins-meta' }, [
+                  it.unit ? h('span', null, `来源：${it.unit}`) : null,
+                  it.span ? h('span', null, `时间：${it.span}`) : null,
+                ])
+              : null,
             it.meaning ? h('div', { class: 'log-ins-mean' }, [h('b', null, '原因：'), it.meaning]) : null,
+            it.impact ? h('div', { class: 'log-ins-impact' }, [h('b', null, '影响：'), it.impact]) : null,
             it.advice ? h('div', { class: 'log-ins-advice' }, [h('b', null, '怎么办：'), it.advice]) : null,
             it.sample ? h('div', { class: 'log-ins-sample', title: it.sample }, it.sample) : null,
             (it.context || []).length
@@ -1627,7 +1663,7 @@ export class ToolsPanel {
       const stick = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
       try {
         const text = await api.dockerLogs(this.termId, c.id, lines);
-        out.textContent = text || '（这个容器没有日志）';
+        renderLogLines(out, text || '（这个容器没有日志）');
         if (stick) out.scrollTop = out.scrollHeight;
         clear(status);
         status.append(h('span', { class: 'fw-muted' }, `最近 ${lines} 行 · ${new Date().toLocaleTimeString()}`));

@@ -246,13 +246,17 @@ export interface RouteInfo {
 export interface LogInsight {
   key: string;
   level: 'bad' | 'warn' | 'info' | 'ok';
+  kind: string;
   cat: string;
   title: string;
   meaning: string;
+  impact: string;
   advice: string;
   count: number;
   sample: string;
   time: string;
+  unit: string;
+  span: string;
   context: string[];
 }
 
