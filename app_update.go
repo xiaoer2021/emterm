@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -345,6 +346,9 @@ func parseVer(v string) []int {
 }
 
 // DownloadUpdate 把最新版 exe 下到临时目录，过程中发 update:progress 事件。
+//
+// GitHub 的 release 资产是一串带签名的长 URL，走代理/公司网络时经常中途 EOF。
+// 所以这里做三件事：断点续传（Range）、失败重试、必要时退回 HTTP/1.1。
 func (a *App) DownloadUpdate() (string, error) {
 	info := a.CheckUpdate()
 	if info.Error != "" {
@@ -363,43 +367,130 @@ func (a *App) DownloadUpdate() (string, error) {
 		name = "emterm.exe"
 	}
 	dest := filepath.Join(dir, name)
+	part := dest + ".part"
+	_ = os.Remove(part)
 
+	var lastErr error
+	for attempt := 1; attempt <= 4; attempt++ {
+		// 前两次用默认（可能 HTTP/2），后两次强制 HTTP/1.1——有些代理会把 h2 大文件截断
+		forceH1 := attempt >= 3
+		err := a.downloadOnce(info.AssetURL, part, info.Size, forceH1)
+		if err == nil {
+			if rerr := os.Rename(part, dest); rerr != nil {
+				return "", fmt.Errorf("保存更新文件失败: %w", rerr)
+			}
+			return dest, nil
+		}
+		lastErr = err
+		if !isTransient(err) {
+			break
+		}
+		time.Sleep(time.Duration(attempt) * time.Second)
+	}
+	_ = os.Remove(part)
+	if lastErr == nil {
+		lastErr = errors.New("下载失败")
+	}
+	return "", lastErr
+}
+
+// isTransient 判断是不是"网络抖动/被截断"这类值得重试的错误。
+func isTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, k := range []string{"eof", "reset", "timeout", "connection", "broken pipe", "incomplete", "不完整", "中断"} {
+		if strings.Contains(msg, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// downloadOnce 下一次（或续传一次）到 part 文件。
+func (a *App) downloadOnce(url, part string, wantSize int64, forceH1 bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.AssetURL, nil)
+	tr := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:   !forceH1,
+		MaxIdleConns:        4,
+		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout: 15 * time.Second,
+	}
+	if forceH1 {
+		// 明确关掉 h2（TLSNextProto 置空即禁用自动升级）
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	}
+	client := &http.Client{Transport: tr, Timeout: 10 * time.Minute}
+
+	var have int64
+	if st, err := os.Stat(part); err == nil {
+		have = st.Size()
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
+	}
 
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("下载失败（网络或代理问题）：%w", err)
+		return fmt.Errorf("下载失败（网络或代理问题）：%w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+
+	appendMode := false
+	switch resp.StatusCode {
+	case http.StatusOK:
+		have = 0
+	case http.StatusPartialContent:
+		appendMode = have > 0
+	case http.StatusRequestedRangeNotSatisfiable:
+		// 已经有完整文件了
+		if wantSize > 0 && have >= wantSize {
+			return nil
+		}
+		return fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+	default:
+		return fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
 	}
 
-	f, err := os.Create(dest)
+	total := resp.ContentLength + have
+	if total <= 0 {
+		total = wantSize
+	}
+	if wantSize > 0 {
+		total = wantSize
+	}
+
+	flags := os.O_CREATE | os.O_WRONLY
+	if appendMode {
+		flags |= os.O_APPEND
+	} else {
+		flags |= os.O_TRUNC
+		have = 0
+	}
+	f, err := os.OpenFile(part, flags, 0o644)
 	if err != nil {
-		return "", fmt.Errorf("无法写入临时文件: %w", err)
+		return fmt.Errorf("无法写入临时文件: %w", err)
 	}
 	defer f.Close()
 
-	total := resp.ContentLength
-	if total <= 0 {
-		total = info.Size
-	}
-	var done int64
+	done := have
 	buf := make([]byte, 256*1024)
 	lastEmit := time.Now()
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
-				return "", fmt.Errorf("写入失败: %w", werr)
+				return fmt.Errorf("写入失败: %w", werr)
 			}
 			done += int64(n)
 			if time.Since(lastEmit) > 120*time.Millisecond {
@@ -411,15 +502,15 @@ func (a *App) DownloadUpdate() (string, error) {
 			break
 		}
 		if rerr != nil {
-			return "", fmt.Errorf("下载中断: %w", rerr)
+			return fmt.Errorf("下载中断: %w", rerr)
 		}
 	}
 	wailsRuntime.EventsEmit(a.ctx, "update:progress", UpdateProgress{Done: done, Total: total})
 
-	if total > 0 && done != total {
-		return "", fmt.Errorf("下载不完整：收到 %d / %d 字节", done, total)
+	if wantSize > 0 && done < wantSize {
+		return fmt.Errorf("下载不完整：收到 %d / %d 字节", done, wantSize)
 	}
-	return dest, nil
+	return nil
 }
 
 // ApplyUpdate 用刚下载的 exe 替换当前程序并重启。

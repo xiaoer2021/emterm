@@ -251,16 +251,27 @@ export function openUpdateDialog(): void {
       return;
     }
     if (dl.stage === 'error') {
-      stage.append(h('div', { class: 'upd-error' }, `下载失败：${dl.message}`));
+      stage.append(
+        h('div', { class: 'upd-error' }, `下载失败：${dl.message}`),
+        h('div', { class: 'upd-progress-label' }, '已自动重试过（断点续传 + HTTP/1.1）。公司网络/代理经常掐断大文件，也可以直接用浏览器下载。'),
+      );
       if (info) {
         const size = fmtSize(info.size);
         setFooter([
           closeBtn('关闭'),
+          h('button', {
+            class: 'btn',
+            onclick: () => {
+              const url = lastInfo?.pageUrl || 'https://github.com/xiaoer2021/emterm/releases/latest';
+              window.runtime.BrowserOpenURL?.(url);
+            },
+          }, '用浏览器下载'),
           h('button', { class: 'btn primary', onclick: () => beginDownload(info) }, size ? `重新下载（${size}）` : '重新下载'),
         ]);
       } else {
         setFooter([closeBtn('关闭', true)]);
       }
+      return;
     }
   };
 
