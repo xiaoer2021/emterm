@@ -9,6 +9,7 @@ import {
 } from './api';
 import { clear, h } from './dom';
 import { confirmDialog, openModal, promptText, toast } from './modal';
+import { openNginxEditor, TEMPLATES } from './nginx-editor';
 
 type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'fw' | 'logs';
 type SvcKey = 'docker' | 'nginx' | 'k8s';
@@ -875,6 +876,7 @@ export class ToolsPanel {
     this.ngxListen = h('div', { class: 'ngx-listen' });
     this.ngxErr = h('pre', { class: 'fw-pre' }, '');
     this.ngxBtn = h('button', { class: 'btn', onclick: () => void this.loadNginx() }, '刷新');
+    const newBtn = h('button', { class: 'btn primary sm', onclick: () => void this.newNginxConfig() }, '新建配置');
 
     return [
       h('section', { class: 'tcard full' }, [
@@ -890,6 +892,8 @@ export class ToolsPanel {
         h('div', { class: 'tcard-head' }, [
           h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, '配置文件')]),
           h('span', { class: 'lp-count', 'data-ref': 'ngxCount' }, '0'),
+          h('div', { class: 'spacer' }),
+          newBtn,
         ]),
         this.ngxConfigs,
       ]),
@@ -900,6 +904,76 @@ export class ToolsPanel {
         this.ngxErr,
       ]),
     ];
+  }
+
+  /** 新建配置文件：选目录 + 文件名 + 模板 */
+  private async newNginxConfig(): Promise<void> {
+    let dirs: string[] = [];
+    try {
+      dirs = await api.nginxDirs(this.termId);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+      return;
+    }
+    if (!dirs.length) {
+      toast('没找到可写的 nginx 配置目录（需要读权限和 root）', 'error', 8000);
+      return;
+    }
+
+    const dirSel = h('select', { class: 'input' }) as HTMLSelectElement;
+    for (const d of dirs) dirSel.append(h('option', { value: d }, d));
+    const nameIn = h('input', { class: 'input', placeholder: 'demo.conf' }) as HTMLInputElement;
+    const tplSel = h('select', { class: 'input' }) as HTMLSelectElement;
+    tplSel.append(h('option', { value: '' }, '空白文件'));
+    for (const t of TEMPLATES) tplSel.append(h('option', { value: t.name }, `${t.name} · ${t.desc}`));
+    const status = h('div', { class: 'ngx-save-status' });
+
+    const body = h('div', { class: 'ngx-new' }, [
+      h('label', { class: 'field' }, [h('span', null, '存放目录'), dirSel]),
+      h('label', { class: 'field' }, [h('span', null, '文件名'), nameIn]),
+      h('label', { class: 'field' }, [h('span', null, '模板'), tplSel]),
+      status,
+    ]);
+
+    const closeBtn = h('button', { class: 'btn', onclick: () => m.close() }, '取消');
+    const createBtn = h('button', { class: 'btn primary' }, '创建并编辑');
+    const m = openModal({ title: '新建 nginx 配置', body, footer: [closeBtn, createBtn], width: 560 });
+
+    createBtn.addEventListener('click', () => {
+      void (async () => {
+        const name = nameIn.value.trim() || 'demo.conf';
+        const dir = dirSel.value;
+        const tpl = TEMPLATES.find((t) => t.name === tplSel.value);
+        createBtn.disabled = true;
+        clear(status);
+        status.append(h('div', { class: 'ngx-save-loading' }, [h('div', { class: 'spinner' }), h('span', null, '正在创建并检查…')]));
+        try {
+          const res = await api.nginxCreateConfig(this.termId, dir, name, tpl?.body ?? '');
+          if (res.testOk) {
+            m.close();
+            toast(`已创建 ${dir}/${name} 并重载`, 'ok', 4000);
+            void this.loadNginx();
+            openNginxEditor({
+              termId: this.termId,
+              path: `${dir}/${name}`,
+              initial: tpl?.body ?? '',
+              onSaved: () => void this.loadNginx(),
+            });
+          } else {
+            clear(status);
+            status.append(
+              h('div', { class: 'ngx-save-fail' }, '配置没通过 nginx -t，文件已删除'),
+              h('pre', { class: 'fw-pre' }, res.testMsg || '（没有输出）'),
+            );
+          }
+        } catch (e) {
+          clear(status);
+          status.append(h('div', { class: 'ngx-save-fail' }, String(e)));
+        } finally {
+          createBtn.disabled = false;
+        }
+      })();
+    });
   }
 
   async loadNginx(): Promise<void> {
@@ -964,75 +1038,8 @@ export class ToolsPanel {
     }
   }
 
-  private async openNginxConfig(path: string): Promise<void> {
-    const ta = h('textarea', { class: 'ngx-editor', spellcheck: 'false' }) as HTMLTextAreaElement;
-    ta.value = '读取中…';
-    const status = h('div', { class: 'ngx-save-status' });
-
-    // Tab 插两个空格，Ctrl+S 直接保存
-    ta.addEventListener('keydown', (e: Event) => {
-      const ke = e as KeyboardEvent;
-      if (ke.key === 'Tab') {
-        ke.preventDefault();
-        const start = ta.selectionStart;
-        ta.value = `${ta.value.slice(0, start)}  ${ta.value.slice(ta.selectionEnd)}`;
-        ta.selectionStart = ta.selectionEnd = start + 2;
-      } else if ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's') {
-        ke.preventDefault();
-        void save();
-      }
-    });
-
-    const closeBtn = h('button', { class: 'btn', onclick: () => m.close() }, '关闭');
-    const saveBtn = h('button', { class: 'btn primary', onclick: () => void save() }, '保存并重载');
-
-    const m = openModal({
-      title: path,
-      body: h('div', { class: 'ngx-editor-wrap' }, [ta, status]),
-      footer: [closeBtn, saveBtn],
-      width: Math.min(1040, Math.round(window.innerWidth * 0.92)),
-      bodyClass: 'ngx-editor-body',
-    });
-
-    const setBusy = (text: string): void => {
-      clear(status);
-      status.append(h('div', { class: 'ngx-save-loading' }, [h('div', { class: 'spinner' }), h('span', null, text)]));
-    };
-
-    const save = async (): Promise<void> => {
-      saveBtn.disabled = true;
-      closeBtn.disabled = true;
-      setBusy('正在写入并检查 nginx 配置…');
-      try {
-        const res = await api.nginxSaveConfig(this.termId, path, ta.value);
-        clear(status);
-        if (res.testOk) {
-          status.append(
-            h('div', { class: 'ngx-save-ok' }, '配置已保存，nginx -t 通过，已 reload'),
-            res.reloadMsg ? h('pre', { class: 'fw-pre' }, res.reloadMsg) : h('span'),
-          );
-          toast('nginx 配置已保存并重载', 'ok', 4000);
-          void this.loadNginx();
-        } else {
-          status.append(
-            h('div', { class: 'ngx-save-fail' }, '配置有问题，没有 reload（已还原为修改前的文件）'),
-            h('pre', { class: 'fw-pre' }, res.testMsg || '（nginx -t 没有输出）'),
-          );
-        }
-      } catch (e) {
-        clear(status);
-        status.append(h('div', { class: 'ngx-save-fail' }, String(e)));
-      } finally {
-        saveBtn.disabled = false;
-        closeBtn.disabled = false;
-      }
-    };
-
-    try {
-      ta.value = await api.nginxConfig(this.termId, path);
-    } catch (e) {
-      ta.value = `读取失败：${String(e)}`;
-    }
+  private openNginxConfig(path: string): void {
+    openNginxEditor({ termId: this.termId, path, onSaved: () => void this.loadNginx() });
   }
 
   /* ---------- 日志 ---------- */

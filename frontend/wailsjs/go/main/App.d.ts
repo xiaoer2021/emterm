@@ -66,7 +66,13 @@ export function LogQuery(arg1:string,arg2:number):Promise<main.LogResult>;
 
 export function LogTail(arg1:string,arg2:string,arg3:number):Promise<string>;
 
+export function NginxBackup(arg1:string,arg2:string):Promise<string>;
+
 export function NginxConfig(arg1:string,arg2:string):Promise<string>;
+
+export function NginxCreateConfig(arg1:string,arg2:string,arg3:string,arg4:string):Promise<main.NginxSaveResult>;
+
+export function NginxDirs(arg1:string):Promise<Array<string>>;
 
 export function NginxInfo(arg1:string):Promise<main.NginxInfo>;
 

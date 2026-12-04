@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -160,6 +161,139 @@ func appendUnique(list []string, v string) []string {
 }
 
 var reConfPath = regexp.MustCompile(`^/[A-Za-z0-9._/@\-]+$`)
+
+// NginxBackup 在编辑前给配置文件做一个带时间戳的备份，返回备份路径。
+func (a *App) NginxBackup(termID, path string) (string, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return "", errors.New("会话已断开：重新连接后再试")
+	}
+	path = strings.TrimSpace(path)
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") || !reConfPath.MatchString(path) {
+		return "", errors.New("路径不合法")
+	}
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	dst := dir + "/.emterm-backup"
+	cmd := "mkdir -p " + shellQuote(dst) + " && cp -p " + shellQuote(path) + " " +
+		shellQuote(dst+"/"+base+".") + `$(date +%Y%m%d-%H%M%S) 2>&1 && echo OK`
+	out, _ := e.Client.Exec("sh -c " + shellQuote(cmd))
+	if !strings.Contains(out, "OK") {
+		// 目录不可写（只读挂载之类）就退到 /tmp
+		tmpCmd := "cp -p " + shellQuote(path) + " " + shellQuote("/tmp/emterm-nginx-"+base+".") +
+			`$(date +%Y%m%d-%H%M%S).bak 2>&1 && echo OK`
+		out2, _ := e.Client.Exec("sh -c " + shellQuote(tmpCmd))
+		if !strings.Contains(out2, "OK") {
+			return "", fmt.Errorf("备份失败：%s", strings.TrimSpace(out))
+		}
+		return "/tmp/emterm-nginx-" + base + ".<时间戳>.bak", nil
+	}
+	return dst + "/" + base + ".<时间戳>", nil
+}
+
+// NginxDirs 列出这台机器上「可以放 nginx 配置」的目录（从实际配置路径推断）。
+func (a *App) NginxDirs(termID string) ([]string, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return nil, errors.New("会话已断开：重新连接后再试")
+	}
+	info, err := a.NginxInfo(termID)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	add := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" || !strings.HasPrefix(d, "/") || strings.Contains(d, "..") {
+			return
+		}
+		dirs = appendUnique(dirs, d)
+	}
+	// 现有配置文件所在目录（最靠谱）
+	for _, c := range info.Configs {
+		add(filepath.Dir(c))
+	}
+	if info.Prefix != "" {
+		add(info.Prefix + "/conf")
+		add(info.Prefix + "/conf/conf.d")
+	}
+	add("/etc/nginx")
+	add("/etc/nginx/conf.d")
+	add("/etc/nginx/sites-enabled")
+	add("/etc/nginx/sites-available")
+	add("/etc/nginx/vhosts")
+
+	// 只留真实存在且可写的目录
+	quoted := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		quoted = append(quoted, shellQuote(d))
+	}
+	out, _ := e.Client.Exec("sh -c " + shellQuote("for d in "+strings.Join(quoted, " ")+`; do [ -d "$d" ] && [ -w "$d" ] && echo "$d"; done`))
+	var writable []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			appendUniqueTo(&writable, line)
+		}
+	}
+	return writable, nil
+}
+
+func appendUniqueTo(list *[]string, v string) {
+	for _, x := range *list {
+		if x == v {
+			return
+		}
+	}
+	*list = append(*list, v)
+}
+
+// NginxCreateConfig 在指定目录新建配置文件，然后走 nginx -t / reload；失败就删掉新文件。
+func (a *App) NginxCreateConfig(termID, dir, name, content string) (NginxSaveResult, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return NginxSaveResult{}, errors.New("会话已断开：重新连接后再试")
+	}
+	dir = strings.TrimSpace(dir)
+	name = strings.TrimSpace(name)
+	if !strings.HasPrefix(dir, "/") || strings.Contains(dir, "..") {
+		return NginxSaveResult{}, errors.New("目录不合法")
+	}
+	if !regexp.MustCompile(`^[A-Za-z0-9._-]+\.conf$`).MatchString(name) {
+		return NginxSaveResult{}, errors.New("文件名要以 .conf 结尾，只能包含字母数字 . _ -")
+	}
+	path := strings.TrimSuffix(dir, "/") + "/" + name
+	if out, _ := e.Client.Exec("sh -c " + shellQuote("[ -f "+shellQuote(path)+" ] && echo EXISTS")); strings.Contains(out, "EXISTS") {
+		return NginxSaveResult{}, errors.New("同名文件已存在，换个名字或直接编辑它")
+	}
+
+	res := NginxSaveResult{}
+	b64 := base64.StdEncoding.EncodeToString([]byte(content))
+	script := fmt.Sprintf(`echo %s | base64 -d > %s 2>/tmp/emterm-nginx-write.err || { cat /tmp/emterm-nginx-write.err; echo __WRITE_FAIL__; exit 0; }
+OUT=$(nginx -t 2>&1)
+echo "$OUT"
+echo __TEST_SPLIT__
+if echo "$OUT" | grep -q "test is successful"; then
+  echo __TEST_OK__
+  (systemctl reload nginx 2>&1 || nginx -s reload 2>&1) | tail -n 6
+  echo __RELOADED__
+else
+  rm -f %s
+  echo __TEST_FAIL__
+fi`, b64, shellQuote(path), shellQuote(path))
+	out, _ := e.Client.Exec("sh -c " + shellQuote(script))
+	if i := strings.Index(out, "__TEST_SPLIT__"); i >= 0 {
+		res.TestMsg = strings.TrimSpace(out[:i])
+		rest := out[i+len("__TEST_SPLIT__"):]
+		if strings.Contains(rest, "__RELOADED__") {
+			res.TestOK = true
+			res.ReloadMsg = strings.TrimSpace(strings.ReplaceAll(rest, "__RELOADED__", ""))
+		}
+	} else if strings.Contains(out, "__WRITE_FAIL__") {
+		return res, fmt.Errorf("创建失败：%s", strings.TrimSpace(strings.ReplaceAll(out, "__WRITE_FAIL__", "")))
+	}
+	return res, nil
+}
 
 // NginxSaveResult 保存配置后的检查结果。
 type NginxSaveResult struct {

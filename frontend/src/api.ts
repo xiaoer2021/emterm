@@ -524,6 +524,10 @@ export const api = {
   nginxConfig: (termId: string, path: string) => app().NginxConfig(termId, path) as Promise<string>,
   nginxSaveConfig: (termId: string, path: string, content: string) =>
     app().NginxSaveConfig(termId, path, content) as Promise<NginxSaveResult>,
+  nginxBackup: (termId: string, path: string) => app().NginxBackup(termId, path) as Promise<string>,
+  nginxDirs: (termId: string) => app().NginxDirs(termId) as Promise<string[]>,
+  nginxCreateConfig: (termId: string, dir: string, name: string, content: string) =>
+    app().NginxCreateConfig(termId, dir, name, content) as Promise<NginxSaveResult>,
   logQuery: (termId: string, hours: number) => app().LogQuery(termId, hours) as Promise<LogResult>,
   logTail: (termId: string, target: string, lines: number) =>
     app().LogTail(termId, target, lines) as Promise<string>,

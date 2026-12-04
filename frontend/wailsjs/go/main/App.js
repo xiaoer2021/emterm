@@ -126,8 +126,20 @@ export function LogTail(arg1, arg2, arg3) {
   return window['go']['main']['App']['LogTail'](arg1, arg2, arg3);
 }
 
+export function NginxBackup(arg1, arg2) {
+  return window['go']['main']['App']['NginxBackup'](arg1, arg2);
+}
+
 export function NginxConfig(arg1, arg2) {
   return window['go']['main']['App']['NginxConfig'](arg1, arg2);
+}
+
+export function NginxCreateConfig(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['NginxCreateConfig'](arg1, arg2, arg3, arg4);
+}
+
+export function NginxDirs(arg1) {
+  return window['go']['main']['App']['NginxDirs'](arg1);
 }
 
 export function NginxInfo(arg1) {

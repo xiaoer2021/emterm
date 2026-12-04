@@ -5188,3 +5188,110 @@ body.immersive .immersive-exit {
 }
 .ngx-save-ok { font-size: 12px; color: #7fd88f; }
 .ngx-save-fail { font-size: 12px; color: #f07178; }
+
+/* ---------- Nginx 配置编辑器（高亮 + 补全） ---------- */
+.modal-body.ngx-ed-body {
+  padding: 10px 12px 8px;
+  max-height: 80vh;
+  overflow: hidden;
+}
+.ngx-ed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ngx-ed-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ngx-tpl {
+  height: 26px;
+  font-size: 11.5px;
+  max-width: 320px;
+}
+.ngx-ed-hint { font-size: 11px; color: var(--text-dim); }
+
+.ngx-ed-wrap {
+  position: relative;
+  height: 64vh;
+  min-height: 380px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-3);
+}
+.ngx-ed-wrap:focus-within { border-color: var(--accent); }
+
+.ngx-hl,
+.ngx-code {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 12px 14px;
+  border: none;
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 12.5px;
+  line-height: 1.65;
+  tab-size: 2;
+  white-space: pre;
+  word-wrap: normal;
+  overflow: auto;
+}
+.ngx-hl {
+  pointer-events: none;
+  color: var(--text);
+  background: transparent;
+}
+.ngx-hl code { font: inherit; }
+.ngx-code {
+  resize: none;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+}
+.ngx-code::selection { background: rgba(91, 157, 255, 0.28); }
+
+/* 高亮配色（暗色友好） */
+.ngx-t-comment { color: #6b7280; font-style: italic; }
+.ngx-t-dir { color: #82aaff; }
+.ngx-t-block { color: #c792ea; font-weight: 600; }
+.ngx-t-str { color: #c3e88d; }
+.ngx-t-num { color: #f78c6c; }
+.ngx-t-var { color: #ffcb6b; }
+.ngx-t-punc { color: #89ddff; }
+
+/* 补全弹层 */
+.ngx-complete {
+  position: absolute;
+  z-index: 20;
+  min-width: 240px;
+  max-width: 300px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+.ngx-complete.hidden { display: none; }
+.ngx-complete-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ngx-complete-item.active { background: var(--accent-soft); }
+.ngx-complete-name {
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 11.5px;
+  color: var(--accent);
+}
+.ngx-complete-desc { font-size: 10.5px; color: var(--text-dim); }
+
+/* 新建配置对话框 */
+.ngx-new { display: flex; flex-direction: column; gap: 10px; }
+.ngx-new .field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-dim); }
+.ngx-new .input { height: 30px; }

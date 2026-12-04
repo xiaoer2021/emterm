@@ -316,7 +316,10 @@ const MOCK = `
       configs: ['/etc/nginx/nginx.conf', '/etc/nginx/conf.d/demo.conf'], listening: ['0.0.0.0:80'],
       errorTail: '2026/12/04 09:00:01 [error] upstream timed out (110: Connection timed out)', siteCount: 12, message: '' }),
     NginxConfig: async () => 'server {\\\\n  listen 80;\\\\n  server_name demo.local;\\\\n}',
-    NginxSaveConfig: async () => ({ testOk: true, testMsg: 'nginx: configuration file ... test is successful', reloadMsg: '', backup: '/tmp/x.bak' }),
+    NginxSaveConfig: async () => ({ testOk: true, testMsg: 'nginx: configuration file ... test is successful', reloadMsg: '', backup: '/opt/apps/nginx/conf/conf.d/dsh-8080.conf.<时间戳>' }),
+    NginxBackup: async () => '/opt/apps/nginx/conf/conf.d/.emterm-backup/dsh-8080.conf.20261204-101500',
+    NginxDirs: async () => ['/etc/nginx/conf.d', '/opt/apps/nginx/conf/conf.d'],
+    NginxCreateConfig: async () => ({ testOk: true, testMsg: '', reloadMsg: '', backup: '' }),
     LogQuery: async () => ({ source: 'journalctl', total: 3, hours: 72, scanned: 812, message: '', counts: { auth: 1, app: 1, service: 1 },
       summary: ['服务有 1 条启停/失败记录，最频繁的是「Started nginx.service」× 1', '登录失败 1 次（来自 192.0.2.5）', '报错 1 条，最多的是「upstream timed out (110: Connection timed out)」× 1'],
       groups: [
@@ -705,7 +708,14 @@ await shot('ui-30-nginx.png');
 await evaluate(`document.querySelector('.tools-view.active .ngx-conf')?.click()`);
 await sleep(700);
 report.ngxEditor = await evaluate(
-  `(() => { const t = document.querySelector('.ngx-editor'); if (!t) return 'none'; return [t.tagName, t.value.length, Math.round(t.getBoundingClientRect().width) + 'x' + Math.round(t.getBoundingClientRect().height)].join('|'); })()`,
+  `(() => { const t = document.querySelector('.ngx-code'); if (!t) return 'none'; return [t.tagName, t.value.length, Math.round(t.getBoundingClientRect().width) + 'x' + Math.round(t.getBoundingClientRect().height)].join('|'); })()`,
+);
+report.ngxHighlight = await evaluate(
+  `(() => { const p = document.querySelector('.ngx-hl'); return p ? [p.querySelectorAll('.ngx-t-dir').length, p.querySelectorAll('.ngx-t-punc').length, p.querySelectorAll('.ngx-t-str,.ngx-t-var,.ngx-t-num').length].join('/') : 'none'; })()`,
+);
+report.ngxBackupHint = await evaluate(`document.querySelector('.ngx-ed .ngx-ed-hint')?.textContent || ''`);
+report.ngxTemplates = await evaluate(
+  `[...document.querySelectorAll('.ngx-tpl option')].map(o => o.textContent).slice(0, 3).join(' | ')`,
 );
 report.ngxSaveBtn = await evaluate(
   `[...document.querySelectorAll('.modal-foot .btn')].map(b => b.textContent).join(' | ')`,
