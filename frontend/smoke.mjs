@@ -300,7 +300,13 @@ const MOCK = `
     FirewallInfo: async () => ({ hasFirewalld: true, active: true, enabled: true, version: '1.2.0',
       zone: 'public', target: 'default', interfaces: ['ens192'], sources: [], services: ['ssh', 'dhcpv6-client'],
       ports: ['80/tcp'], richRules: [], hasUfw: false, ufwStatus: '',
-      iptables: '-P INPUT ACCEPT\\\\n-A INPUT -p tcp --dport 22 -j ACCEPT', nft: '', message: '' }),
+      iptables: '-A DOCKER-CT -o br-8df0e42ab457 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\\\\n-A INPUT -p tcp --dport 22 -j ACCEPT\\\\n-A INPUT -p tcp --dport 8080 -j DROP',
+      rules: [
+        { chain: 'DOCKER-CT', target: 'ACCEPT', proto: '', src: '', dst: '', dport: '', sport: '', inIf: '', outIf: 'br-8df0e42ab457', state: 'RELATED,ESTABLISHED', note: '允许：连接状态 RELATED,ESTABLISHED、从 br-8df0e42ab457 出去', raw: '-A DOCKER-CT -o br-8df0e42ab457 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' },
+        { chain: 'INPUT', target: 'ACCEPT', proto: 'tcp', src: '', dst: '', dport: '22', sport: '', inIf: '', outIf: '', state: '', note: '允许：TCP 端口 22', raw: '-A INPUT -p tcp --dport 22 -j ACCEPT' },
+        { chain: 'INPUT', target: 'DROP', proto: 'tcp', src: '', dst: '', dport: '8080', sport: '', inIf: '', outIf: '', state: '', note: '丢弃（不回任何包）：TCP 端口 8080', raw: '-A INPUT -p tcp --dport 8080 -j DROP' },
+      ],
+      nft: '', message: '' }),
     FirewallAction: async () => 'success',
     DockerContainers: async () => [
       { id: 'bf7889162fee', name: 'demo-app-1', image: 'demo/app:20261130-bc3f1840',

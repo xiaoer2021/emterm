@@ -156,8 +156,25 @@ export interface FirewallInfo {
   hasUfw: boolean;
   ufwStatus: string;
   iptables: string;
+  rules: IptRule[];
   nft: string;
   message: string;
+}
+
+/** 解析后的 iptables 规则 */
+export interface IptRule {
+  chain: string;
+  target: string;
+  proto: string;
+  src: string;
+  dst: string;
+  dport: string;
+  sport: string;
+  inIf: string;
+  outIf: string;
+  state: string;
+  note: string;
+  raw: string;
 }
 
 /** 「自动准备远程桌面」的结果：过程日志 + 是否就绪 */

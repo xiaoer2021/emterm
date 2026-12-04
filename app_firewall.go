@@ -15,22 +15,39 @@ import (
 */
 
 type FirewallInfo struct {
-	HasFirewalld bool     `json:"hasFirewalld"`
-	Active       bool     `json:"active"`
-	Enabled      bool     `json:"enabled"`
-	Version      string   `json:"version"`
-	Zone         string   `json:"zone"`
-	Target       string   `json:"target"`
-	Interfaces   []string `json:"interfaces"`
-	Sources      []string `json:"sources"`
-	Services     []string `json:"services"`
-	Ports        []string `json:"ports"`
-	RichRules    []string `json:"richRules"`
-	HasUfw       bool     `json:"hasUfw"`
-	UfwStatus    string   `json:"ufwStatus"`
-	Iptables     string   `json:"iptables"`
-	Nft          string   `json:"nft"`
-	Message      string   `json:"message"`
+	HasFirewalld bool      `json:"hasFirewalld"`
+	Active       bool      `json:"active"`
+	Enabled      bool      `json:"enabled"`
+	Version      string    `json:"version"`
+	Zone         string    `json:"zone"`
+	Target       string    `json:"target"`
+	Interfaces   []string  `json:"interfaces"`
+	Sources      []string  `json:"sources"`
+	Services     []string  `json:"services"`
+	Ports        []string  `json:"ports"`
+	RichRules    []string  `json:"richRules"`
+	HasUfw       bool      `json:"hasUfw"`
+	UfwStatus    string    `json:"ufwStatus"`
+	Iptables     string    `json:"iptables"`
+	Rules        []IptRule `json:"rules"`
+	Nft          string    `json:"nft"`
+	Message      string    `json:"message"`
+}
+
+// IptRule 是解析后的一条 iptables 规则（-S 输出里的一行）。
+type IptRule struct {
+	Chain  string `json:"chain"`
+	Target string `json:"target"`
+	Proto  string `json:"proto"`
+	Src    string `json:"src"`
+	Dst    string `json:"dst"`
+	Dport  string `json:"dport"`
+	Sport  string `json:"sport"`
+	InIf   string `json:"inIf"`
+	OutIf  string `json:"outIf"`
+	State  string `json:"state"`
+	Note   string `json:"note"`
+	Raw    string `json:"raw"`
 }
 
 const fwScript = `sh -c '
@@ -80,6 +97,7 @@ func (a *App) FirewallInfo(termID string) (FirewallInfo, error) {
 	info.UfwStatus = strings.TrimSpace(sections["UFW"])
 	info.HasUfw = info.UfwStatus != ""
 	info.Iptables = strings.TrimSpace(sections["IPT"])
+	info.Rules = parseIptables(sections["IPT"])
 	info.Nft = strings.TrimSpace(sections["NFT"])
 
 	for _, line := range strings.Split(sections["ALL"], "\n") {
@@ -154,6 +172,106 @@ func splitSections(out string) map[string]string {
 }
 
 var rePort = regexp.MustCompile(`^\d{1,5}(-\d{1,5})?(/(tcp|udp))?$`)
+
+// parseIptables 把 `iptables -S` 的每行拆成结构化规则，并给出一句中文说明。
+func parseIptables(text string) []IptRule {
+	rules := make([]IptRule, 0, 64)
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "-A ") {
+			continue
+		}
+		f := strings.Fields(line)
+		r := IptRule{Raw: line}
+		for i := 0; i+1 < len(f); i++ {
+			val := f[i+1]
+			switch f[i] {
+			case "-A":
+				r.Chain = val
+			case "-p":
+				r.Proto = val
+			case "--dport":
+				r.Dport = val
+			case "--sport":
+				r.Sport = val
+			case "-s":
+				r.Src = val
+			case "-d":
+				r.Dst = val
+			case "-i":
+				r.InIf = val
+			case "-o":
+				r.OutIf = val
+			case "-j":
+				r.Target = val
+			case "--ctstate":
+				r.State = val
+			}
+		}
+		r.Note = iptNote(r)
+		rules = append(rules, r)
+	}
+	return rules
+}
+
+func iptNote(r IptRule) string {
+	var b strings.Builder
+	switch strings.ToUpper(r.Target) {
+	case "ACCEPT":
+		b.WriteString("允许")
+	case "DROP":
+		b.WriteString("丢弃（不回任何包）")
+	case "REJECT":
+		b.WriteString("拒绝（回一个拒绝包）")
+	case "MASQUERADE":
+		b.WriteString("出网做源地址转换（NAT）")
+	case "SNAT":
+		b.WriteString("改写源地址")
+	case "DNAT":
+		b.WriteString("改写目标地址（端口映射）")
+	case "RETURN":
+		b.WriteString("返回上级链继续判断")
+	case "LOG":
+		b.WriteString("只记日志，不拦")
+	default:
+		if r.Target != "" {
+			b.WriteString("跳到 " + r.Target + " 链")
+		} else {
+			b.WriteString("（无动作）")
+		}
+	}
+
+	var cond []string
+	if r.State != "" {
+		cond = append(cond, "连接状态 "+strings.ToUpper(r.State))
+	}
+	if r.Proto != "" && r.Proto != "all" {
+		p := strings.ToUpper(r.Proto)
+		if r.Dport != "" {
+			p += " 端口 " + r.Dport
+		} else if r.Sport != "" {
+			p += " 源端口 " + r.Sport
+		}
+		cond = append(cond, p)
+	}
+	if r.Src != "" && r.Src != "0.0.0.0/0" && r.Src != "::/0" {
+		cond = append(cond, "来源 "+r.Src)
+	}
+	if r.Dst != "" && r.Dst != "0.0.0.0/0" && r.Dst != "::/0" {
+		cond = append(cond, "去往 "+r.Dst)
+	}
+	if r.InIf != "" {
+		cond = append(cond, "从 "+r.InIf+" 进来")
+	}
+	if r.OutIf != "" {
+		cond = append(cond, "从 "+r.OutIf+" 出去")
+	}
+	if len(cond) > 0 {
+		b.WriteString("：")
+		b.WriteString(strings.Join(cond, "、"))
+	}
+	return b.String()
+}
 
 // FirewallAction 执行最小集操作：停止 / 停止并禁用自启 / 启动 / 重载 / 放行端口 / 撤销放行。
 func (a *App) FirewallAction(termID, action, arg string) (string, error) {

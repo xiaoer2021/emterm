@@ -114,6 +114,40 @@ export namespace main {
 	        this.note = source["note"];
 	    }
 	}
+	export class IptRule {
+	    chain: string;
+	    target: string;
+	    proto: string;
+	    src: string;
+	    dst: string;
+	    dport: string;
+	    sport: string;
+	    inIf: string;
+	    outIf: string;
+	    state: string;
+	    note: string;
+	    raw: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new IptRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chain = source["chain"];
+	        this.target = source["target"];
+	        this.proto = source["proto"];
+	        this.src = source["src"];
+	        this.dst = source["dst"];
+	        this.dport = source["dport"];
+	        this.sport = source["sport"];
+	        this.inIf = source["inIf"];
+	        this.outIf = source["outIf"];
+	        this.state = source["state"];
+	        this.note = source["note"];
+	        this.raw = source["raw"];
+	    }
+	}
 	export class FirewallInfo {
 	    hasFirewalld: boolean;
 	    active: boolean;
@@ -129,6 +163,7 @@ export namespace main {
 	    hasUfw: boolean;
 	    ufwStatus: string;
 	    iptables: string;
+	    rules: IptRule[];
 	    nft: string;
 	    message: string;
 	
@@ -152,10 +187,30 @@ export namespace main {
 	        this.hasUfw = source["hasUfw"];
 	        this.ufwStatus = source["ufwStatus"];
 	        this.iptables = source["iptables"];
+	        this.rules = this.convertValues(source["rules"], IptRule);
 	        this.nft = source["nft"];
 	        this.message = source["message"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
+	
 	export class K8sPod {
 	    name: string;
 	    namespace: string;

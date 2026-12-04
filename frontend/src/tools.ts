@@ -959,10 +959,50 @@ export class ToolsPanel {
       listBox('放行端口', info.ports),
       listBox('rich 规则', info.richRules),
     );
+
+    // iptables：不再甩一堆原始参数，按链分组、每条一句话说明
+    const allRules = info.rules || [];
+    if (allRules.length) {
+      const box = h('div', { class: 'fw-rules' });
+      const order: string[] = [];
+      const byChain = new Map<string, typeof allRules>();
+      for (const r of allRules) {
+        if (!byChain.has(r.chain)) {
+          byChain.set(r.chain, []);
+          order.push(r.chain);
+        }
+        byChain.get(r.chain)!.push(r);
+      }
+      for (const chain of order) {
+        const list = byChain.get(chain)!;
+        box.append(h('div', { class: 'fw-chain-title' }, `${chain}（${list.length} 条）`));
+        for (const r of list.slice(0, 30)) {
+          const cls = /ACCEPT/i.test(r.target)
+            ? 'ok'
+            : /DROP|REJECT/i.test(r.target)
+              ? 'bad'
+              : 'mute';
+          box.append(
+            h('div', { class: 'fw-rule', title: r.raw }, [
+              h('span', { class: `fw-target ${cls}` }, r.target || '—'),
+              h('span', { class: 'fw-note' }, r.note),
+            ]),
+          );
+        }
+        if (list.length > 30) {
+          box.append(h('div', { class: 'fw-muted' }, `…还有 ${list.length - 30} 条`));
+        }
+      }
+      this.fwRes.append(
+        h('div', { class: 'fw-rules-title' }, 'iptables 规则（内核级包过滤：从上到下逐条匹配，命中就执行动作；Docker/K8s 会自己往里插链）'),
+        box,
+      );
+    }
+
     if (info.iptables.trim()) {
       this.fwRes.append(
         h('details', { class: 'fw-details' }, [
-          h('summary', null, 'iptables 规则'),
+          h('summary', null, '查看原始规则（iptables -S）'),
           h('pre', { class: 'fw-pre' }, info.iptables.trim()),
         ]),
       );

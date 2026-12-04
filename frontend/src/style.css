@@ -2023,16 +2023,16 @@ select.input {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 6px 8px;
+  gap: 1px;
+  padding: 6px 6px;
   border-bottom: 1px solid var(--border-soft);
 }
 .tools-tab {
   border: none;
   background: transparent;
   color: var(--text-dim);
-  font-size: 11.5px;
-  padding: 4px 8px;
+  font-size: 11px;
+  padding: 4px 6px;
   border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
@@ -4783,3 +4783,31 @@ body.immersive .immersive-exit {
 }
 .fw-port-row { display: flex; gap: 8px; align-items: center; }
 .fw-port-row .input { flex: 1; }
+/* iptables 解析后的规则列表 */
+.fw-rules-title { font-size: 11px; color: var(--text-dim); line-height: 1.5; }
+.fw-rules { display: flex; flex-direction: column; gap: 2px; }
+.fw-chain-title {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--accent);
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+}
+.fw-rule {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.fw-target {
+  flex: none;
+  min-width: 62px;
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.fw-target.ok { color: #7fd88f; }
+.fw-target.bad { color: #f07178; }
+.fw-target.mute { color: #e6c07b; }
+.fw-note { color: var(--text); }
