@@ -304,6 +304,17 @@ func (a *App) FirewallAction(termID, action, arg string) (string, error) {
 			return "", errors.New("端口格式不对，示例：8080/tcp")
 		}
 		cmd = "firewall-cmd --permanent --remove-port=" + arg + " && firewall-cmd --reload"
+	case "add-ports":
+		// 批量放行：8080/tcp,3306/tcp，最后统一 reload
+		cmd = batchPortsCmd(arg, "--add-port=")
+		if cmd == "" {
+			return "", errors.New("先填端口，多个用逗号或空格分隔，例如：8080/tcp 3306/tcp")
+		}
+	case "remove-ports":
+		cmd = batchPortsCmd(arg, "--remove-port=")
+		if cmd == "" {
+			return "", errors.New("先填端口，多个用逗号或空格分隔")
+		}
 	default:
 		return "", errors.New("不支持的操作")
 	}
@@ -314,4 +325,26 @@ func (a *App) FirewallAction(termID, action, arg string) (string, error) {
 		return "", fmt.Errorf("执行失败：%v", err)
 	}
 	return trimmed, nil
+}
+
+// batchPortsCmd 把 "8080/tcp, 3306/tcp" 拼成一串 firewall-cmd 命令。
+func batchPortsCmd(arg, verb string) string {
+	parts := strings.FieldsFunc(arg, func(r rune) bool {
+		return r == ',' || r == '，' || r == ' ' || r == '\t' || r == '\n' || r == ';' || r == '、'
+	})
+	var b strings.Builder
+	n := 0
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" || !rePort.MatchString(p) {
+			continue
+		}
+		b.WriteString("firewall-cmd --permanent " + verb + p + " 2>&1; ")
+		n++
+	}
+	if n == 0 {
+		return ""
+	}
+	b.WriteString("firewall-cmd --reload")
+	return b.String()
 }

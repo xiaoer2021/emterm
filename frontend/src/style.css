@@ -4811,3 +4811,28 @@ body.immersive .immersive-exit {
 .fw-target.bad { color: #f07178; }
 .fw-target.mute { color: #e6c07b; }
 .fw-note { color: var(--text); }
+/* 放行区（在规则上方） */
+.fw-block-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.fw-allow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+.fw-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.fw-quick-chip {
+  padding: 2px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.fw-quick-chip:hover { color: var(--accent); border-color: var(--accent); }
+.fw-hint { font-size: 11px; color: var(--text-dim); line-height: 1.5; }
+.fw-rules-head { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.fw-rules-block { display: flex; flex-direction: column; gap: 2px; }

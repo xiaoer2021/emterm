@@ -143,6 +143,9 @@ export class ToolsPanel {
   private fwBtn!: HTMLButtonElement;
   private fwPort!: HTMLInputElement;
   private fwAt = 0;
+  private fwLast: FirewallInfo | null = null;
+  private fwHideDocker = true;
+  private fwRulesBox: HTMLElement | null = null;
 
   constructor(
     termId: string,
@@ -869,9 +872,7 @@ export class ToolsPanel {
 
   private buildFw(): HTMLElement {
     this.fwRes = h('div', { class: 'fw-body' });
-    this.fwPort = h('input', { class: 'input', placeholder: '8080/tcp 或 3306-3310/tcp' }) as HTMLInputElement;
     this.fwBtn = h('button', { class: 'btn', onclick: () => void this.loadFw() }, '刷新');
-
     return this.makeView('fw', [
       h('section', { class: 'tcard full' }, [
         h('div', { class: 'tcard-head' }, [
@@ -880,12 +881,49 @@ export class ToolsPanel {
           this.fwBtn,
         ]),
         this.fwRes,
-        h('div', { class: 'fw-port-row' }, [
-          this.fwPort,
-          h('button', { class: 'btn primary', onclick: () => void this.fwPortAction('add-port') }, '放行'),
-          h('button', { class: 'btn', onclick: () => void this.fwPortAction('remove-port') }, '撤销放行'),
-        ]),
       ]),
+    ]);
+  }
+
+  /** 放行端口那一块（每次都重建，放在规则上方） */
+  private fwAllowBlock(): HTMLElement {
+    this.fwPort = h('input', {
+      class: 'input',
+      placeholder: '8080/tcp，多个用逗号分隔',
+    }) as HTMLInputElement;
+    this.fwPort.addEventListener('keydown', (e: Event) => {
+      if ((e as KeyboardEvent).key === 'Enter') void this.fwPortAction(false);
+    });
+
+    const quick: Array<[string, string]> = [
+      ['SSH', '22/tcp'],
+      ['HTTP', '80/tcp'],
+      ['HTTPS', '443/tcp'],
+      ['MySQL', '3306/tcp'],
+      ['Redis', '6379/tcp'],
+    ];
+    const quickBar = h('div', { class: 'fw-quick' });
+    for (const [name, port] of quick) {
+      quickBar.append(
+        h('button', {
+          class: 'fw-quick-chip',
+          title: `放行 ${port}`,
+          onclick: () => {
+            this.fwPort.value = this.fwPort.value ? `${this.fwPort.value}, ${port}` : port;
+          },
+        }, name),
+      );
+    }
+
+    return h('div', { class: 'fw-allow' }, [
+      h('div', { class: 'fw-block-title' }, '放行端口（firewalld）'),
+      h('div', { class: 'fw-port-row' }, [
+        this.fwPort,
+        h('button', { class: 'btn primary', onclick: () => void this.fwPortAction(false) }, '放行'),
+        h('button', { class: 'btn', onclick: () => void this.fwPortAction(true) }, '撤销'),
+      ]),
+      quickBar,
+      h('div', { class: 'fw-hint' }, '支持批量：8080/tcp, 3306-3310/tcp；也可以点上面的快捷标签先填进去'),
     ]);
   }
 
@@ -896,6 +934,7 @@ export class ToolsPanel {
     try {
       const info = await api.firewallInfo(this.termId);
       this.fwAt = Date.now();
+      this.fwLast = info;
       this.renderFw(info);
     } catch (e) {
       clear(this.fwRes);
@@ -955,49 +994,34 @@ export class ToolsPanel {
     this.fwRes.append(
       h('div', { class: 'fw-chips' }, chips),
       actions,
+      this.fwAllowBlock(),
       listBox('放行服务', info.services),
       listBox('放行端口', info.ports),
       listBox('rich 规则', info.richRules),
     );
 
-    // iptables：不再甩一堆原始参数，按链分组、每条一句话说明
-    const allRules = info.rules || [];
-    if (allRules.length) {
-      const box = h('div', { class: 'fw-rules' });
-      const order: string[] = [];
-      const byChain = new Map<string, typeof allRules>();
-      for (const r of allRules) {
-        if (!byChain.has(r.chain)) {
-          byChain.set(r.chain, []);
-          order.push(r.chain);
-        }
-        byChain.get(r.chain)!.push(r);
-      }
-      for (const chain of order) {
-        const list = byChain.get(chain)!;
-        box.append(h('div', { class: 'fw-chain-title' }, `${chain}（${list.length} 条）`));
-        for (const r of list.slice(0, 30)) {
-          const cls = /ACCEPT/i.test(r.target)
-            ? 'ok'
-            : /DROP|REJECT/i.test(r.target)
-              ? 'bad'
-              : 'mute';
-          box.append(
-            h('div', { class: 'fw-rule', title: r.raw }, [
-              h('span', { class: `fw-target ${cls}` }, r.target || '—'),
-              h('span', { class: 'fw-note' }, r.note),
-            ]),
-          );
-        }
-        if (list.length > 30) {
-          box.append(h('div', { class: 'fw-muted' }, `…还有 ${list.length - 30} 条`));
-        }
-      }
-      this.fwRes.append(
-        h('div', { class: 'fw-rules-title' }, 'iptables 规则（内核级包过滤：从上到下逐条匹配，命中就执行动作；Docker/K8s 会自己往里插链）'),
-        box,
-      );
-    }
+    // iptables：放在放行区下面，默认隐藏 Docker 插的链
+    this.fwRulesBox = h('div', { class: 'fw-rules-block' });
+    const hideBox = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    hideBox.checked = this.fwHideDocker;
+    hideBox.addEventListener('change', () => {
+      this.fwHideDocker = hideBox.checked;
+      this.renderFwRules();
+    });
+    this.fwRes.append(
+      h('div', { class: 'fw-rules-head' }, [
+        h('span', { class: 'fw-block-title' }, 'iptables 规则'),
+        h('div', { class: 'spacer' }),
+        h('label', { class: 'chk' }, [hideBox, h('span', null, '隐藏 Docker 相关')]),
+      ]),
+      h(
+        'div',
+        { class: 'fw-hint' },
+        '内核级包过滤：从上到下逐条匹配，命中就执行动作；Docker/K8s 会自己往里插链，勾上左边就只看系统规则',
+      ),
+      this.fwRulesBox,
+    );
+    this.renderFwRules();
 
     if (info.iptables.trim()) {
       this.fwRes.append(
@@ -1007,6 +1031,60 @@ export class ToolsPanel {
         ]),
       );
     }
+  }
+
+  /** 只重画规则列表（勾选/取消「隐藏 Docker 相关」时用，不重新拉数据） */
+  private renderFwRules(): void {
+    const box = this.fwRulesBox;
+    const info = this.fwLast;
+    if (!box || !info) return;
+    clear(box);
+
+    const isDocker = (chain: string): boolean =>
+      /^DOCKER/i.test(chain) || /^(BR-|KUBE-|CNI-)/i.test(chain);
+
+    const all = info.rules || [];
+    const shown = this.fwHideDocker
+      ? all.filter((r) => !isDocker(r.chain) && !/^br-|^docker|^veth/i.test(r.outIf || r.inIf || ''))
+      : all;
+
+    if (!all.length) {
+      box.append(h('div', { class: 'fw-muted' }, '没有可解析的 iptables 规则（可能用 nftables 直管）'));
+      return;
+    }
+    if (!shown.length) {
+      box.append(h('div', { class: 'fw-muted' }, `当前 ${all.length} 条都是 Docker/K8s 插的链，取消勾选可以看到`));
+      return;
+    }
+
+    const order: string[] = [];
+    const byChain = new Map<string, typeof all>();
+    for (const r of shown) {
+      if (!byChain.has(r.chain)) {
+        byChain.set(r.chain, []);
+        order.push(r.chain);
+      }
+      byChain.get(r.chain)!.push(r);
+    }
+
+    const box2 = h('div', { class: 'fw-rules' });
+    for (const chain of order) {
+      const list = byChain.get(chain)!;
+      box2.append(h('div', { class: 'fw-chain-title' }, `${chain}（${list.length} 条）`));
+      for (const r of list.slice(0, 20)) {
+        const cls = /ACCEPT/i.test(r.target) ? 'ok' : /DROP|REJECT/i.test(r.target) ? 'bad' : 'mute';
+        box2.append(
+          h('div', { class: 'fw-rule', title: r.raw }, [
+            h('span', { class: `fw-target ${cls}` }, r.target || '—'),
+            h('span', { class: 'fw-note' }, r.note),
+          ]),
+        );
+      }
+      if (list.length > 20) {
+        box2.append(h('div', { class: 'fw-muted' }, `…还有 ${list.length - 20} 条`));
+      }
+    }
+    box.append(box2);
   }
 
   private async fwAction(action: string, title: string, danger: string): Promise<void> {
@@ -1023,15 +1101,15 @@ export class ToolsPanel {
     await this.loadFw();
   }
 
-  private async fwPortAction(action: 'add-port' | 'remove-port'): Promise<void> {
-    const port = this.fwPort.value.trim();
-    if (!port) {
-      toast('先填端口，例如 8080/tcp', 'error');
+  private async fwPortAction(remove: boolean): Promise<void> {
+    const ports = this.fwPort.value.trim();
+    if (!ports) {
+      toast('先填端口，例如 8080/tcp（多个用逗号分隔）', 'error');
       return;
     }
     try {
-      const out = await api.firewallAction(this.termId, action, port);
-      toast(out ? out.split('\n')[0] : '完成', 'ok', 5000);
+      const out = await api.firewallAction(this.termId, remove ? 'remove-ports' : 'add-ports', ports);
+      toast(out ? out.split('\n').filter(Boolean).slice(-1)[0] : '完成', 'ok', 5000);
       this.fwPort.value = '';
     } catch (e) {
       toast(String(e), 'error', 8000);
