@@ -162,7 +162,32 @@ func appendUnique(list []string, v string) []string {
 
 var reConfPath = regexp.MustCompile(`^/[A-Za-z0-9._/@\-]+$`)
 
-// NginxBackup 在编辑前给配置文件做一个带时间戳的备份，返回备份路径。
+// NginxAction 启动/停止/重启/重载 nginx（systemctl，失败退回 nginx -s）。
+func (a *App) NginxAction(termID, action string) (string, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return "", errors.New("会话已断开：重新连接后再试")
+	}
+	var cmd string
+	switch action {
+	case "start", "stop", "restart":
+		cmd = "systemctl " + action + " nginx 2>&1 || nginx -s " + action + " 2>&1"
+	case "reload":
+		cmd = "systemctl reload nginx 2>&1 || nginx -s reload 2>&1"
+	case "enable", "disable":
+		cmd = "systemctl " + action + " nginx 2>&1"
+	default:
+		return "", errors.New("不支持的操作")
+	}
+	out, err := e.Client.Exec("sh -c " + shellQuote(cmd))
+	if err != nil && strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("执行失败：%v", err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// NginxBackup 在编辑前备份配置文件，统一放到 ~/.emterm-backups/nginx/，
+// 不往配置目录里丢文件；同一文件内容没变就不再生成新备份，每个文件最多留 20 份。
 func (a *App) NginxBackup(termID, path string) (string, error) {
 	e := a.entry(termID)
 	if e == nil {
@@ -173,22 +198,40 @@ func (a *App) NginxBackup(termID, path string) (string, error) {
 		return "", errors.New("路径不合法")
 	}
 	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	dst := dir + "/.emterm-backup"
-	cmd := "mkdir -p " + shellQuote(dst) + " && cp -p " + shellQuote(path) + " " +
-		shellQuote(dst+"/"+base+".") + `$(date +%Y%m%d-%H%M%S) 2>&1 && echo OK`
-	out, _ := e.Client.Exec("sh -c " + shellQuote(cmd))
-	if !strings.Contains(out, "OK") {
-		// 目录不可写（只读挂载之类）就退到 /tmp
-		tmpCmd := "cp -p " + shellQuote(path) + " " + shellQuote("/tmp/emterm-nginx-"+base+".") +
-			`$(date +%Y%m%d-%H%M%S).bak 2>&1 && echo OK`
-		out2, _ := e.Client.Exec("sh -c " + shellQuote(tmpCmd))
-		if !strings.Contains(out2, "OK") {
-			return "", fmt.Errorf("备份失败：%s", strings.TrimSpace(out))
-		}
-		return "/tmp/emterm-nginx-" + base + ".<时间戳>.bak", nil
+
+	// 顺手清掉旧版本散落在配置目录里的 .emterm-backup
+	cleanCmd := "rm -rf " + shellQuote(dir+"/.emterm-backup")
+
+	script := fmt.Sprintf(`%s
+ROOT="$HOME/.emterm-backups/nginx"
+mkdir -p "$ROOT" 2>/dev/null || ROOT="/tmp/emterm-backups/nginx"
+mkdir -p "$ROOT"
+BASE=$(echo %s | sed 's#^/##; s#/#__#g')
+SRC=%s
+CUR=$(md5sum "$SRC" 2>/dev/null | awk '{print $1}')
+LAST=$(ls -1t "$ROOT/$BASE".* 2>/dev/null | head -n 1)
+if [ -n "$LAST" ] && [ -n "$CUR" ] && [ "$(md5sum "$LAST" | awk '{print $1}')" = "$CUR" ]; then
+  echo "SAME $LAST"
+  exit 0
+fi
+DEST="$ROOT/$BASE.$(date +%%Y%%m%%d-%%H%%M%%S)"
+if cp -p "$SRC" "$DEST" 2>/dev/null; then
+  ls -1t "$ROOT/$BASE".* 2>/dev/null | tail -n +21 | xargs -r rm -f 2>/dev/null
+  echo "NEW $DEST"
+else
+  echo "FAIL"
+fi`,
+		cleanCmd, shellQuote(path), shellQuote(path))
+
+	out, _ := e.Client.Exec("sh -c " + shellQuote(script))
+	res := strings.TrimSpace(out)
+	if strings.HasPrefix(res, "SAME ") {
+		return strings.TrimPrefix(res, "SAME "), nil
 	}
-	return dst + "/" + base + ".<时间戳>", nil
+	if strings.HasPrefix(res, "NEW ") {
+		return strings.TrimPrefix(res, "NEW "), nil
+	}
+	return "", fmt.Errorf("备份失败：%s", res)
 }
 
 // NginxDirs 列出这台机器上「可以放 nginx 配置」的目录（从实际配置路径推断）。

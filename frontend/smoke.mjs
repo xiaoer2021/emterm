@@ -320,6 +320,9 @@ const MOCK = `
     NginxBackup: async () => '/opt/apps/nginx/conf/conf.d/.emterm-backup/dsh-8080.conf.20261204-101500',
     NginxDirs: async () => ['/etc/nginx/conf.d', '/opt/apps/nginx/conf/conf.d'],
     NginxCreateConfig: async () => ({ testOk: true, testMsg: '', reloadMsg: '', backup: '' }),
+    NginxAction: async () => 'nginx: configuration file test is successful',
+    DockerService: async () => '',
+    DockerContainer: async () => 'ok',
     LogQuery: async () => ({ source: 'journalctl', total: 3, hours: 72, scanned: 812, message: '', counts: { auth: 1, app: 1, service: 1 },
       summary: ['服务有 1 条启停/失败记录，最频繁的是「Started nginx.service」× 1', '登录失败 1 次（来自 192.0.2.5）', '报错 1 条，最多的是「upstream timed out (110: Connection timed out)」× 1'],
       groups: [
@@ -728,7 +731,29 @@ await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Esca
 await sleep(300);
 await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === 'K8s')?.click()`);
 await sleep(500);
-report.k8sInServices = await evaluate(`document.querySelectorAll('.tools-view.active .svc-pane.active .k8s-row').length`);
+report.k8sInServices = await evaluate(`document.querySelectorAll('.tools-view.active .k8s-row').length`);
+report.svcActions = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .tcard-head .btn')].map(b => b.textContent).join(' | ')`,
+);
+
+// 工具显示与排序设置
+await evaluate(`[...document.querySelectorAll('.tools-head .btn.icon')].find(b => b.textContent === '⚙')?.click()`);
+await sleep(400);
+report.toolSettingsRows = await evaluate(
+  `[...document.querySelectorAll('.tl-row')].map(r => r.querySelector('.tl-name')?.textContent + (r.querySelector('.tl-tag')?.textContent ? ':' + r.querySelector('.tl-tag').textContent : '')).join(' | ')`,
+);
+await shot('ui-33-tool-settings.png');
+// 隐藏「处理器」并验证页签消失
+await evaluate(`(() => { const r = [...document.querySelectorAll('.tl-row')].find(x => x.querySelector('.tl-name')?.textContent === '处理器'); const cb = r?.querySelector('input'); if (cb) { cb.checked = false; cb.dispatchEvent(new Event('change', { bubbles: true })); } })()`);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '完成')?.click()`);
+await sleep(400);
+report.tabsAfterHide = await evaluate(`[...document.querySelectorAll('.tools-tab')].map(b => b.textContent).join(' | ')`);
+// 还原
+await evaluate(`[...document.querySelectorAll('.tools-head .btn.icon')].find(b => b.textContent === '⚙')?.click()`);
+await sleep(300);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '恢复默认')?.click()`);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '完成')?.click()`);
+await sleep(300);
 
 // 日志
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '日志')?.click()`);

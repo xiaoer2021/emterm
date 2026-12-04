@@ -528,6 +528,10 @@ export const api = {
   nginxDirs: (termId: string) => app().NginxDirs(termId) as Promise<string[]>,
   nginxCreateConfig: (termId: string, dir: string, name: string, content: string) =>
     app().NginxCreateConfig(termId, dir, name, content) as Promise<NginxSaveResult>,
+  nginxAction: (termId: string, action: string) => app().NginxAction(termId, action) as Promise<string>,
+  dockerService: (termId: string, action: string) => app().DockerService(termId, action) as Promise<string>,
+  dockerContainer: (termId: string, id: string, action: string) =>
+    app().DockerContainer(termId, id, action) as Promise<string>,
   logQuery: (termId: string, hours: number) => app().LogQuery(termId, hours) as Promise<LogResult>,
   logTail: (termId: string, target: string, lines: number) =>
     app().LogTail(termId, target, lines) as Promise<string>,

@@ -11,8 +11,61 @@ import { clear, h } from './dom';
 import { confirmDialog, openModal, promptText, toast } from './modal';
 import { openNginxEditor, TEMPLATES } from './nginx-editor';
 
-type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'fw' | 'logs';
-type SvcKey = 'docker' | 'nginx' | 'k8s';
+type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'fw' | 'logs';
+type TabId = ViewKey | 'services';
+
+interface ToolTabMeta {
+  id: ViewKey;
+  label: string;
+  group: 'top' | 'services';
+}
+
+const TOOL_TABS: ToolTabMeta[] = [
+  { id: 'all', label: '综合', group: 'top' },
+  { id: 'cpu', label: '处理器', group: 'top' },
+  { id: 'mem', label: '内存', group: 'top' },
+  { id: 'disk', label: '磁盘', group: 'top' },
+  { id: 'net', label: '网络', group: 'top' },
+  { id: 'docker', label: 'Docker', group: 'services' },
+  { id: 'nginx', label: 'Nginx', group: 'services' },
+  { id: 'k8s', label: 'K8s', group: 'services' },
+  { id: 'fw', label: '防火墙', group: 'top' },
+  { id: 'logs', label: '日志', group: 'top' },
+];
+
+interface ToolLayoutItem {
+  id: ViewKey;
+  group: 'top' | 'services';
+  hidden: boolean;
+}
+
+const TOOL_LAYOUT_KEY = 'emterm.tools.layout';
+
+function defaultLayout(): ToolLayoutItem[] {
+  return TOOL_TABS.map((t) => ({ id: t.id, group: t.group, hidden: false }));
+}
+
+function loadToolLayout(): ToolLayoutItem[] {
+  try {
+    const raw = localStorage.getItem(TOOL_LAYOUT_KEY);
+    if (!raw) return defaultLayout();
+    const saved = JSON.parse(raw) as Array<Partial<ToolLayoutItem>>;
+    const def = defaultLayout();
+    const out: ToolLayoutItem[] = [];
+    for (const s of saved) {
+      const meta = TOOL_TABS.find((t) => t.id === s.id);
+      if (!meta || out.some((x) => x.id === meta.id)) continue;
+      out.push({ id: meta.id, group: s.group === 'services' ? 'services' : 'top', hidden: !!s.hidden });
+    }
+    // 补上后来新增的页签
+    for (const d of def) {
+      if (!out.some((x) => x.id === d.id)) out.push(d);
+    }
+    return out;
+  } catch {
+    return defaultLayout();
+  }
+}
 
 /** 日志分类（和后端 app_logs.go 里的 category 对齐） */
 const LOG_CATS: Array<[string, string]> = [
@@ -98,6 +151,8 @@ const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
   disk: '#e6c07b',
   net: '#7fd88f',
   docker: '#4aa8ff',
+  nginx: '#7fd88f',
+  k8s: '#5b9dff',
   fw: '#f07178',
   logs: '#e6c07b',
 };
@@ -143,7 +198,6 @@ export class ToolsPanel {
   private started = false;
   private history: SparkPoint[] = [];
   private series: '1' | '5' | '15' = '1';
-  private views: Record<ViewKey, HTMLElement>;
   private tabButtons: HTMLElement[] = [];
   private message: HTMLElement;
   private label: string;
@@ -168,8 +222,11 @@ export class ToolsPanel {
   private k8sPods!: HTMLElement;
   private k8sBtn!: HTMLButtonElement;
   private k8sAt = 0;
-  private svcTab: SvcKey = 'docker';
-  private svcPanes: Record<string, HTMLElement> = {};
+  private panels: Partial<Record<ViewKey, HTMLElement>> = {};
+  private tabBar!: HTMLElement;
+  private viewHost!: HTMLElement;
+  private layout: ToolLayoutItem[] = loadToolLayout();
+  private activeTab: TabId = 'all';
   private ngxStatus!: HTMLElement;
   private ngxConfigs!: HTMLElement;
   private ngxListen!: HTMLElement;
@@ -211,46 +268,22 @@ export class ToolsPanel {
   ) {
     this.termId = termId;
     this.label = label;
-
     this.message = h('div', { class: 'tunsupported' }, '正在采集…');
 
-    this.views = {
+    this.panels = {
       all: this.buildAll(label),
       cpu: this.buildCPU(),
       mem: this.buildMem(),
       disk: this.buildDisk(),
       net: this.buildNet(),
-      docker: this.buildServices(),
+      docker: this.makeView('docker', this.dockerCards()),
+      nginx: this.makeView('nginx', this.nginxCards()),
+      k8s: this.makeView('k8s', this.k8sCards()),
       fw: this.buildFw(),
       logs: this.buildLogs(),
     };
-
-    const tabs: Array<[ViewKey, string]> = [
-      ['all', '综合'],
-      ['cpu', '处理器'],
-      ['mem', '内存'],
-      ['disk', '磁盘'],
-      ['net', '网络'],
-      ['docker', '常用服务'],
-      ['fw', '防火墙'],
-      ['logs', '日志'],
-    ];
-
-    const tabBar = h('div', { class: 'tools-tabs' });
-    for (const [key, text] of tabs) {
-      const b = h('button', {
-        class: `tools-tab${key === 'all' ? ' active' : ''}`,
-        'data-tab': key,
-        onclick: () => this.switchTab(key),
-      }, text);
-      this.tabButtons.push(b);
-      tabBar.append(b);
-    }
-
-    const body = h('div', { class: 'tools-content' });
-    for (const key of Object.keys(this.views) as ViewKey[]) {
-      body.append(this.views[key]);
-    }
+    this.tabBar = h('div', { class: 'tools-tabs' });
+    this.viewHost = h('div', { class: 'tools-content' });
 
     this.el = h('div', { class: 'tools-pane' }, [
       h('div', { class: 'tools-head' }, [
@@ -265,20 +298,250 @@ export class ToolsPanel {
             void this.start();
           },
         }, '↻'),
+        h('button', {
+          class: 'btn icon',
+          title: '显示哪些工具 / 拖拽排序',
+          onclick: () => this.openToolSettings(),
+        }, '⚙'),
         h('button', { class: 'btn icon', title: '关闭工具面板', onclick: onClose }, '✕'),
       ]),
-      tabBar,
+      this.tabBar,
       this.message,
-      body,
+      this.viewHost,
     ]);
     this.message.style.display = 'none';
-    this.switchTab('all');
+    this.applyLayout();
+  }
+
+  /* ---------- 页签布局：显示 / 隐藏 / 拖拽排序 / 二级提升 ---------- */
+
+  private svcHost: HTMLElement | null = null;
+  private svcTabOf: ViewKey = 'docker';
+
+  private applyLayout(): void {
+    for (const p of Object.values(this.panels)) p?.remove();
+    this.tabBar.replaceChildren();
+    this.viewHost.replaceChildren();
+    this.tabButtons = [];
+
+    const visible = this.layout.filter((x) => !x.hidden);
+    const top = visible.filter((x) => x.group === 'top').map((x) => x.id);
+    const subs = visible.filter((x) => x.group === 'services').map((x) => x.id);
+    const hasGroup = subs.length > 0;
+
+    for (const id of top) {
+      this.tabBar.append(this.tabBtn(id, TOOL_TABS.find((t) => t.id === id)?.label ?? id));
+    }
+    if (hasGroup) this.tabBar.append(this.tabBtn('services', '常用服务'));
+
+    if (!top.includes(this.activeTab as ViewKey) && !(hasGroup && this.activeTab === 'services')) {
+      this.activeTab = top[0] ?? 'all';
+    }
+
+    for (const id of top) {
+      const panel = this.panels[id];
+      if (panel) this.viewHost.append(panel);
+    }
+
+    if (hasGroup) {
+      const host = h('div', { class: 'tools-view svc-group', 'data-view': 'services' });
+      const bar = h('div', { class: 'svc-tabs' });
+      const cur = subs.includes(this.svcTabOf) ? this.svcTabOf : subs[0];
+      this.svcTabOf = cur;
+      for (const id of subs) {
+        bar.append(
+          h('button', {
+            class: `svc-tab${id === cur ? ' active' : ''}`,
+            'data-svc': id,
+            onclick: () => {
+              this.svcTabOf = id;
+              this.switchTab('services');
+            },
+          }, TOOL_TABS.find((t) => t.id === id)?.label ?? id),
+        );
+      }
+      host.append(bar);
+      this.svcHost = host;
+      this.viewHost.append(host);
+      this.mountSvc();
+    } else {
+      this.svcHost = null;
+    }
+
+    this.highlightTabs();
+    this.activatePanels();
+  }
+
+  /** 把当前选中的二级面板挂进「常用服务」容器 */
+  private mountSvc(): void {
+    if (!this.svcHost) return;
+    const p = this.panels[this.svcTabOf];
+    if (!p) return;
+    for (const x of Object.values(this.panels)) {
+      if (x && x !== p && x.parentElement === this.svcHost) x.remove();
+    }
+    if (p.parentElement !== this.svcHost) this.svcHost.append(p);
+  }
+
+  private tabBtn(id: TabId, label: string): HTMLButtonElement {
+    const b = h('button', {
+      class: `tools-tab${this.activeTab === id ? ' active' : ''}`,
+      'data-tab': id,
+      onclick: () => this.switchTab(id),
+    }, label) as HTMLButtonElement;
+    this.tabButtons.push(b);
+    return b;
+  }
+
+  private highlightTabs(): void {
+    this.tabBar.querySelectorAll('.tools-tab').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.tab === this.activeTab);
+    });
+  }
+
+  private activatePanels(): void {
+    for (const [id, el] of Object.entries(this.panels)) {
+      if (!el) continue;
+      const inGroup = this.layout.find((x) => x.id === id)?.group === 'services';
+      const isGroupActive = this.activeTab === 'services' && id === this.svcTabOf && inGroup;
+      const isTopActive = !inGroup && this.activeTab === (id as TabId);
+      el.classList.toggle('active', isTopActive || isGroupActive);
+    }
+    this.svcHost?.classList.toggle('active', this.activeTab === 'services');
+  }
+
+  private switchTab(key: TabId): void {
+    this.activeTab = key;
+    this.highlightTabs();
+    if (key === 'services') this.mountSvc();
+    this.activatePanels();
+    if (key === 'services') {
+      this.svcHost?.querySelectorAll('.svc-tab').forEach((b) => {
+        b.classList.toggle('active', (b as HTMLElement).dataset.svc === this.svcTabOf);
+      });
+    }
+    const id = key === 'services' ? this.svcTabOf : key;
+    if (id === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
+    if (id === 'nginx' && Date.now() - this.ngxAt > 15000) void this.loadNginx();
+    if (id === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
+    if (id === 'fw' && Date.now() - this.fwAt > 5000) void this.loadFw();
+    if (id === 'logs' && Date.now() - this.logAt > 5000) void this.loadLogs();
+  }
+
+  /** 工具显示 / 排序设置 */
+  private openToolSettings(): void {
+    const listTop = h('div', { class: 'tl-list', 'data-zone': 'top' });
+    const listSvc = h('div', { class: 'tl-list', 'data-zone': 'services' });
+
+    const render = (): void => {
+      listTop.replaceChildren();
+      listSvc.replaceChildren();
+      for (const item of this.layout) {
+        const meta = TOOL_TABS.find((t) => t.id === item.id);
+        const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
+        cb.checked = !item.hidden;
+        const row = h('div', {
+          class: `tl-row${item.hidden ? ' off' : ''}`,
+          draggable: 'true',
+          'data-id': item.id,
+        }, [
+          h('span', { class: 'tl-grip' }, '⋮⋮'),
+          cb,
+          h('span', { class: 'tl-name' }, meta?.label ?? item.id),
+          h('span', { class: 'tl-tag' }, item.group === 'services' ? '二级' : '一级'),
+        ]);
+        cb.addEventListener('change', () => {
+          item.hidden = !cb.checked;
+          row.classList.toggle('off', item.hidden);
+          this.persistLayout();
+        });
+        row.addEventListener('dragstart', (e) => {
+          (e as DragEvent).dataTransfer?.setData('text/plain', item.id);
+          row.classList.add('dragging');
+        });
+        row.addEventListener('dragend', () => row.classList.remove('dragging'));
+        (item.group === 'services' ? listSvc : listTop).append(row);
+      }
+      if (!listTop.childElementCount) listTop.append(h('div', { class: 'tl-empty' }, '拖到这里＝一级页签'));
+      if (!listSvc.childElementCount) listSvc.append(h('div', { class: 'tl-empty' }, '拖到这里＝收进「常用服务」'));
+    };
+
+    const zoneDrop = (zone: HTMLElement, group: 'top' | 'services'): void => {
+      zone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        zone.classList.add('drag-over');
+      });
+      zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+      zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('drag-over');
+        const id = (e as DragEvent).dataTransfer?.getData('text/plain') as ViewKey | undefined;
+        if (!id) return;
+        const item = this.layout.find((x) => x.id === id);
+        if (!item) return;
+        item.group = group;
+        const target = (e.target as HTMLElement).closest('.tl-row') as HTMLElement | null;
+        const from = this.layout.indexOf(item);
+        this.layout.splice(from, 1);
+        if (target && target.dataset.id !== id) {
+          const idx = this.layout.findIndex((x) => x.id === target.dataset.id);
+          this.layout.splice(idx < 0 ? this.layout.length : idx, 0, item);
+        } else {
+          const lastIdx = this.layout.map((x, i) => ({ x, i })).filter((y) => y.x.group === group).pop();
+          this.layout.splice(lastIdx ? lastIdx.i + 1 : this.layout.length, 0, item);
+        }
+        this.persistLayout();
+        render();
+      });
+    };
+    zoneDrop(listTop, 'top');
+    zoneDrop(listSvc, 'services');
+
+    const body = h('div', { class: 'tl' }, [
+      h('div', { class: 'tl-hint' }, '取消勾选＝不显示；拖动整行调整顺序；一行拖到下面那块就变成「常用服务」的二级页签，拖回上面就是一级页签'),
+      h('div', { class: 'tl-zone-title' }, '一级页签'),
+      listTop,
+      h('div', { class: 'tl-zone-title' }, '常用服务（二级）'),
+      listSvc,
+    ]);
+    render();
+
+    const reset = h('button', {
+      class: 'btn',
+      onclick: () => {
+        this.layout = defaultLayout();
+        this.persistLayout();
+        render();
+      },
+    }, '恢复默认');
+    const done = h('button', {
+      class: 'btn primary',
+      onclick: () => {
+        m.close();
+        this.applyLayout();
+      },
+    }, '完成');
+    const m = openModal({
+      title: '工具显示与排序',
+      body,
+      footer: [reset, done],
+      width: 540,
+      onClose: () => this.applyLayout(),
+    });
+  }
+
+  private persistLayout(): void {
+    try {
+      localStorage.setItem(TOOL_LAYOUT_KEY, JSON.stringify(this.layout));
+    } catch {
+      /* ignore */
+    }
   }
 
   /* ---------- 视图构建 ---------- */
 
   private makeView(key: ViewKey, children: HTMLElement[]): HTMLElement {
-    return h('div', { class: `tools-view${key === 'all' ? ' active' : ''}`, 'data-view': key }, children);
+    return h('div', { class: 'tools-view', 'data-view': key }, children);
   }
 
   private head(text: string, ref?: string, icon?: string): HTMLElement {
@@ -708,58 +971,6 @@ export class ToolsPanel {
 
   /* ---------- 交互 ---------- */
 
-  private switchTab(key: ViewKey): void {
-    for (const b of this.tabButtons) b.classList.toggle('active', b.dataset.tab === key);
-    for (const k of Object.keys(this.views) as ViewKey[]) {
-      this.views[k].classList.toggle('active', k === key);
-    }
-    if (key === 'docker' && Date.now() - this.dockerAt > 15000) {
-      if (this.svcTab === 'nginx') void this.loadNginx();
-      else if (this.svcTab === 'k8s') void this.loadK8s();
-      else void this.loadDocker();
-    }
-    if (key === 'fw' && Date.now() - this.fwAt > 5000) void this.loadFw();
-    if (key === 'logs' && Date.now() - this.logAt > 5000) void this.loadLogs();
-  }
-
-  /* ---------- 常用服务（Docker / Nginx / K8s 子页签） ---------- */
-
-  private buildServices(): HTMLElement {
-    const bar = h('div', { class: 'svc-tabs' });
-    const panes: Record<string, HTMLElement> = {
-      docker: h('div', { class: 'svc-pane active' }, this.dockerCards()),
-      nginx: h('div', { class: 'svc-pane' }, this.nginxCards()),
-      k8s: h('div', { class: 'svc-pane' }, this.k8sCards()),
-    };
-    this.svcPanes = panes;
-    const items: Array<[SvcKey, string]> = [
-      ['docker', 'Docker'],
-      ['nginx', 'Nginx'],
-      ['k8s', 'K8s'],
-    ];
-    for (const [key, label] of items) {
-      bar.append(
-        h('button', {
-          class: `svc-tab${key === this.svcTab ? ' active' : ''}`,
-          'data-svc': key,
-          onclick: () => this.switchSvc(key),
-        }, label),
-      );
-    }
-    return this.makeView('docker', [bar, panes.docker, panes.nginx, panes.k8s]);
-  }
-
-  private switchSvc(key: SvcKey): void {
-    this.svcTab = key;
-    this.el.querySelectorAll('.svc-tab').forEach((b) => {
-      b.classList.toggle('active', (b as HTMLElement).dataset.svc === key);
-    });
-    for (const [k, pane] of Object.entries(this.svcPanes)) pane.classList.toggle('active', k === key);
-    if (key === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
-    if (key === 'nginx' && Date.now() - this.ngxAt > 15000) void this.loadNginx();
-    if (key === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
-  }
-
   async loadK8s(): Promise<void> {
     this.k8sAt = Date.now();
     this.k8sBtn.disabled = true;
@@ -822,6 +1033,12 @@ export class ToolsPanel {
     this.dockerRes = h('div', { class: 'docker-list' }, [h('div', { class: 'tempty' }, '正在读取容器…')]);
     this.dockerBtn = h('button', { class: 'btn', onclick: () => void this.loadDocker() }, '刷新');
     this.svcRes = h('div', { class: 'svc-list' }, [h('div', { class: 'tempty' }, '读取中…')]);
+    const dSvc = (label: string, action: 'start' | 'stop' | 'restart', danger = false): HTMLElement =>
+      h('button', {
+        class: `btn sm${danger ? ' danger' : ''}`,
+        title: `对 docker 服务执行：${label}`,
+        onclick: () => void this.dockerServiceAct(action, label),
+      }, label);
 
     return [
       h('section', { class: 'tcard full docker' }, [
@@ -829,6 +1046,9 @@ export class ToolsPanel {
           h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, 'Docker 容器')]),
           h('span', { class: 'lp-count', 'data-ref': 'dockerCount' }, '0'),
           h('div', { class: 'spacer' }),
+          dSvc('启动', 'start'),
+          dSvc('重启', 'restart'),
+          dSvc('停止', 'stop', true),
           this.dockerBtn,
         ]),
         this.dockerRes,
@@ -877,12 +1097,21 @@ export class ToolsPanel {
     this.ngxErr = h('pre', { class: 'fw-pre' }, '');
     this.ngxBtn = h('button', { class: 'btn', onclick: () => void this.loadNginx() }, '刷新');
     const newBtn = h('button', { class: 'btn primary sm', onclick: () => void this.newNginxConfig() }, '新建配置');
+    const svcAct = (label: string, action: 'start' | 'stop' | 'restart' | 'reload', danger = false): HTMLElement =>
+      h('button', {
+        class: `btn sm${danger ? ' danger' : ''}`,
+        onclick: () => void this.nginxAct(action, label),
+      }, label);
 
     return [
       h('section', { class: 'tcard full' }, [
         h('div', { class: 'tcard-head' }, [
           h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, 'Nginx')]),
           h('div', { class: 'spacer' }),
+          svcAct('启动', 'start'),
+          svcAct('重启', 'restart'),
+          svcAct('重载', 'reload'),
+          svcAct('停止', 'stop', true),
           this.ngxBtn,
         ]),
         this.ngxStatus,
@@ -1281,6 +1510,55 @@ export class ToolsPanel {
     this.dockerBtn.disabled = false;
   }
 
+  /** nginx 服务启停 */
+  async nginxAct(action: 'start' | 'stop' | 'restart' | 'reload', label: string): Promise<void> {
+    if (action !== 'reload') {
+      const ok = await confirmDialog(`${label} Nginx`, `会${label}这台机器上的 Nginx 服务，站点会短暂中断。确定？`, {
+        okText: label,
+        danger: action !== 'start',
+      });
+      if (!ok) return;
+    }
+    try {
+      const out = await api.nginxAction(this.termId, action);
+      toast(out ? out.split('\n').filter(Boolean).slice(-1)[0] : `Nginx 已${label}`, 'ok', 5000);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadNginx();
+  }
+
+  private async dockerAct(id: string, action: 'start' | 'stop' | 'restart', label: string): Promise<void> {
+    const ok = await confirmDialog(`${label}容器`, `确定要对容器 ${id.slice(0, 12)} 执行「${label}」？`, {
+      okText: label,
+      danger: action !== 'start',
+    });
+    if (!ok) return;
+    try {
+      const out = await api.dockerContainer(this.termId, id, action);
+      toast(out ? out.split('\n')[0] : `${label}完成`, 'ok', 4000);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadDocker();
+  }
+
+  /** docker 服务本身的启停 */
+  async dockerServiceAct(action: 'start' | 'stop' | 'restart', label: string): Promise<void> {
+    const ok = await confirmDialog(`${label} docker 服务`, `会${label}整台机器的 Docker 服务，所有容器都会受影响。确定？`, {
+      okText: label,
+      danger: action !== 'start',
+    });
+    if (!ok) return;
+    try {
+      const out = await api.dockerService(this.termId, action);
+      toast(out ? out.split('\n')[0] : `${label}完成`, 'ok', 5000);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadDocker();
+  }
+
   private renderDocker(list: Container[]): void {
     clear(this.dockerRes);
     this.setText('dockerCount', String(list.length));
@@ -1290,12 +1568,23 @@ export class ToolsPanel {
     }
     for (const c of list) {
       const running = c.state === 'running';
+      const actBtn = (label: string, action: 'start' | 'stop' | 'restart', primary = false): HTMLElement =>
+        h('button', {
+          class: `btn sm${primary ? ' primary' : ''}`,
+          onclick: async (e: Event) => {
+            (e as Event).stopPropagation?.();
+            await this.dockerAct(c.id, action, label);
+          },
+        }, label);
       this.dockerRes.append(
         h('div', { class: `dc-card${running ? ' running' : ''}` }, [
           h('div', { class: 'dc-top' }, [
             h('span', { class: `dc-dot${running ? ' on' : ''}` }),
             h('span', { class: 'dc-name' }, c.name),
             h('span', { class: 'dc-state' }, running ? '运行中' : c.state || '已停止'),
+            h('div', { class: 'spacer' }),
+            running ? actBtn('重启', 'restart') : null,
+            running ? actBtn('停止', 'stop') : actBtn('启动', 'start', true),
           ]),
           h('div', { class: 'dc-image' }, c.image || '—'),
           running
@@ -1783,7 +2072,7 @@ export class ToolsPanel {
       return;
     }
     this.message.style.display = 'none';
-    for (const k of Object.keys(this.views) as ViewKey[]) this.views[k].style.display = '';
+    for (const p of Object.values(this.panels)) if (p) p.style.display = '';
     this.last = info;
 
     // 标题保持会话备注，主机名放到副标题
@@ -2177,7 +2466,7 @@ export class ToolsPanel {
   }
 
   private showMessage(msg: string): void {
-    for (const k of Object.keys(this.views) as ViewKey[]) this.views[k].style.display = 'none';
+    for (const p of Object.values(this.panels)) if (p) p.style.display = 'none';
     this.message.style.display = '';
     this.message.textContent = msg;
   }

@@ -24,7 +24,11 @@ export function DeleteSession(arg1:string):Promise<void>;
 
 export function Disconnect(arg1:string):Promise<void>;
 
+export function DockerContainer(arg1:string,arg2:string,arg3:string):Promise<string>;
+
 export function DockerContainers(arg1:string):Promise<Array<main.Container>>;
+
+export function DockerService(arg1:string,arg2:string):Promise<string>;
 
 export function DownloadPaths(arg1:string,arg2:Array<string>,arg3:string):Promise<void>;
 
@@ -65,6 +69,8 @@ export function LocalRoots():Promise<Array<sshx.FileEntry>>;
 export function LogQuery(arg1:string,arg2:number):Promise<main.LogResult>;
 
 export function LogTail(arg1:string,arg2:string,arg3:number):Promise<string>;
+
+export function NginxAction(arg1:string,arg2:string):Promise<string>;
 
 export function NginxBackup(arg1:string,arg2:string):Promise<string>;
 

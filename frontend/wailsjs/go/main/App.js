@@ -42,8 +42,16 @@ export function Disconnect(arg1) {
   return window['go']['main']['App']['Disconnect'](arg1);
 }
 
+export function DockerContainer(arg1, arg2, arg3) {
+  return window['go']['main']['App']['DockerContainer'](arg1, arg2, arg3);
+}
+
 export function DockerContainers(arg1) {
   return window['go']['main']['App']['DockerContainers'](arg1);
+}
+
+export function DockerService(arg1, arg2) {
+  return window['go']['main']['App']['DockerService'](arg1, arg2);
 }
 
 export function DownloadPaths(arg1, arg2, arg3) {
@@ -124,6 +132,10 @@ export function LogQuery(arg1, arg2) {
 
 export function LogTail(arg1, arg2, arg3) {
   return window['go']['main']['App']['LogTail'](arg1, arg2, arg3);
+}
+
+export function NginxAction(arg1, arg2) {
+  return window['go']['main']['App']['NginxAction'](arg1, arg2);
 }
 
 export function NginxBackup(arg1, arg2) {
