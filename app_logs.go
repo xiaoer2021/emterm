@@ -56,12 +56,28 @@ type LogInsight struct {
 	Context []string `json:"context"`
 }
 
+// LogIssue 一条"具体报错"：原文 + 次数 + 来源 + 原因 + 建议。
+type LogIssue struct {
+	Key      string `json:"key"`
+	Level    string `json:"level"` // err | warn
+	Category string `json:"category"`
+	Message  string `json:"message"`
+	Sample   string `json:"sample"`
+	Count    int    `json:"count"`
+	First    string `json:"first"`
+	Last     string `json:"last"`
+	Unit     string `json:"unit"`
+	Cause    string `json:"cause"`
+	Advice   string `json:"advice"`
+}
+
 type LogResult struct {
 	Source   string         `json:"source"`
 	Hours    int            `json:"hours"`
 	Scanned  int            `json:"scanned"`
 	Entries  []LogEntry     `json:"entries"`
 	Groups   []LogGroup     `json:"groups"`
+	Issues   []LogIssue     `json:"issues"`
 	Summary  []string       `json:"summary"`
 	Insights []LogInsight   `json:"insights"`
 	Counts   map[string]int `json:"counts"`
@@ -219,6 +235,7 @@ fi
 
 	res.Summary = buildSummary(res)
 	res.Insights = buildInsights(res)
+	res.Issues = buildIssues(res)
 	if res.Scanned == 0 {
 		res.Message = "这段时间 journal 里没有读数（可能没启 journald）"
 	}
@@ -469,6 +486,148 @@ func impactOf(key string) string {
 		return "相关接口会报错，用户可能看到 5xx 或功能不可用"
 	}
 	return ""
+}
+
+// buildIssues 把"具体报错"逐条列出来：原文、次数、来源、原因、建议。
+func buildIssues(res LogResult) []LogIssue {
+	reErr := regexp.MustCompile(`(?i)\b(error|err|fatal|panic|exception|traceback|fail(ed|ure)?|critical|crit|denied|refused|timeout|timed out|no space|out of memory|oom|segfault|corrupt)\b`)
+	reWarn := regexp.MustCompile(`(?i)\b(warn|warning|deprecated|retry|slow|degraded|exhausted|too many open files)\b`)
+
+	var out []LogIssue
+	// 来源：每个 unit 出现的次数（取该组里最常见的一个）
+	unitOf := func(cat string) string {
+		units := map[string]int{}
+		for _, e := range res.Entries {
+			if e.Category == cat && e.Unit != "" {
+				units[e.Unit]++
+			}
+		}
+		best, n := "", 0
+		for u, c := range units {
+			if c > n {
+				best, n = u, c
+			}
+		}
+		return best
+	}
+
+	for _, g := range res.Groups {
+		msg := strings.TrimSpace(g.Sample)
+		if msg == "" {
+			continue
+		}
+		level := ""
+		switch {
+		case g.Level == "err" || reErr.MatchString(msg):
+			level = "err"
+		case g.Level == "warn" || reWarn.MatchString(msg):
+			level = "warn"
+		}
+		// 只把错误/告警类列出来；服务正常启停这种不进"具体报错"
+		if level == "" {
+			continue
+		}
+		if g.Category == "service" && !reErr.MatchString(msg) {
+			continue
+		}
+		if g.Category == "reboot" || g.Category == "pkg" {
+			continue
+		}
+		cause, advice := explainMessage(msg)
+		out = append(out, LogIssue{
+			Key:      g.Category + "|" + msg,
+			Level:    level,
+			Category: g.Category,
+			Message:  msg,
+			Sample:   strings.TrimSpace(g.Raw),
+			Count:    g.Count,
+			First:    g.First,
+			Last:     g.Last,
+			Unit:     unitOf(g.Category),
+			Cause:    cause,
+			Advice:   advice,
+		})
+	}
+
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Level != out[j].Level {
+			return out[i].Level == "err"
+		}
+		return out[i].Count > out[j].Count
+	})
+	if len(out) > 30 {
+		out = out[:30]
+	}
+	return out
+}
+
+// explainMessage 按常见错误模式给出「是什么 / 谁引起的 / 怎么办」。
+func explainMessage(msg string) (cause, advice string) {
+	m := strings.ToLower(msg)
+	switch {
+	case strings.Contains(m, "connection refused"):
+		return "目标端口上没有程序在监听：服务没启动、端口写错，或者只监听在 127.0.0.1 而对方从别的地址连。",
+			"ss -lntp | grep <端口> 看谁在听；systemctl status <服务> 确认是否启动、bind 地址是否正确。"
+	case strings.Contains(m, "upstream timed out"):
+		return "反向代理等后端响应超时：后端处理太慢、线程池打满，或 SQL/外部接口卡住。",
+			"看后端服务的 CPU/线程数和慢查询；必要时调大 proxy_read_timeout，但先定位慢在哪。"
+	case strings.Contains(m, "no space left"):
+		return "磁盘分区写满了，进程无法再写文件（日志/数据/临时文件）。",
+			"df -h 找满的分区；journalctl --vacuum-size=500M 清日志，或清理 /tmp、旧备份后扩容。"
+	case strings.Contains(m, "read-only file system"):
+		return "文件系统变成只读（磁盘故障、挂载错误、或内核为保护数据切只读）。",
+			"dmesg -T | tail -50 看磁盘报错；检查 mount 状态，必要时重新挂载/换盘。"
+	case strings.Contains(m, "permission denied"):
+		return "权限不足：运行用户对该文件/目录/端口没有权限，或 SELinux 拦截。",
+			"ls -l 看属主与权限；确认服务运行用户；SELinux 用 ausearch -m avc -ts recent 查拒绝。"
+	case strings.Contains(m, "no such file or directory"):
+		return "路径不存在：配置里写的文件/目录不对，或工作目录与预期不同。",
+			"确认配置中的绝对路径存在；用 systemctl cat <服务> 看 WorkingDirectory。"
+	case strings.Contains(m, "address already in use"):
+		return "端口被占用：同一端口已有别的进程在监听（常见于重复启动、旧进程没退干净）。",
+			"ss -lntp | grep <端口> 找 PID；先优雅停止旧进程，再启动新服务。"
+	case strings.Contains(m, "too many open files"):
+		return "文件描述符耗尽：连接/文件没释放造成泄漏，或 ulimit 太小。",
+			"ulimit -n 看限制；lsof -p <PID> | wc -l 看占用；修泄漏或调大 LimitNOFILE。"
+	case strings.Contains(m, "ssl") || strings.Contains(m, "certificate"):
+		return "TLS/证书问题：证书过期或不受信、系统时间不对、代理拦截了 443。",
+			"date 看时间；openssl s_client -connect host:443 看证书链；确认代理是否信任该证书。"
+	case strings.Contains(m, "out of memory") || strings.Contains(m, "oom"):
+		return "内存不够：进程申请不到内存被内核杀（Java 堆过大、容器没限制、内存泄漏）。",
+			"查 -Xmx / 容器 mem_limit；dmesg | grep -i oom 看被杀进程；必要时加内存或换 swap。"
+	case strings.Contains(m, "segfault") || strings.Contains(m, "panic") || strings.Contains(m, "general protection"):
+		return "程序崩溃：段错误/内核 panic，通常是内存越界、硬件问题或驱动 bug。",
+			"看 coredump（coredumpctl list）与 dmesg -T；升级相关组件，或换机器排除硬件。"
+	case strings.Contains(m, "502") || strings.Contains(m, "bad gateway"):
+		return "网关拿到后端的错误响应：后端进程挂了或返回非法响应。",
+			"看后端服务健康状态和它自己的 error 日志；确认 upstream 地址/端口正确。"
+	case strings.Contains(m, "504") || strings.Contains(m, "gateway timeout"):
+		return "网关等后端超时：后端处理时间超过了网关超时设置。",
+			"先看后端慢在哪（DB/外部接口）；再评估是否调整超时或加缓存。"
+	case strings.Contains(m, "401") || strings.Contains(m, "unauthorized"):
+		return "鉴权失败：token/密钥过期或缺失，请求头没带对。",
+			"检查 token 有效期与请求头；确认调用方用的是正确的环境配置。"
+	case strings.Contains(m, "403") || strings.Contains(m, "forbidden"):
+		return "没有访问权限：账号权限不足，或被 WAF/防火墙规则拦截。",
+			"确认账号角色与资源授权；查 WAF/防火墙日志是否有拦截记录。"
+	case strings.Contains(m, "timeout") || strings.Contains(m, "timed out"):
+		return "请求超时：链路中某一跳响应太慢（网络、数据库、外部接口）。",
+			"按耗时定位：先看这条日志前后有没有更具体的慢查询/外部接口错误；必要时临时调大超时。"
+	case strings.Contains(m, "disk") || strings.Contains(m, "i/o error"):
+		return "磁盘 I/O 出错：坏道、云盘掉线或文件系统损坏。",
+			"dmesg -T 看内核 I/O 报错；smartctl -a <盘> 检查健康；必要时换盘/迁移。"
+	case strings.Contains(m, "deadlock"):
+		return "死锁：并发事务互相等待锁，被数据库或运行时终止。",
+			"看数据库锁等待视图（如 SHOW ENGINE INNODB STATUS）；统一加锁顺序、缩短事务。"
+	case strings.Contains(m, "exhausted") || strings.Contains(m, "pool"):
+		return "连接池/资源池打满：并发过高或连接没归还。",
+			"看池的最大连接数与当前使用；排查未关闭的连接，必要时扩容。"
+	case strings.Contains(m, "denied") || strings.Contains(m, "refused"):
+		return "访问被拒绝：权限、认证或被安全策略拦截。",
+			"确认来源 IP 是否被防火墙/安全组拦截；再看认证信息是否正确。"
+	}
+	return "这条错误没有匹配到内置的常见模式，需要结合这条日志上下的上下文判断。",
+		"点开「附近日志」看前后几行；对照第一次出现的时间点，回想那前后改了什么配置/发了什么版本。"
 }
 
 // buildSummary 兼容旧版：把 insights 压成几行人话。

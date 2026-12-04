@@ -6001,3 +6001,61 @@ body.resizing-h .term-area { pointer-events: none; }
 .log-ins-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font-size: 10px; color: var(--text-dim); }
 .log-ins-impact { margin-top: 4px; font-size: 11px; color: #e6c07b; line-height: 1.6; }
 .log-ins-impact b { color: var(--text); }
+/* ---------- 具体报错清单 ---------- */
+.log-sec-title {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  margin: 10px 0 6px;
+  text-transform: uppercase;
+}
+.log-issue {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-dim);
+  border-radius: 9px;
+  background: var(--bg-2);
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  flex: none;
+}
+.log-issue.err { border-left-color: #f07178; }
+.log-issue.warn { border-left-color: #e6c07b; }
+.li-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.li-badge {
+  flex: none;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--mono, monospace);
+}
+.li-badge.err { background: rgba(240, 113, 120, 0.18); color: #ff8a8a; }
+.li-badge.warn { background: rgba(230, 192, 123, 0.16); color: #ffd38a; }
+.li-msg {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.li-count { flex: none; font-size: 10.5px; color: var(--text-dim); font-family: var(--mono, monospace); }
+.li-meta { display: flex; gap: 12px; margin-top: 4px; font-size: 10px; color: var(--text-dim); }
+.li-line { margin-top: 5px; font-size: 11px; color: var(--text-dim); line-height: 1.6; }
+.li-line b { color: var(--text); }
+.li-line.advice { color: #8ce49c; }
+.li-line.advice b { color: #8ce49c; }
+.li-raw { margin-top: 5px; }
+.li-raw > summary { font-size: 10px; color: var(--accent); cursor: pointer; list-style: none; }
+.li-raw > summary::-webkit-details-marker { display: none; }
+.li-raw > summary::before { content: '▸ '; }
+.li-raw[open] > summary::before { content: '▾ '; }
+.log-topics { margin-top: 8px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2); padding: 6px 8px; }
+.log-topics > summary { font-size: 11px; color: var(--text-dim); cursor: pointer; list-style: none; padding: 2px 0; }
+.log-topics > summary::-webkit-details-marker { display: none; }
+.log-topics > summary::before { content: '▸ '; }
+.log-topics[open] > summary::before { content: '▾ '; }
+.log-topics .log-ins { margin-top: 6px; }

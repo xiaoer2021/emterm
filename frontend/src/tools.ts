@@ -3,6 +3,7 @@ import {
   type Container,
   type FirewallInfo,
   type LogInsight,
+  type LogIssue,
   type LogResult,
   type NginxInfo,
   type ProcInfo,
@@ -1463,23 +1464,60 @@ export class ToolsPanel {
     const res = this.logData;
     if (!res) return;
 
-    /* 重点摘要：按主题给结论 */
+    /* 重点摘要：先给具体报错，再给主题判断 */
     clear(this.logSummary);
     const insights: LogInsight[] = res.insights || [];
+    const issues: LogIssue[] = res.issues || [];
+    const errN = issues.filter((x) => x.level === 'err').length;
+    const warnN = issues.filter((x) => x.level === 'warn').length;
     const lvlText: Record<string, string> = { bad: '严重', warn: '注意', info: '说明', ok: '正常' };
+
+    this.logSummary.append(
+      h('div', { class: 'log-ins-head' }, [
+        h('span', { class: 'log-ins-title' }, `这 ${res.hours || this.logHours} 小时的日志`),
+        h('span', { class: 'log-ins-sub' }, '按次数排序'),
+      ]),
+      h('div', { class: `log-brief ${errN ? 'bad' : warnN ? 'warn' : 'ok'}` }, [
+        h('b', null, errN ? `${errN} 种报错需要看` : warnN ? `${warnN} 种告警要留意` : '没有发现报错'),
+        h('span', null, `  ·  ${errN} 错误 / ${warnN} 告警`),
+      ]),
+    );
+
+    /* 具体报错清单 */
+    if (issues.length) {
+      this.logSummary.append(h('div', { class: 'log-sec-title' }, '具体报错（按出现次数）'));
+      for (const it of issues.slice(0, 12)) {
+        this.logSummary.append(
+          h('div', { class: `log-issue ${it.level}` }, [
+            h('div', { class: 'li-top' }, [
+              h('span', { class: `li-badge ${it.level}` }, it.level === 'err' ? 'ERROR' : 'WARN'),
+              h('span', { class: 'li-msg', title: it.message }, it.message),
+              h('span', { class: 'li-count' }, `×${it.count}`),
+            ]),
+            h('div', { class: 'li-meta' }, [
+              it.unit ? h('span', null, `来源 ${it.unit}`) : h('span', null, `类别 ${catLabel(it.category)}`),
+              h('span', null, it.first === it.last ? it.first : `${it.first} → ${it.last}`),
+            ]),
+            it.cause ? h('div', { class: 'li-line' }, [h('b', null, '是什么：'), it.cause]) : null,
+            it.advice ? h('div', { class: 'li-line advice' }, [h('b', null, '怎么处理：'), it.advice]) : null,
+            it.sample
+              ? h('details', { class: 'li-raw' }, [
+                  h('summary', null, '原始日志'),
+                  h('pre', { class: 'fw-pre log-ctx-line' }, it.sample),
+                ])
+              : null,
+          ]),
+        );
+      }
+    }
+
+    /* 主题判断（收起） */
     if (insights.length) {
-      const badCount = insights.filter((x) => x.level === 'bad').length;
-      const warnCount = insights.filter((x) => x.level === 'warn').length;
-      this.logSummary.append(
-        h('div', { class: 'log-ins-head' }, [
-          h('span', { class: 'log-ins-title' }, `这 ${res.hours || this.logHours} 小时发生了什么`),
-          h('span', { class: 'log-ins-sub' }, '按要紧程度排序，点开看细节'),
-        ]),
-        h('div', { class: `log-brief ${badCount ? 'bad' : warnCount ? 'warn' : 'ok'}` }, [
-          h('b', null, badCount ? `需要处理：${badCount} 个故障` : warnCount ? `${warnCount} 个告警要留意` : '没有需要处理的问题'),
-          h('span', null, `  ·  ${badCount} 故障 / ${warnCount} 告警 / ${insights.length - badCount - warnCount} 提示`),
-        ]),
-        ...insights.map((it) =>
+      const wrap = h('details', { class: 'log-topics' }, [
+        h('summary', null, `整体判断（${insights.length} 条主题）`),
+      ]);
+      for (const it of insights) {
+        wrap.append(
           h('div', { class: `log-ins ${it.level}` }, [
             h('div', { class: 'log-ins-top' }, [
               h('span', { class: 'log-ins-dot' }),
@@ -1487,26 +1525,15 @@ export class ToolsPanel {
               it.count > 0 ? h('span', { class: 'log-ins-count' }, `${it.count} 条`) : null,
               h('span', { class: 'log-ins-level' }, it.kind || lvlText[it.level] || it.level),
             ]),
-            (it.unit || it.span)
-              ? h('div', { class: 'log-ins-meta' }, [
-                  it.unit ? h('span', null, `来源：${it.unit}`) : null,
-                  it.span ? h('span', null, `时间：${it.span}`) : null,
-                ])
-              : null,
             it.meaning ? h('div', { class: 'log-ins-mean' }, [h('b', null, '原因：'), it.meaning]) : null,
             it.impact ? h('div', { class: 'log-ins-impact' }, [h('b', null, '影响：'), it.impact]) : null,
             it.advice ? h('div', { class: 'log-ins-advice' }, [h('b', null, '怎么办：'), it.advice]) : null,
-            it.sample ? h('div', { class: 'log-ins-sample', title: it.sample }, it.sample) : null,
-            (it.context || []).length
-              ? h('details', { class: 'log-ins-ctx' }, [
-                  h('summary', null, `附近日志（${it.context.length} 条原始记录）`),
-                  ...it.context.map((r) => h('pre', { class: 'fw-pre log-ctx-line' }, r)),
-                ])
-              : null,
           ]),
-        ),
-      );
-    } else if ((res.summary || []).length) {
+        );
+      }
+      this.logSummary.append(wrap);
+    }
+    if (!issues.length && !insights.length && (res.summary || []).length) {
       this.logSummary.append(
         h('div', { class: 'log-summary-title' }, `这 ${res.hours || this.logHours} 小时的重点`),
         ...(res.summary || []).map((s) => h('div', { class: 'log-summary-line' }, ['· ', s])),

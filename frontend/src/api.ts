@@ -242,6 +242,21 @@ export interface RouteInfo {
   message: string;
 }
 
+/** 一条具体报错 */
+export interface LogIssue {
+  key: string;
+  level: 'err' | 'warn';
+  category: string;
+  message: string;
+  sample: string;
+  count: number;
+  first: string;
+  last: string;
+  unit: string;
+  cause: string;
+  advice: string;
+}
+
 /** 一条人话结论 */
 export interface LogInsight {
   key: string;
@@ -276,6 +291,7 @@ export interface LogResult {
   scanned: number;
   entries: LogEntry[];
   groups: LogGroup[];
+  issues: LogIssue[];
   summary: string[];
   insights: LogInsight[];
   counts: Record<string, number>;

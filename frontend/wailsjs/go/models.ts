@@ -393,12 +393,45 @@ export namespace main {
 	        this.context = source["context"];
 	    }
 	}
+	export class LogIssue {
+	    key: string;
+	    level: string;
+	    category: string;
+	    message: string;
+	    sample: string;
+	    count: number;
+	    first: string;
+	    last: string;
+	    unit: string;
+	    cause: string;
+	    advice: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogIssue(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.level = source["level"];
+	        this.category = source["category"];
+	        this.message = source["message"];
+	        this.sample = source["sample"];
+	        this.count = source["count"];
+	        this.first = source["first"];
+	        this.last = source["last"];
+	        this.unit = source["unit"];
+	        this.cause = source["cause"];
+	        this.advice = source["advice"];
+	    }
+	}
 	export class LogResult {
 	    source: string;
 	    hours: number;
 	    scanned: number;
 	    entries: LogEntry[];
 	    groups: LogGroup[];
+	    issues: LogIssue[];
 	    summary: string[];
 	    insights: LogInsight[];
 	    counts: Record<string, number>;
@@ -416,6 +449,7 @@ export namespace main {
 	        this.scanned = source["scanned"];
 	        this.entries = this.convertValues(source["entries"], LogEntry);
 	        this.groups = this.convertValues(source["groups"], LogGroup);
+	        this.issues = this.convertValues(source["issues"], LogIssue);
 	        this.summary = source["summary"];
 	        this.insights = this.convertValues(source["insights"], LogInsight);
 	        this.counts = source["counts"];
