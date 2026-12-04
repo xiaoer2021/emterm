@@ -188,10 +188,25 @@ export interface LogEntry {
 
 export interface LogResult {
   source: string;
+  hours: number;
+  scanned: number;
   entries: LogEntry[];
+  groups: LogGroup[];
+  summary: string[];
   counts: Record<string, number>;
   total: number;
   message: string;
+}
+
+/** 长得一样的一类日志（IP/端口/数字已归一化） */
+export interface LogGroup {
+  category: string;
+  level: 'err' | 'warn' | 'info';
+  sample: string;
+  count: number;
+  first: string;
+  last: string;
+  raw: string;
 }
 
 /** 端口体检结果 */

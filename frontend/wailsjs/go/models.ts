@@ -331,9 +331,37 @@ export namespace main {
 	        this.raw = source["raw"];
 	    }
 	}
+	export class LogGroup {
+	    category: string;
+	    level: string;
+	    sample: string;
+	    count: number;
+	    first: string;
+	    last: string;
+	    raw: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.category = source["category"];
+	        this.level = source["level"];
+	        this.sample = source["sample"];
+	        this.count = source["count"];
+	        this.first = source["first"];
+	        this.last = source["last"];
+	        this.raw = source["raw"];
+	    }
+	}
 	export class LogResult {
 	    source: string;
+	    hours: number;
+	    scanned: number;
 	    entries: LogEntry[];
+	    groups: LogGroup[];
+	    summary: string[];
 	    counts: Record<string, number>;
 	    total: number;
 	    message: string;
@@ -345,7 +373,11 @@ export namespace main {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.source = source["source"];
+	        this.hours = source["hours"];
+	        this.scanned = source["scanned"];
 	        this.entries = this.convertValues(source["entries"], LogEntry);
+	        this.groups = this.convertValues(source["groups"], LogGroup);
+	        this.summary = source["summary"];
 	        this.counts = source["counts"];
 	        this.total = source["total"];
 	        this.message = source["message"];
@@ -377,6 +409,8 @@ export namespace main {
 	    testOk: boolean;
 	    testMsg: string;
 	    configs: string[];
+	    confPath: string;
+	    prefix: string;
 	    listening: string[];
 	    errorTail: string;
 	    siteCount: number;
@@ -395,6 +429,8 @@ export namespace main {
 	        this.testOk = source["testOk"];
 	        this.testMsg = source["testMsg"];
 	        this.configs = source["configs"];
+	        this.confPath = source["confPath"];
+	        this.prefix = source["prefix"];
 	        this.listening = source["listening"];
 	        this.errorTail = source["errorTail"];
 	        this.siteCount = source["siteCount"];

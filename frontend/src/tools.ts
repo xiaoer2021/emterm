@@ -185,6 +185,8 @@ export class ToolsPanel {
   private logKeyword = '';
   private logCatOn = new Set<string>();
   private logData: LogResult | null = null;
+  private logSummary!: HTMLElement;
+  private logView: 'groups' | 'timeline' = 'groups';
   private fwRes!: HTMLElement;
   private fwBtn!: HTMLButtonElement;
   private fwPort!: HTMLInputElement;
@@ -1023,13 +1025,35 @@ export class ToolsPanel {
     }
 
     this.logBtn = h('button', { class: 'btn sm', onclick: () => void this.loadLogs() }, '刷新');
+    this.logSummary = h('div', { class: 'log-summary' });
 
     return this.makeView('logs', [
       h('div', { class: 'log-top' }, [rangeBar, h('div', { class: 'spacer' }), this.logBtn]),
+      this.logSummary,
       h('div', { class: 'log-filter' }, [this.logSearch, this.logCats]),
-      this.logCounts,
+      h('div', { class: 'log-head' }, [
+        h('div', { class: 'log-view' }, [
+          this.logViewBtn('groups', '按问题归纳'),
+          this.logViewBtn('timeline', '时间线'),
+        ]),
+        this.logCounts,
+      ]),
       this.logList,
     ]);
+  }
+
+  private logViewBtn(key: 'groups' | 'timeline', label: string): HTMLElement {
+    return h('button', {
+      class: `log-view-btn${this.logView === key ? ' active' : ''}`,
+      'data-view': key,
+      onclick: () => {
+        this.logView = key;
+        this.el.querySelectorAll('.log-view-btn').forEach((b) => {
+          b.classList.toggle('active', (b as HTMLElement).dataset.view === key);
+        });
+        this.renderLogs();
+      },
+    }, label);
   }
 
   async loadLogs(): Promise<void> {
@@ -1049,25 +1073,34 @@ export class ToolsPanel {
     }
   }
 
+  private matchLog(cat: string, hay: string): boolean {
+    if (this.logCatOn.size && !this.logCatOn.has(cat)) return false;
+    if (this.logKeyword && !hay.toLowerCase().includes(this.logKeyword)) return false;
+    return true;
+  }
+
   private renderLogs(): void {
     const res = this.logData;
     if (!res) return;
-    clear(this.logCounts);
+
+    /* 重点摘要 */
+    clear(this.logSummary);
+    const summary = res.summary || [];
+    if (summary.length) {
+      this.logSummary.append(
+        h('div', { class: 'log-summary-title' }, `这 ${res.hours || this.logHours} 小时的重点`),
+        ...summary.map((s) => h('div', { class: 'log-summary-line' }, ['· ', s])),
+      );
+    }
+
+    /* 分类选中态 */
     this.logCats.querySelectorAll('.log-cat').forEach((b) => {
       const key = (b as HTMLElement).dataset.cat || '';
       b.classList.toggle('active', this.logCatOn.has(key));
     });
 
-    const entries = (res.entries || []).filter((e) => {
-      if (this.logCatOn.size && !this.logCatOn.has(e.category)) return false;
-      if (this.logKeyword) {
-        const hay = `${e.message} ${e.unit} ${e.raw}`.toLowerCase();
-        if (!hay.includes(this.logKeyword)) return false;
-      }
-      return true;
-    });
-
-    // 类别计数
+    /* 计数 */
+    clear(this.logCounts);
     for (const [key, label] of LOG_CATS) {
       const n = (res.entries || []).filter((e) => e.category === key).length;
       if (n === 0) continue;
@@ -1082,9 +1115,31 @@ export class ToolsPanel {
         }, [h('span', { class: `log-cat-dot ${key}` }), `${label} ${n}`]),
       );
     }
-    this.logCounts.append(h('span', { class: 'fw-muted' }, `共 ${entries.length} 条`));
+    this.logCounts.append(h('span', { class: 'fw-muted' }, `扫描 ${res.scanned || 0} 行`));
 
     clear(this.logList);
+
+    if (this.logView === 'groups') {
+      const groups = (res.groups || []).filter((g) => this.matchLog(g.category, `${g.sample} ${g.raw}`));
+      if (!groups.length) {
+        this.logList.append(h('div', { class: 'tempty' }, res.message || '没有匹配的日志'));
+        return;
+      }
+      for (const g of groups.slice(0, 120)) {
+        const row = h('div', { class: 'log-group' }, [
+          h('span', { class: 'log-count-badge' }, `×${g.count}`),
+          h('span', { class: `log-badge ${g.category}` }, catLabel(g.category)),
+          h('span', { class: `log-msg ${g.level}` }, g.sample),
+          h('span', { class: 'log-span' }, g.first === g.last ? g.first : `${g.first} → ${g.last}`),
+        ]);
+        const detail = h('pre', { class: 'fw-pre log-raw hidden' }, g.raw);
+        row.addEventListener('click', () => detail.classList.toggle('hidden'));
+        this.logList.append(row, detail);
+      }
+      return;
+    }
+
+    const entries = (res.entries || []).filter((e) => this.matchLog(e.category, `${e.message} ${e.unit} ${e.raw}`));
     if (!entries.length) {
       this.logList.append(h('div', { class: 'tempty' }, res.message || '没有匹配的日志'));
       return;

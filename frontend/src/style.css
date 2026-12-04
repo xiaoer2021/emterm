@@ -5088,3 +5088,59 @@ body.immersive .immersive-exit {
   color: var(--text-dim);
   font-family: var(--mono, ui-monospace, Consolas, monospace);
 }
+
+/* 日志：重点摘要 + 归纳/时间线 */
+.log-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-2);
+}
+.log-summary:empty { display: none; }
+.log-summary-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+.log-summary-line { font-size: 11.5px; line-height: 1.6; color: var(--text); }
+.log-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 2px 0 6px; }
+.log-view { display: flex; gap: 4px; }
+.log-view-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.log-view-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.log-group {
+  display: grid;
+  grid-template-columns: 46px 62px 1fr;
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 0 2px;
+  border-bottom: 1px dashed var(--border-soft);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.log-group:hover { background: var(--bg-2); }
+.log-count-badge {
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 11px;
+  color: #e6c07b;
+  text-align: right;
+}
+.log-span {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  padding-bottom: 3px;
+}

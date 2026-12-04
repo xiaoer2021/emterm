@@ -316,7 +316,13 @@ const MOCK = `
       configs: ['/etc/nginx/nginx.conf', '/etc/nginx/conf.d/demo.conf'], listening: ['0.0.0.0:80'],
       errorTail: '2026/12/04 09:00:01 [error] upstream timed out (110: Connection timed out)', siteCount: 12, message: '' }),
     NginxConfig: async () => 'server {\\\\n  listen 80;\\\\n  server_name demo.local;\\\\n}',
-    LogQuery: async () => ({ source: 'journalctl', total: 3, message: '', counts: { auth: 1, app: 1, service: 1 },
+    LogQuery: async () => ({ source: 'journalctl', total: 3, hours: 72, scanned: 812, message: '', counts: { auth: 1, app: 1, service: 1 },
+      summary: ['服务有 1 条启停/失败记录，最频繁的是「Started nginx.service」× 1', '登录失败 1 次（来自 192.0.2.5）', '报错 1 条，最多的是「upstream timed out (110: Connection timed out)」× 1'],
+      groups: [
+        { category: 'auth', level: 'warn', sample: 'Failed password for root from 192.0.2.5 port 51022 ssh2', count: 7, first: '12-04 09:47', last: '12-04 10:12', raw: '2026-12-04T09:47:00+0800 localhost sshd[1]: Failed password for root from 192.0.2.5 port 51022 ssh2' },
+        { category: 'app', level: 'err', sample: 'upstream timed out (110: Connection timed out)', count: 3, first: '12-04 09:50', last: '12-04 10:01', raw: '2026-12-04T09:50:00+0800 localhost nginx[2]: upstream timed out' },
+        { category: 'service', level: 'info', sample: 'Started nginx.service', count: 1, first: '12-04 09:59', last: '12-04 09:59', raw: '2026-12-04T09:59:00+0800 localhost systemd[1]: Started nginx.service' },
+      ],
       entries: [
         { time: '12-04 09:47', unit: 'sshd', level: 'warn', category: 'auth', message: 'Failed password for root from 192.0.2.5 port 51022 ssh2', raw: '2026-12-04T09:47:00+0800 localhost sshd[1]: Failed password for root from 192.0.2.5 port 51022 ssh2' },
         { time: '12-04 09:50', unit: 'nginx', level: 'err', category: 'app', message: 'upstream timed out (110: Connection timed out)', raw: '2026-12-04T09:50:00+0800 localhost nginx[2]: upstream timed out' },
@@ -701,6 +707,12 @@ report.k8sInServices = await evaluate(`document.querySelectorAll('.tools-view.ac
 // 日志
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '日志')?.click()`);
 await sleep(800);
+report.logSummary = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .log-summary-line')].map(e => e.textContent).join(' | ')`,
+);
+report.logGroups = await evaluate(`document.querySelectorAll('.tools-view.active .log-group').length`);
+await evaluate(`[...document.querySelectorAll('.tools-view.active .log-view-btn')].find(b => b.textContent === '时间线')?.click()`);
+await sleep(300);
 report.logRows = await evaluate(`document.querySelectorAll('.tools-view.active .log-row').length`);
 report.logBadges = await evaluate(
   `[...document.querySelectorAll('.tools-view.active .log-badge')].map(e => e.textContent).join(' | ')`,

@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
 // Nginx 面板：服务状态 + 配置清单（点开看内容）+ 监听端口 + 错误日志
+//
+// 配置文件不按 "只认 /etc/nginx" 来：先看 nginx -T 真正 include 了哪些文件，
+// 再用 nginx -V 里的 --conf-path / --prefix 兜底，这样装在 /usr/local、/data 下也能列出来。
 
 type NginxInfo struct {
 	Installed bool     `json:"installed"`
@@ -18,6 +20,8 @@ type NginxInfo struct {
 	TestOK    bool     `json:"testOk"`
 	TestMsg   string   `json:"testMsg"`
 	Configs   []string `json:"configs"`
+	ConfPath  string   `json:"confPath"`
+	Prefix    string   `json:"prefix"`
 	Listening []string `json:"listening"`
 	ErrorTail string   `json:"errorTail"`
 	SiteCount int      `json:"siteCount"`
@@ -29,25 +33,23 @@ echo __BIN__
 command -v nginx 2>/dev/null || true
 echo __VER__
 nginx -v 2>&1 || true
+echo __V__
+nginx -V 2>&1 || true
 echo __ACTIVE__
 systemctl is-active nginx 2>/dev/null || true
 echo __ENABLED__
 systemctl is-enabled nginx 2>/dev/null || true
 echo __TEST__
 nginx -t 2>&1 | head -n 6 || true
-echo __CONF__
-{ echo /etc/nginx/nginx.conf;
-  ls -1 /etc/nginx/conf.d/*.conf 2>/dev/null;
-  ls -1 /etc/nginx/sites-enabled/* 2>/dev/null;
-  ls -1 /etc/nginx/vhosts/*.conf 2>/dev/null;
-} | awk "!seen[\$0]++" | head -n 200
-echo __T__
-nginx -T 2>/dev/null | grep -c "^# configuration file" || true
+echo __TLIST__
+nginx -T 2>/dev/null | grep "^# configuration file " | sed "s/^# configuration file //; s/:$//" | head -n 300 || true
+echo __PROC__
+ps -eo args 2>/dev/null | grep "[n]ginx: master" | head -n 1 || true
 echo __LISTEN__
 (ss -lntp 2>/dev/null || netstat -lntp 2>/dev/null) | grep -i nginx || true
 echo __ERR__
-for f in /var/log/nginx/error.log /var/log/nginx/error_log; do
-  [ -f "$f" ] && { tail -n 25 "$f"; break; }
+for f in /var/log/nginx/error.log /var/log/nginx/error_log /usr/local/nginx/logs/error.log /data/nginx/logs/error.log; do
+  [ -f "$f" ] && { echo "## $f"; tail -n 25 "$f"; break; }
 done
 '`
 
@@ -66,32 +68,78 @@ func (a *App) NginxInfo(termID string) (NginxInfo, error) {
 	info.Version = strings.TrimSpace(sec["VER"])
 	info.Active = strings.TrimSpace(sec["ACTIVE"]) == "active"
 	info.Enabled = strings.TrimSpace(sec["ENABLED"]) == "enabled"
+
+	// nginx -V 里有编译时的真实路径
+	vOut := sec["V"]
+	if m := regexp.MustCompile(`--conf-path=(\S+)`).FindStringSubmatch(vOut); m != nil {
+		info.ConfPath = m[1]
+	}
+	if m := regexp.MustCompile(`--prefix=(\S+)`).FindStringSubmatch(vOut); m != nil {
+		info.Prefix = m[1]
+	}
+
 	testOut := strings.TrimSpace(sec["TEST"])
 	info.TestMsg = testOut
 	info.TestOK = strings.Contains(testOut, "syntax is ok") && strings.Contains(testOut, "test is successful")
-	for _, line := range strings.Split(sec["CONF"], "\n") {
+
+	// 1) nginx -T：真正被 include 的文件，跟目录无关
+	for _, line := range strings.Split(sec["TLIST"], "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" {
+		if line == "" || strings.HasPrefix(line, "nginx:") {
 			continue
 		}
-		info.Configs = append(info.Configs, line)
+		info.Configs = appendUnique(info.Configs, line)
 	}
+
+	// 2) 兜底：conf-path / prefix / 进程 -c / 常见 conf 目录
+	if len(info.Configs) == 0 {
+		var cand []string
+		if info.ConfPath != "" {
+			cand = append(cand, info.ConfPath)
+		}
+		if info.Prefix != "" {
+			cand = append(cand, info.Prefix+"/conf/nginx.conf", info.Prefix+"/nginx.conf")
+		}
+		if m := regexp.MustCompile(`-c\s+(\S+)`).FindStringSubmatch(sec["PROC"]); m != nil {
+			cand = append(cand, m[1])
+		}
+		cand = append(cand, "/etc/nginx/nginx.conf")
+
+		dirs := []string{"/etc/nginx/conf.d", "/etc/nginx/sites-enabled", "/etc/nginx/vhosts"}
+		if info.Prefix != "" {
+			dirs = append([]string{info.Prefix + "/conf", info.Prefix + "/conf/conf.d"}, dirs...)
+		}
+		quoted := make([]string, 0, len(cand))
+		for _, c := range cand {
+			quoted = append(quoted, shellQuote(c))
+		}
+		script := "sh -c 'for f in " + strings.Join(quoted, " ") + "; do [ -f \"$f\" ] && echo \"$f\"; done; "
+		for _, d := range dirs {
+			script += "ls -1 " + shellQuote(d) + "/*.conf 2>/dev/null | head -n 50; "
+		}
+		script += "'"
+		listOut, _ := e.Client.Exec(script)
+		for _, line := range strings.Split(listOut, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				info.Configs = appendUnique(info.Configs, line)
+			}
+		}
+	}
+
 	for _, line := range strings.Split(sec["LISTEN"], "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		// 只留 "地址:端口 进程" 这段有用信息
-		fields := strings.Fields(line)
-		if len(fields) >= 4 {
-			info.Listening = append(info.Listening, fields[3])
+		f := strings.Fields(line)
+		if len(f) >= 4 {
+			info.Listening = append(info.Listening, f[3])
 		} else {
 			info.Listening = append(info.Listening, line)
 		}
 	}
-	if n, err := strconv.Atoi(strings.TrimSpace(sec["T"])); err == nil {
-		info.SiteCount = n
-	}
+	info.SiteCount = len(info.Configs)
 	info.ErrorTail = strings.TrimSpace(sec["ERR"])
 	if !info.Installed {
 		info.Message = "这台机器上没有 nginx"
@@ -101,20 +149,32 @@ func (a *App) NginxInfo(termID string) (NginxInfo, error) {
 	return info, nil
 }
 
-// NginxConfig 读一个 nginx 配置文件的内容（只允许 /etc/nginx 下）。
+func appendUnique(list []string, v string) []string {
+	for _, x := range list {
+		if x == v {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
+var reConfPath = regexp.MustCompile(`^/[A-Za-z0-9._/@\-]+$`)
+
+// NginxConfig 读一个配置文件（nginx -T 列出来的路径，或 .conf / nginx* 文件）。
 func (a *App) NginxConfig(termID, path string) (string, error) {
 	e := a.entry(termID)
 	if e == nil {
 		return "", errors.New("会话已断开：重新连接后再看")
 	}
 	path = strings.TrimSpace(path)
-	if !strings.HasPrefix(path, "/etc/nginx/") || strings.Contains(path, "..") {
-		return "", errors.New("只支持读取 /etc/nginx 下的配置文件")
-	}
-	if !regexp.MustCompile(`^/etc/nginx/[A-Za-z0-9._/@\-\[\]]+$`).MatchString(path) {
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") || !reConfPath.MatchString(path) {
 		return "", errors.New("路径不合法")
 	}
-	out, err := e.Client.Exec("sh -c 'wc -c < " + shellQuote(path) + " 2>/dev/null; echo __C__; sed -n \"1,400p\" " + shellQuote(path) + " 2>&1'")
+	lower := strings.ToLower(path)
+	if !strings.HasSuffix(lower, ".conf") && !strings.Contains(lower, "nginx") {
+		return "", errors.New("只支持查看 nginx 配置文件（.conf / nginx*）")
+	}
+	out, err := e.Client.Exec("sh -c 'sed -n \"1,400p\" " + shellQuote(path) + " 2>&1'")
 	if err != nil && strings.TrimSpace(out) == "" {
 		return "", fmt.Errorf("读取失败：%v", err)
 	}
