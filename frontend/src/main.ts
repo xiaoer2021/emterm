@@ -343,11 +343,37 @@ function buildLayout(): void {
     onclick: () => toggleImmersive(),
   }, [glyphIcon('M6.5 2.5h-4v4M9.5 2.5h4v4M6.5 13.5h-4v-4M9.5 13.5h4v-4'), h('span', null, '退出沉浸式 (Esc)')]);
 
+  // 侧边栏宽度可拖拽（记住上次的宽度）
+  const savedSidebarW = Number(localStorage.getItem('emterm.sidebar.w'));
+  if (savedSidebarW >= 170 && savedSidebarW <= 560) {
+    document.documentElement.style.setProperty('--sidebar-w', `${savedSidebarW}px`);
+  }
+  const sidebarResizer = h('div', { class: 'sidebar-resizer', title: '拖动调整侧边栏宽度' });
+  sidebarResizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const startX = (e as MouseEvent).clientX;
+    const startW = sidebarEl.getBoundingClientRect().width;
+    const move = (ev: MouseEvent): void => {
+      const w = Math.min(560, Math.max(170, startW + ev.clientX - startX));
+      document.documentElement.style.setProperty('--sidebar-w', `${w}px`);
+    };
+    const up = (): void => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      document.body.classList.remove('resizing-v');
+      localStorage.setItem('emterm.sidebar.w', String(Math.round(sidebarEl.getBoundingClientRect().width)));
+    };
+    document.body.classList.add('resizing-v');
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  });
+
   app.append(
     immersiveExitBtn,
     titlebar,
     h('div', { class: 'shell' }, [
       sidebarEl,
+      sidebarResizer,
       h('main', { class: 'main' }, [
         ui.tabbar,
         h('div', { class: 'workspace' }, [ui.termArea, rail, ui.toolsHost]),

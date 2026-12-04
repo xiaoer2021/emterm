@@ -355,6 +355,32 @@ export namespace main {
 	        this.raw = source["raw"];
 	    }
 	}
+	export class LogInsight {
+	    key: string;
+	    level: string;
+	    title: string;
+	    meaning: string;
+	    advice: string;
+	    count: number;
+	    sample: string;
+	    time: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LogInsight(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.level = source["level"];
+	        this.title = source["title"];
+	        this.meaning = source["meaning"];
+	        this.advice = source["advice"];
+	        this.count = source["count"];
+	        this.sample = source["sample"];
+	        this.time = source["time"];
+	    }
+	}
 	export class LogResult {
 	    source: string;
 	    hours: number;
@@ -362,6 +388,7 @@ export namespace main {
 	    entries: LogEntry[];
 	    groups: LogGroup[];
 	    summary: string[];
+	    insights: LogInsight[];
 	    counts: Record<string, number>;
 	    total: number;
 	    message: string;
@@ -378,6 +405,7 @@ export namespace main {
 	        this.entries = this.convertValues(source["entries"], LogEntry);
 	        this.groups = this.convertValues(source["groups"], LogGroup);
 	        this.summary = source["summary"];
+	        this.insights = this.convertValues(source["insights"], LogInsight);
 	        this.counts = source["counts"];
 	        this.total = source["total"];
 	        this.message = source["message"];
@@ -505,6 +533,160 @@ export namespace main {
 	        this.method = source["method"];
 	    }
 	}
+	export class ProcInfo {
+	    pid: number;
+	    ppid: number;
+	    user: string;
+	    cpu: number;
+	    mem: number;
+	    rss: number;
+	    state: string;
+	    etimes: number;
+	    kind: string;
+	    name: string;
+	    cmd: string;
+	    exe: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProcInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pid = source["pid"];
+	        this.ppid = source["ppid"];
+	        this.user = source["user"];
+	        this.cpu = source["cpu"];
+	        this.mem = source["mem"];
+	        this.rss = source["rss"];
+	        this.state = source["state"];
+	        this.etimes = source["etimes"];
+	        this.kind = source["kind"];
+	        this.name = source["name"];
+	        this.cmd = source["cmd"];
+	        this.exe = source["exe"];
+	    }
+	}
+	export class RouteEntry {
+	    table: string;
+	    dst: string;
+	    via: string;
+	    dev: string;
+	    src: string;
+	    proto: string;
+	    scope: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RouteEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.table = source["table"];
+	        this.dst = source["dst"];
+	        this.via = source["via"];
+	        this.dev = source["dev"];
+	        this.src = source["src"];
+	        this.proto = source["proto"];
+	        this.scope = source["scope"];
+	    }
+	}
+	export class RouteRule {
+	    prio: string;
+	    from: string;
+	    to: string;
+	    table: string;
+	    mark: string;
+	    raw: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RouteRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.prio = source["prio"];
+	        this.from = source["from"];
+	        this.to = source["to"];
+	        this.table = source["table"];
+	        this.mark = source["mark"];
+	        this.raw = source["raw"];
+	    }
+	}
+	export class RouteTable {
+	    name: string;
+	    id: string;
+	    routes: RouteEntry[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RouteTable(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.id = source["id"];
+	        this.routes = this.convertValues(source["routes"], RouteEntry);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RouteInfo {
+	    tables: RouteTable[];
+	    rules: RouteRule[];
+	    persisted: boolean;
+	    hints: string[];
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RouteInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tables = this.convertValues(source["tables"], RouteTable);
+	        this.rules = this.convertValues(source["rules"], RouteRule);
+	        this.persisted = source["persisted"];
+	        this.hints = source["hints"];
+	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
 	export class ServiceStatus {
 	    name: string;
 	    state: string;

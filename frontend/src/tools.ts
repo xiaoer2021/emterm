@@ -2,16 +2,19 @@ import {
   api,
   type Container,
   type FirewallInfo,
+  type LogInsight,
   type LogResult,
   type NginxInfo,
+  type ProcInfo,
   type Route,
+  type RouteInfo,
   type SysInfo,
 } from './api';
 import { clear, h } from './dom';
 import { confirmDialog, openModal, promptText, toast } from './modal';
 import { openNginxEditor, TEMPLATES } from './nginx-editor';
 
-type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'fw' | 'logs';
+type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'proc' | 'route' | 'fw' | 'logs';
 type TabId = ViewKey | 'services';
 
 interface ToolTabMeta {
@@ -29,6 +32,8 @@ const TOOL_TABS: ToolTabMeta[] = [
   { id: 'docker', label: 'Docker', group: 'services' },
   { id: 'nginx', label: 'Nginx', group: 'services' },
   { id: 'k8s', label: 'K8s', group: 'services' },
+  { id: 'proc', label: '进程', group: 'top' },
+  { id: 'route', label: '路由', group: 'top' },
   { id: 'fw', label: '防火墙', group: 'top' },
   { id: 'logs', label: '日志', group: 'top' },
 ];
@@ -153,6 +158,8 @@ const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
   docker: '#4aa8ff',
   nginx: '#7fd88f',
   k8s: '#5b9dff',
+  proc: '#e6c07b',
+  route: '#7fd88f',
   fw: '#f07178',
   logs: '#e6c07b',
 };
@@ -279,6 +286,8 @@ export class ToolsPanel {
       docker: this.makeView('docker', this.dockerCards()),
       nginx: this.makeView('nginx', this.nginxCards()),
       k8s: this.makeView('k8s', this.k8sCards()),
+      proc: this.buildProc(),
+      route: this.buildRoute(),
       fw: this.buildFw(),
       logs: this.buildLogs(),
     };
@@ -425,6 +434,8 @@ export class ToolsPanel {
     if (id === 'nginx' && Date.now() - this.ngxAt > 15000) void this.loadNginx();
     if (id === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
     if (id === 'fw' && Date.now() - this.fwAt > 5000) void this.loadFw();
+    if (id === 'proc') void this.loadProc();
+    if (id === 'route') void this.loadRoute();
     if (id === 'logs' && Date.now() - this.logAt > 5000) void this.loadLogs();
   }
 
@@ -440,6 +451,18 @@ export class ToolsPanel {
         const meta = TOOL_TABS.find((t) => t.id === item.id);
         const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
         cb.checked = !item.hidden;
+        const shift = (delta: number): void => {
+          const same = this.layout.filter((x) => x.group === item.group);
+          const at = same.indexOf(item);
+          const swap = same[at + delta];
+          if (!swap) return;
+          const i = this.layout.indexOf(item);
+          const j = this.layout.indexOf(swap);
+          this.layout[i] = swap;
+          this.layout[j] = item;
+          this.persistLayout();
+          render();
+        };
         const row = h('div', {
           class: `tl-row${item.hidden ? ' off' : ''}`,
           draggable: 'true',
@@ -449,6 +472,18 @@ export class ToolsPanel {
           cb,
           h('span', { class: 'tl-name' }, meta?.label ?? item.id),
           h('span', { class: 'tl-tag' }, item.group === 'services' ? '二级' : '一级'),
+          h('button', { class: 'tl-mv', title: '上移', onclick: (e: Event) => { e.stopPropagation(); shift(-1); } }, '↑'),
+          h('button', { class: 'tl-mv', title: '下移', onclick: (e: Event) => { e.stopPropagation(); shift(1); } }, '↓'),
+          h('button', {
+            class: 'tl-mv wide',
+            title: item.group === 'services' ? '提升为一级页签' : '收进「常用服务」',
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              item.group = item.group === 'services' ? 'top' : 'services';
+              this.persistLayout();
+              render();
+            },
+          }, item.group === 'services' ? '↑ 一级' : '↓ 二级'),
         ]);
         cb.addEventListener('change', () => {
           item.hidden = !cb.checked;
@@ -1232,14 +1267,7 @@ export class ToolsPanel {
         this.ngxStatus.append(h('pre', { class: 'fw-pre' }, info.testMsg));
       }
       clear(this.ngxListen);
-      this.ngxListen.append(
-        h('div', { class: 'fw-open' }, [
-          h('span', { class: 'fw-open-label' }, '监听'),
-          ...(info.listening.length
-            ? info.listening.map((x) => h('span', { class: 'fw-tag' }, x))
-            : [h('span', { class: 'fw-muted' }, '没有监听到端口')]),
-        ]),
-      );
+      this.ngxListen.append(this.portDropdown('监听端口', info.listening, undefined, '没有监听到端口'));
 
       clear(this.ngxConfigs);
       this.setText('ngxCount', String(info.configs.length));
@@ -1379,13 +1407,35 @@ export class ToolsPanel {
     const res = this.logData;
     if (!res) return;
 
-    /* 重点摘要 */
+    /* 重点摘要：按主题给结论 */
     clear(this.logSummary);
-    const summary = res.summary || [];
-    if (summary.length) {
+    const insights: LogInsight[] = res.insights || [];
+    const lvlText: Record<string, string> = { bad: '严重', warn: '注意', info: '说明', ok: '正常' };
+    if (insights.length) {
+      this.logSummary.append(
+        h('div', { class: 'log-ins-head' }, [
+          h('span', { class: 'log-ins-title' }, `这 ${res.hours || this.logHours} 小时发生了什么`),
+          h('span', { class: 'log-ins-sub' }, '按要紧程度排序，点开看细节'),
+        ]),
+        ...insights.map((it) =>
+          h('div', { class: `log-ins ${it.level}` }, [
+            h('div', { class: 'log-ins-top' }, [
+              h('span', { class: 'log-ins-dot' }),
+              h('span', { class: 'log-ins-name' }, it.title),
+              it.count > 0 ? h('span', { class: 'log-ins-count' }, `${it.count} 条`) : null,
+              it.time ? h('span', { class: 'log-ins-time' }, it.time) : null,
+              h('span', { class: 'log-ins-level' }, lvlText[it.level] || it.level),
+            ]),
+            it.meaning ? h('div', { class: 'log-ins-mean' }, it.meaning) : null,
+            it.advice ? h('div', { class: 'log-ins-advice' }, ['怎么办：', it.advice]) : null,
+            it.sample ? h('div', { class: 'log-ins-sample' }, it.sample) : null,
+          ]),
+        ),
+      );
+    } else if ((res.summary || []).length) {
       this.logSummary.append(
         h('div', { class: 'log-summary-title' }, `这 ${res.hours || this.logHours} 小时的重点`),
-        ...summary.map((s) => h('div', { class: 'log-summary-line' }, ['· ', s])),
+        ...(res.summary || []).map((s) => h('div', { class: 'log-summary-line' }, ['· ', s])),
       );
     }
 
@@ -1528,6 +1578,78 @@ export class ToolsPanel {
     await this.loadNginx();
   }
 
+  /** 容器日志：最近 100 条 / 实时 50 条 */
+  private openDockerLogs(c: Container): void {
+    let lines = 100;
+    let timer: number | null = null;
+    const out = h('pre', { class: 'fw-pre docker-log' }, '读取中…');
+    const status = h('div', { class: 'ngx-save-status' });
+
+    const load = async (): Promise<void> => {
+      const stick = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+      try {
+        const text = await api.dockerLogs(this.termId, c.id, lines);
+        out.textContent = text || '（这个容器没有日志）';
+        if (stick) out.scrollTop = out.scrollHeight;
+        clear(status);
+        status.append(h('span', { class: 'fw-muted' }, `最近 ${lines} 行 · ${new Date().toLocaleTimeString()}`));
+      } catch (e) {
+        out.textContent = String(e);
+      }
+    };
+
+    const stop = (): void => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const mk = (n: number, label: string): HTMLElement =>
+      h('button', {
+        class: `btn sm${lines === n ? ' primary' : ''}`,
+        onclick: (e: Event) => {
+          const btn = e.currentTarget as HTMLElement;
+          lines = n;
+          btn.parentElement?.querySelectorAll('.btn').forEach((b) => b.classList.remove('primary'));
+          btn.classList.add('primary');
+          stop();
+          void load();
+        },
+      }, label);
+
+    const liveBtn = h('button', {
+      class: 'btn sm',
+      onclick: () => {
+        if (timer !== null) {
+          stop();
+          liveBtn.classList.remove('primary');
+          liveBtn.textContent = '实时 50 条';
+          return;
+        }
+        lines = 50;
+        liveBtn.classList.add('primary');
+        liveBtn.textContent = '停止实时';
+        void load();
+        timer = window.setInterval(() => void load(), 2000);
+      },
+    }, '实时 50 条');
+
+    const body = h('div', { class: 'ngx-ed' }, [
+      h('div', { class: 'ngx-ed-head' }, [mk(100, '最近 100 条'), mk(300, '最近 300 条'), liveBtn]),
+      out,
+      status,
+    ]);
+    const m = openModal({
+      title: `日志 · ${c.name}`,
+      body,
+      footer: [h('button', { class: 'btn primary', onclick: () => m.close() }, '关闭')],
+      width: Math.min(1000, Math.round(window.innerWidth * 0.9)),
+      onClose: stop,
+    });
+    void load();
+  }
+
   private async dockerAct(id: string, action: 'start' | 'stop' | 'restart', label: string): Promise<void> {
     const ok = await confirmDialog(`${label}容器`, `确定要对容器 ${id.slice(0, 12)} 执行「${label}」？`, {
       okText: label,
@@ -1583,6 +1705,14 @@ export class ToolsPanel {
             h('span', { class: 'dc-name' }, c.name),
             h('span', { class: 'dc-state' }, running ? '运行中' : c.state || '已停止'),
             h('div', { class: 'spacer' }),
+            h('button', {
+              class: 'btn xs',
+              title: '看容器日志',
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                this.openDockerLogs(c);
+              },
+            }, '日志'),
             running ? actBtn('重启', 'restart') : null,
             running ? actBtn('停止', 'stop') : actBtn('启动', 'start', true),
           ]),
@@ -1605,6 +1735,314 @@ export class ToolsPanel {
         ]),
       );
     }
+  }
+
+  /* ---------- 进程 ---------- */
+
+  private procSearch!: HTMLInputElement;
+  private procList!: HTMLElement;
+  private procMsg!: HTMLElement;
+  private procData: ProcInfo[] = [];
+  private procQuery = '';
+
+  private buildProc(): HTMLElement {
+    this.procMsg = h('div', { class: 'tempty' }, '正在读取进程…');
+    this.procList = h('div', { class: 'pr-list' });
+    this.procSearch = h('input', {
+      class: 'input',
+      placeholder: '搜索：进程名 / 类型（java、python）/ 命令 / 路径',
+    }) as HTMLInputElement;
+    this.procSearch.addEventListener('input', () => {
+      this.procQuery = this.procSearch.value.trim().toLowerCase();
+      this.renderProcPanel();
+    });
+    const startBtn = h('button', {
+      class: 'btn primary sm',
+      onclick: () => this.startTask(),
+    }, '启动任务');
+
+    return this.makeView('proc', [
+      h('section', { class: 'tcard full' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('cpu'), h('span', null, '进程')]),
+          h('span', { class: 'lp-count', 'data-ref': 'procCount' }, '0'),
+          h('div', { class: 'spacer' }),
+          startBtn,
+          h('button', { class: 'btn sm', onclick: () => void this.loadProc() }, '刷新'),
+        ]),
+        this.procSearch,
+        this.procMsg,
+        this.procList,
+      ]),
+    ]);
+  }
+
+  async loadProc(): Promise<void> {
+    clear(this.procMsg);
+    this.procMsg.style.display = '';
+    this.procMsg.append(h('div', { class: 'pr-loading' }, [h('div', { class: 'spinner' }), h('span', null, '正在读取进程…')]));
+    try {
+      this.procData = await api.procList(this.termId);
+      this.procMsg.style.display = 'none';
+      this.renderProcPanel();
+    } catch (e) {
+      clear(this.procMsg);
+      this.procMsg.append(String(e));
+    }
+  }
+
+  private renderProcPanel(): void {
+    const q = this.procQuery;
+    const list = this.procData
+      .filter((p) => {
+        if (!q) return true;
+        const hay = `${p.name} ${p.kind} ${p.cmd} ${p.exe} ${p.user} ${p.pid}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .sort((a, b) => b.cpu - a.cpu || b.mem - a.mem)
+      .slice(0, 200);
+
+    this.setText('procCount', String(this.procData.length));
+    clear(this.procList);
+    if (!list.length) {
+      this.procList.append(h('div', { class: 'tempty' }, q ? '没有匹配的进程' : '没有读到进程'));
+      return;
+    }
+
+    for (const p of list) {
+      const up = p.etimes < 60 ? `${p.etimes}秒` : p.etimes < 3600 ? `${Math.round(p.etimes / 60)}分` : p.etimes < 86400 ? `${Math.round(p.etimes / 3600)}小时` : `${Math.round(p.etimes / 86400)}天`;
+      const row = h('div', { class: 'pr-row' }, [
+        h('div', { class: 'pr-top' }, [
+          h('span', { class: 'pr-name' }, p.name),
+          h('span', { class: 'pr-kind' }, p.kind),
+          h('div', { class: 'spacer' }),
+          h('button', {
+            class: 'btn xs',
+            title: '先发 SIGTERM，让它自己收尾',
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              void this.killProc(p, false);
+            },
+          }, '结束'),
+          h('button', {
+            class: 'btn xs danger',
+            title: 'SIGKILL，强制终止',
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              void this.killProc(p, true);
+            },
+          }, '强制'),
+        ]),
+        h('div', { class: 'pr-meta' }, [
+          h('span', null, `PID ${p.pid}`),
+          h('span', null, p.user),
+          h('span', null, `${p.cpu.toFixed(1)}% CPU`),
+          h('span', null, `${p.mem.toFixed(1)}% MEM`),
+          h('span', null, `已运行 ${up}`),
+        ]),
+        h('div', { class: 'pr-cmd', title: p.cmd }, p.cmd),
+        p.exe ? h('div', { class: 'pr-exe' }, p.exe) : null,
+      ]);
+      this.procList.append(row);
+    }
+  }
+
+  private async killProc(p: ProcInfo, force: boolean): Promise<void> {
+    if (!force) {
+      const ok = await confirmDialog(
+        `结束进程 ${p.name}`,
+        `PID ${p.pid}（${p.kind}）\n\n会先发 SIGTERM，让程序自己保存数据再退出；如果 6 秒内没退出，会再来问你要不要强制结束。`,
+        { okText: '安全结束', danger: true },
+      );
+      if (!ok) return;
+    } else {
+      const ok = await confirmDialog(
+        `强制结束 ${p.name}`,
+        `PID ${p.pid} 会被 SIGKILL 直接杀掉，来不及保存数据（数据库/写文件可能损坏）。确定？`,
+        { okText: '强制结束', danger: true },
+      );
+      if (!ok) return;
+    }
+    try {
+      const res = await api.procKill(this.termId, p.pid, force);
+      if (res === 'ALIVE') {
+        toast('进程没有响应 SIGTERM，还在运行', 'error', 6000);
+        await this.killProc(p, true);
+        return;
+      }
+      toast(res, 'ok', 5000);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadProc();
+  }
+
+  private startTask(): void {
+    void (async () => {
+      const cmd = await promptText('后台启动命令', '要启动的命令', '', 'nohup java -jar /opt/app/app.jar --spring.profiles.active=prod');
+      if (!cmd) return;
+      try {
+        const res = await api.procStart(this.termId, cmd);
+        toast(res, 'ok', 6000);
+      } catch (e) {
+        toast(String(e), 'error', 8000);
+      }
+      window.setTimeout(() => void this.loadProc(), 1200);
+    })();
+  }
+
+  /* ---------- 路由 ---------- */
+
+  private routeMsg!: HTMLElement;
+  private routeBody!: HTMLElement;
+
+  private buildRoute(): HTMLElement {
+    this.routeMsg = h('div', { class: 'tempty' }, '正在读取路由…');
+    this.routeBody = h('div', { class: 'route-body' });
+    return this.makeView('route', [
+      h('section', { class: 'tcard full' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('net'), h('span', null, '路由表与策略')]),
+          h('div', { class: 'spacer' }),
+          h('button', { class: 'btn sm', onclick: () => this.newRoute() }, '新建路由'),
+          h('button', { class: 'btn sm', onclick: () => this.newRule() }, '新建策略'),
+          h('button', { class: 'btn sm', onclick: () => void this.loadRoute() }, '刷新'),
+        ]),
+        this.routeMsg,
+        this.routeBody,
+      ]),
+    ]);
+  }
+
+  async loadRoute(): Promise<void> {
+    clear(this.routeMsg);
+    this.routeMsg.style.display = '';
+    this.routeMsg.append(h('div', { class: 'pr-loading' }, [h('div', { class: 'spinner' }), h('span', null, '正在读取路由…')]));
+    try {
+      const info = await api.routeInfo(this.termId);
+      this.routeMsg.style.display = 'none';
+      this.renderRoute(info);
+    } catch (e) {
+      clear(this.routeMsg);
+      this.routeMsg.append(String(e));
+    }
+  }
+
+  private renderRoute(info: RouteInfo): void {
+    clear(this.routeBody);
+
+    this.routeBody.append(
+      h('div', { class: `route-flag ${info.persisted ? 'ok' : 'warn'}` }, [
+        h('span', { class: 'route-flag-dot' }),
+        h('span', null, info.persisted
+          ? '这些路由有开机持久化配置（重启后还在）'
+          : '注意：没找到开机持久化配置——现在加的路由重启后会丢'),
+      ]),
+      ...(info.hints || []).map((t) => h('div', { class: 'route-hint' }, t)),
+    );
+
+    // 策略
+    this.routeBody.append(h('div', { class: 'route-sec' }, `路由策略（ip rule）· ${info.rules.length} 条`));
+    if (!info.rules.length) {
+      this.routeBody.append(h('div', { class: 'tempty' }, '没有策略（只有默认的 local/main/default）'));
+    }
+    for (const r of info.rules) {
+      this.routeBody.append(
+        h('div', { class: 'route-row' }, [
+          h('span', { class: 'route-prio' }, r.prio || '—'),
+          h('span', { class: 'route-raw' }, r.raw),
+          h('div', { class: 'spacer' }),
+          h('button', {
+            class: 'btn xs',
+            onclick: async () => {
+              const ok = await confirmDialog('删除策略', `删除这条策略？\n\n${r.raw}`, { okText: '删除', danger: true });
+              if (!ok) return;
+              try {
+                toast(await api.ruleDel(this.termId, r.from, r.table, r.prio), 'ok', 5000);
+              } catch (e) {
+                toast(String(e), 'error', 8000);
+              }
+              await this.loadRoute();
+            },
+          }, '删除'),
+        ]),
+      );
+    }
+
+    // 路由表
+    for (const t of info.tables) {
+      this.routeBody.append(h('div', { class: 'route-sec' }, `路由表 ${t.name} · ${t.routes.length} 条`));
+      for (const rt of t.routes) {
+        this.routeBody.append(
+          h('div', { class: 'route-row' }, [
+            h('span', { class: 'route-dst' }, rt.dst),
+            h('span', { class: 'route-via' }, rt.via ? `via ${rt.via}` : '直连'),
+            rt.dev ? h('span', { class: 'route-dev' }, rt.dev) : null,
+            h('div', { class: 'spacer' }),
+            h('button', {
+              class: 'btn xs',
+              onclick: async () => {
+                const ok = await confirmDialog('删除路由', `删除 ${rt.dst}${rt.via ? ` via ${rt.via}` : ''}？`, { okText: '删除', danger: true });
+                if (!ok) return;
+                try {
+                  toast(await api.routeDel(this.termId, rt.dst, rt.via, rt.dev, rt.table), 'ok', 5000);
+                } catch (e) {
+                  toast(String(e), 'error', 8000);
+                }
+                await this.loadRoute();
+              },
+            }, '删除'),
+          ]),
+        );
+      }
+    }
+  }
+
+  private routeForm(title: string, fields: Array<{ key: string; label: string; placeholder: string; value?: string }>, onOk: (v: Record<string, string>) => Promise<string>): void {
+    const inputs: Record<string, HTMLInputElement> = {};
+    const body = h('div', { class: 'ngx-new' }, fields.map((f) => {
+      const inp = h('input', { class: 'input', placeholder: f.placeholder, value: f.value || '' }) as HTMLInputElement;
+      inputs[f.key] = inp;
+      return h('label', { class: 'field' }, [h('span', null, f.label), inp]);
+    }));
+    const status = h('div', { class: 'ngx-save-status' });
+    const cancel = h('button', { class: 'btn', onclick: () => m.close() }, '取消');
+    const ok = h('button', { class: 'btn primary' }, '确定');
+    const m = openModal({ title, body: h('div', null, [body, status]), footer: [cancel, ok], width: 520 });
+    ok.addEventListener('click', () => {
+      void (async () => {
+        ok.disabled = true;
+        try {
+          const v: Record<string, string> = {};
+          for (const [k, el] of Object.entries(inputs)) v[k] = el.value.trim();
+          toast(await onOk(v), 'ok', 6000);
+          m.close();
+          await this.loadRoute();
+        } catch (e) {
+          clear(status);
+          status.append(h('div', { class: 'ngx-save-fail' }, String(e)));
+        } finally {
+          ok.disabled = false;
+        }
+      })();
+    });
+  }
+
+  private newRoute(): void {
+    this.routeForm('新建路由', [
+      { key: 'dst', label: '目标网段', placeholder: '10.0.0.0/24 或 default' },
+      { key: 'via', label: '网关（下一跳）', placeholder: '10.0.0.1' },
+      { key: 'dev', label: '网卡（可选）', placeholder: 'eth0' },
+      { key: 'table', label: '路由表（可选）', placeholder: 'main 或 100' },
+    ], (v) => api.routeAdd(this.termId, v.dst, v.via, v.dev, v.table));
+  }
+
+  private newRule(): void {
+    this.routeForm('新建路由策略', [
+      { key: 'from', label: '来源地址（留空表示所有）', placeholder: '192.168.20.0/24' },
+      { key: 'table', label: '查哪张路由表', placeholder: '100 或表名' },
+      { key: 'prio', label: '优先级（可选，越小越先）', placeholder: '1000' },
+    ], (v) => api.ruleAdd(this.termId, v.from, v.table, v.prio));
   }
 
   /* ---------- 防火墙 ---------- */
@@ -1854,9 +2292,66 @@ export class ToolsPanel {
     ]);
   }
 
+  /** 端口列表：收起时只显示数量，展开后有搜索 + 每条可删除 */
+  private portDropdown(label: string, items: string[], onRemove?: (x: string) => void, emptyText = '无'): HTMLElement {
+    const count = h('span', { class: 'pd-count' }, `${items.length} 个`);
+    const caret = h('span', { class: 'pd-caret' }, '▾');
+    const search = h('input', { class: 'input pd-search', placeholder: '搜索端口…' }) as HTMLInputElement;
+    const list = h('div', { class: 'pd-list' });
+    const body = h('div', { class: 'pd-body' }, [search, list]);
+    body.style.display = 'none';
+
+    const render = (): void => {
+      const q = search.value.trim();
+      const shown = q ? items.filter((x) => x.includes(q)) : items;
+      clear(list);
+      if (!shown.length) {
+        list.append(h('div', { class: 'pd-empty' }, items.length ? '没有匹配' : emptyText));
+        return;
+      }
+      for (const x of shown) {
+        list.append(
+          h('div', { class: 'pd-row' }, [
+            h('span', { class: 'pd-val' }, x),
+            onRemove
+              ? h('button', {
+                  class: 'btn xs danger',
+                  title: '撤销这一条',
+                  onclick: (e: Event) => {
+                    e.stopPropagation();
+                    onRemove(x);
+                  },
+                }, '删除')
+              : null,
+          ]),
+        );
+      }
+    };
+
+    const head = h('button', {
+      class: 'pd-head',
+      onclick: () => {
+        const closed = body.style.display === 'none';
+        body.style.display = closed ? '' : 'none';
+        caret.textContent = closed ? '▴' : '▾';
+        if (closed) {
+          render();
+          search.focus();
+        }
+      },
+    }, [
+      h('span', { class: 'pd-label' }, label),
+      count,
+      caret,
+    ]);
+    search.addEventListener('input', render);
+    render();
+    return h('div', { class: 'pd' }, [head, body]);
+  }
+
   /** 已有的放行服务 / 端口（都能单条撤销） */
   private fwOpenLists(info: FirewallInfo): HTMLElement {
-    const row = (label: string, items: string[], onRemove?: (x: string) => void): HTMLElement =>
+    const svcRow = (label: string, items: string[], onRemove?: (x: string) => void): HTMLElement =>
       h('div', { class: 'fw-open' }, [
         h('span', { class: 'fw-open-label' }, label),
         ...(items.length
@@ -1876,9 +2371,9 @@ export class ToolsPanel {
       ]);
 
     return h('div', { class: 'fw-open-lists' }, [
-      row('端口', info.ports, (x) => void this.fwPortAction(true, x)),
-      row('服务', info.services, (x) => void this.fwServiceAction(x, true)),
-      info.richRules.length ? row('rich', info.richRules) : h('span', { class: 'fw-muted hidden' }, ''),
+      this.portDropdown('放行的端口', info.ports, (x) => void this.fwPortAction(true, x), '还没有单独放行的端口'),
+      svcRow('服务', info.services, (x) => void this.fwServiceAction(x, true)),
+      info.richRules.length ? svcRow('rich', info.richRules) : h('span', { class: 'fw-muted hidden' }, ''),
     ]);
   }
 

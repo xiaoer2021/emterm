@@ -5380,3 +5380,231 @@ select option {
   font-size: 11px;
   color: var(--text-dim);
 }
+
+/* ---------- 排序设置的移动按钮 ---------- */
+.tl-mv {
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--text-dim);
+  border-radius: 6px;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  cursor: pointer;
+}
+.tl-mv:hover { color: var(--text); border-color: var(--accent); }
+.tl-mv.wide { padding: 3px 7px; font-size: 10px; }
+
+/* ---------- 进程面板 ---------- */
+.proc-list { display: flex; flex-direction: column; gap: 6px; max-height: 62vh; overflow: auto; }
+.proc-row {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-2);
+}
+.proc-row:hover { border-color: var(--border-strong, #3a4254); }
+.proc-top { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.proc-name { font-weight: 600; color: var(--text); }
+.proc-kind {
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.proc-pid, .proc-user { font-size: 10.5px; color: var(--text-dim); font-family: var(--mono, monospace); }
+.proc-metric { font-size: 10.5px; color: var(--text-dim); }
+.proc-up { font-size: 10.5px; color: var(--text-dim); }
+.proc-cmd {
+  margin-top: 4px;
+  font-family: var(--mono, monospace);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proc-exe { font-size: 10px; color: var(--text-dim); opacity: 0.75; }
+.proc-loading { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-dim); }
+.btn.xs { padding: 2px 7px; font-size: 10.5px; height: 22px; }
+
+/* ---------- 路由面板 ---------- */
+.route-body { display: flex; flex-direction: column; gap: 6px; }
+.route-flag {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 11.5px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+}
+.route-flag.ok { color: #7fd88f; }
+.route-flag.warn { color: #e6c07b; }
+.route-flag-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.route-hint { font-size: 10.5px; color: var(--text-dim); padding-left: 14px; }
+.route-sec {
+  margin-top: 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.route-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 11.5px;
+}
+.route-prio { font-family: var(--mono, monospace); color: var(--accent); width: 34px; }
+.route-raw { font-family: var(--mono, monospace); font-size: 10.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; }
+.route-dst { font-family: var(--mono, monospace); color: var(--text); min-width: 120px; }
+.route-via { font-size: 10.5px; color: var(--text-dim); }
+.route-dev { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--bg-3); color: var(--text-dim); }
+
+/* ---------- 日志结论卡 ---------- */
+.log-ins-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.log-ins-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.log-ins-sub { font-size: 10.5px; color: var(--text-dim); }
+.log-ins {
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-dim);
+  border-radius: 9px;
+  background: var(--bg-2);
+  margin-bottom: 6px;
+}
+.log-ins.bad { border-left-color: #f07178; }
+.log-ins.warn { border-left-color: #e6c07b; }
+.log-ins.info { border-left-color: #5b9dff; }
+.log-ins.ok { border-left-color: #7fd88f; }
+.log-ins-top { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.log-ins-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); flex: none; }
+.log-ins.bad .log-ins-dot { background: #f07178; }
+.log-ins.warn .log-ins-dot { background: #e6c07b; }
+.log-ins.info .log-ins-dot { background: #5b9dff; }
+.log-ins.ok .log-ins-dot { background: #7fd88f; }
+.log-ins-name { font-weight: 600; color: var(--text); flex: 1; }
+.log-ins-count { font-size: 10.5px; color: var(--text-dim); }
+.log-ins-time { font-size: 10px; color: var(--text-dim); font-family: var(--mono, monospace); }
+.log-ins-level { font-size: 9.5px; padding: 1px 6px; border-radius: 999px; background: var(--bg-3); color: var(--text-dim); }
+.log-ins-mean { margin-top: 5px; font-size: 11px; color: var(--text-dim); line-height: 1.6; }
+.log-ins-advice { margin-top: 4px; font-size: 11px; color: var(--accent); line-height: 1.6; }
+.log-ins-sample {
+  margin-top: 5px;
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  color: var(--text-dim);
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.docker-log { max-height: 60vh; overflow: auto; }
+
+/* ---------- 侧边栏拖拽调宽 ---------- */
+.sidebar-resizer {
+  width: 5px;
+  margin-left: -3px;
+  flex: none;
+  cursor: col-resize;
+  position: relative;
+  z-index: 8;
+  background: transparent;
+  transition: background 0.15s;
+}
+.sidebar-resizer:hover,
+body.resizing-v .sidebar-resizer {
+  background: var(--accent);
+}
+body.resizing-v {
+  cursor: col-resize;
+  user-select: none;
+}
+body.resizing-v .sidebar,
+body.resizing-v .main {
+  pointer-events: none;
+}
+.sidebar,
+.sidebar * {
+  min-width: 0;
+}
+
+/* ---------- 端口下拉列表（防火墙 / nginx 监听） ---------- */
+.pd { border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2); overflow: hidden; }
+.pd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.pd-head:hover { background: var(--bg-3); color: var(--text); }
+.pd-label { flex: 1; }
+.pd-count {
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--text-dim);
+}
+.pd-caret { font-size: 10px; color: var(--text-dim); }
+.pd-body { padding: 4px 8px 8px; border-top: 1px solid var(--border); }
+.pd-search { width: 100%; height: 26px; font-size: 11px; margin-bottom: 6px; }
+.pd-list { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow: auto; }
+.pd-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-3);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+}
+.pd-val { flex: 1; color: var(--text); }
+.pd-empty { padding: 8px; text-align: center; font-size: 10.5px; color: var(--text-dim); }
+
+/* ---------- 进程面板（独立命名，避免和综合页冲突） ---------- */
+.pr-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow: auto; }
+.pr-row { padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-2); }
+.pr-row:hover { border-color: var(--border-strong, #3a4254); }
+.pr-top { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.pr-name { font-weight: 600; color: var(--text); }
+.pr-kind { font-size: 9.5px; padding: 1px 6px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.pr-pid, .pr-user { font-size: 10.5px; color: var(--text-dim); font-family: var(--mono, monospace); }
+.pr-metric, .pr-up { font-size: 10.5px; color: var(--text-dim); }
+.pr-cmd {
+  margin-top: 4px;
+  font-family: var(--mono, monospace);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pr-exe { font-size: 10px; color: var(--text-dim); opacity: 0.75; }
+.pr-loading { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-dim); }
+
+/* 进程行改为多行，窄面板也不挤 */
+.pr-top { flex-wrap: nowrap; }
+.pr-name { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 3px; font-size: 10.5px; color: var(--text-dim); }
+.pr-meta span { font-family: var(--mono, monospace); }
+.pr-top .btn { flex: none; }
+.pr-row { overflow: hidden; }
+
+/* 页签一行放不下时横向滚动，不要换行 */
+.tools-tabs { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.tools-tabs::-webkit-scrollbar { display: none; }
+.tools-tab { flex: none; }
+.route-sec { text-transform: none; letter-spacing: 0.02em; font-size: 11px; }
+.tools-view .tcard > .pd { margin-top: 4px; }

@@ -184,6 +184,68 @@ export interface NginxSaveResult {
   backup: string;
 }
 
+/** 一条进程 */
+export interface ProcInfo {
+  pid: number;
+  ppid: number;
+  user: string;
+  cpu: number;
+  mem: number;
+  rss: number;
+  state: string;
+  etimes: number;
+  kind: string;
+  name: string;
+  cmd: string;
+  exe: string;
+}
+
+/** 路由表 / 策略 */
+export interface RouteEntry {
+  table: string;
+  dst: string;
+  via: string;
+  dev: string;
+  src: string;
+  proto: string;
+  scope: string;
+}
+
+export interface RouteRule {
+  prio: string;
+  from: string;
+  to: string;
+  table: string;
+  mark: string;
+  raw: string;
+}
+
+export interface RouteTable {
+  name: string;
+  id: string;
+  routes: RouteEntry[];
+}
+
+export interface RouteInfo {
+  tables: RouteTable[];
+  rules: RouteRule[];
+  persisted: boolean;
+  hints: string[];
+  message: string;
+}
+
+/** 一条人话结论 */
+export interface LogInsight {
+  key: string;
+  level: 'bad' | 'warn' | 'info' | 'ok';
+  title: string;
+  meaning: string;
+  advice: string;
+  count: number;
+  sample: string;
+  time: string;
+}
+
 /** 一条分类后的系统日志 */
 export interface LogEntry {
   time: string;
@@ -201,6 +263,7 @@ export interface LogResult {
   entries: LogEntry[];
   groups: LogGroup[];
   summary: string[];
+  insights: LogInsight[];
   counts: Record<string, number>;
   total: number;
   message: string;
@@ -532,6 +595,19 @@ export const api = {
   dockerService: (termId: string, action: string) => app().DockerService(termId, action) as Promise<string>,
   dockerContainer: (termId: string, id: string, action: string) =>
     app().DockerContainer(termId, id, action) as Promise<string>,
+  dockerLogs: (termId: string, id: string, lines: number) => app().DockerLogs(termId, id, lines) as Promise<string>,
+  procList: (termId: string) => app().ProcList(termId) as Promise<ProcInfo[]>,
+  procKill: (termId: string, pid: number, force: boolean) => app().ProcKill(termId, String(pid), force) as Promise<string>,
+  procStart: (termId: string, cmd: string) => app().ProcStart(termId, cmd) as Promise<string>,
+  routeInfo: (termId: string) => app().RouteInfo(termId) as Promise<RouteInfo>,
+  routeAdd: (termId: string, dst: string, via: string, dev: string, table: string) =>
+    app().RouteAdd(termId, dst, via, dev, table) as Promise<string>,
+  routeDel: (termId: string, dst: string, via: string, dev: string, table: string) =>
+    app().RouteDel(termId, dst, via, dev, table) as Promise<string>,
+  ruleAdd: (termId: string, from: string, table: string, prio: string) =>
+    app().RuleAdd(termId, from, table, prio) as Promise<string>,
+  ruleDel: (termId: string, from: string, table: string, prio: string) =>
+    app().RuleDel(termId, from, table, prio) as Promise<string>,
   logQuery: (termId: string, hours: number) => app().LogQuery(termId, hours) as Promise<LogResult>,
   logTail: (termId: string, target: string, lines: number) =>
     app().LogTail(termId, target, lines) as Promise<string>,

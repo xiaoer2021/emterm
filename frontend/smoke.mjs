@@ -323,8 +323,42 @@ const MOCK = `
     NginxAction: async () => 'nginx: configuration file test is successful',
     DockerService: async () => '',
     DockerContainer: async () => 'ok',
+    DockerLogs: async () => '2026-12-04T13:18:02Z  [INFO] started\\n2026-12-04T13:18:03Z  [WARN] upstream slow',
+    ProcList: async () => ([
+      { pid: 8123, ppid: 1, user: 'root', cpu: 32.4, mem: 18.2, rss: 1288490188, state: 'S', etimes: 90210, kind: 'java', name: 'dsh-8080.jar', cmd: 'java -jar /opt/apps/dsh/dsh-8080.jar --spring.profiles.active=prod', exe: '/usr/lib/jvm/java-17/bin/java' },
+      { pid: 2211, ppid: 1, user: 'www', cpu: 4.1, mem: 2.3, rss: 201326592, state: 'S', etimes: 3600, kind: 'python', name: 'collector.py', cmd: 'python3 /opt/scripts/collector.py', exe: '/usr/bin/python3' },
+      { pid: 990, ppid: 1, user: 'root', cpu: 0.2, mem: 0.4, rss: 31457280, state: 'S', etimes: 7200, kind: 'nginx', name: 'nginx', cmd: 'nginx: worker process', exe: '/usr/sbin/nginx' },
+    ]),
+    ProcKill: async () => '已安全退出（SIGTERM）',
+    ProcStart: async () => '已在后台启动，PID 9911',
+    RouteInfo: async () => ({
+      persisted: false,
+      hints: ['没找到开机持久化配置：现在这些路由/策略是运行时的，重启后会丢失'],
+      tables: [
+        { name: 'main', id: 'main', routes: [
+          { table: 'main', dst: 'default', via: '192.168.20.1', dev: 'eth0', proto: 'dhcp', scope: 'global', src: '' },
+          { table: 'main', dst: '192.168.20.0/24', via: '', dev: 'eth0', proto: 'kernel', scope: 'link', src: '' },
+        ] },
+        { name: '100', id: '100', routes: [
+          { table: '100', dst: '10.8.0.0/24', via: '192.168.20.254', dev: 'eth0', proto: 'static', scope: 'global', src: '' },
+        ] },
+      ],
+      rules: [
+        { prio: '0', from: 'all', to: '', table: 'local', mark: '', raw: '0: from all lookup local' },
+        { prio: '32765', from: '192.168.20.0/24', to: '', table: '100', mark: '', raw: '32765: from 192.168.20.0/24 lookup 100' },
+      ],
+    }),
+    RouteAdd: async () => '已添加',
+    RouteDel: async () => '已删除',
+    RuleAdd: async () => '已添加策略',
+    RuleDel: async () => '已删除策略',
     LogQuery: async () => ({ source: 'journalctl', total: 3, hours: 72, scanned: 812, message: '', counts: { auth: 1, app: 1, service: 1 },
       summary: ['服务有 1 条启停/失败记录，最频繁的是「Started nginx.service」× 1', '登录失败 1 次（来自 192.0.2.5）', '报错 1 条，最多的是「upstream timed out (110: Connection timed out)」× 1'],
+      insights: [
+        { key: 'auth-fail', level: 'warn', title: '有登录失败记录', count: 1, meaning: '有人用错密码或脚本配错账号登录过。', advice: '确认是不是你自己/自动化脚本；不是就改密码。', sample: 'Failed password for root from 192.0.2.5', time: '12-04 13:00' },
+        { key: 'session', level: 'info', title: '会话开启很频繁（一般是你自己或脚本）', count: 708, meaning: 'systemd-logind 记录到大量 session 开启，SSH 登录、cron、CI 拉起的 shell 都会产生这种记录，本身不是故障。', advice: '如果不是你在操作，查一下定时任务（crontab -l）和监控探活。', sample: 'Started Session 11130 of User root.', time: '12-04 14:09' },
+        { key: 'app', level: 'warn', title: '应用报错（最多的一类）', count: 40, meaning: '日志里出现 error/failed/exception，数量最多的是下面这条。', advice: '点开下面「按问题归纳」看同一条报错的次数和跨度。', sample: 'upstream timed out (110: Connection timed out)', time: '12-04 13:18' },
+      ],
       groups: [
         { category: 'auth', level: 'warn', sample: 'Failed password for root from 192.0.2.5 port 51022 ssh2', count: 7, first: '12-04 09:47', last: '12-04 10:12', raw: '2026-12-04T09:47:00+0800 localhost sshd[1]: Failed password for root from 192.0.2.5 port 51022 ssh2' },
         { category: 'app', level: 'err', sample: 'upstream timed out (110: Connection timed out)', count: 3, first: '12-04 09:50', last: '12-04 10:01', raw: '2026-12-04T09:50:00+0800 localhost nginx[2]: upstream timed out' },
@@ -755,9 +789,24 @@ await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.t
 await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '完成')?.click()`);
 await sleep(300);
 
+// 进程 / 路由
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '进程')?.click()`);
+await sleep(700);
+report.procRows = await evaluate(`document.querySelectorAll('.tools-view.active .pr-row').length`);
+report.procFirst = await evaluate(`document.querySelector('.tools-view.active .pr-name')?.textContent || ''`);
+await shot('ui-34-proc.png');
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '路由')?.click()`);
+await sleep(700);
+report.routeRows = await evaluate(`document.querySelectorAll('.tools-view.active .route-row').length`);
+report.routeFlag = await evaluate(`document.querySelector('.tools-view.active .route-flag')?.textContent || ''`);
+await shot('ui-35-route.png');
+
 // 日志
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '日志')?.click()`);
 await sleep(800);
+report.logInsights = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .log-ins')].map(e => e.querySelector('.log-ins-name')?.textContent + '｜' + (e.querySelector('.log-ins-advice')?.textContent || '')).join(' || ')`,
+);
 report.logSummary = await evaluate(
   `[...document.querySelectorAll('.tools-view.active .log-summary-line')].map(e => e.textContent).join(' | ')`,
 );

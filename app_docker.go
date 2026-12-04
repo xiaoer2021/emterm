@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -27,6 +28,27 @@ func (a *App) DockerService(termID, action string) (string, error) {
 		return "", fmt.Errorf("执行失败：%v", err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// DockerLogs 看容器日志：最近 N 行（--timestamps 方便对时间）。
+func (a *App) DockerLogs(termID, id string, lines int) (string, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return "", errors.New("会话已断开：重新连接后再试")
+	}
+	id = strings.TrimSpace(id)
+	if !reContainerID.MatchString(id) {
+		return "", errors.New("容器 ID 不合法")
+	}
+	if lines <= 0 || lines > 2000 {
+		lines = 100
+	}
+	out, err := e.Client.Exec("sh -c " + shellQuote(
+		"docker logs --tail "+strconv.Itoa(lines)+" --timestamps "+id+" 2>&1"))
+	if err != nil && strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("读取日志失败：%v", err)
+	}
+	return out, nil
 }
 
 // DockerContainer 对单个容器执行 start / stop / restart。

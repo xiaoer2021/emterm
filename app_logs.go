@@ -38,16 +38,29 @@ type LogGroup struct {
 	Raw      string `json:"raw"`
 }
 
+// LogInsight 一条"人话结论"：主题 + 影响 + 建议。
+type LogInsight struct {
+	Key     string `json:"key"`
+	Level   string `json:"level"` // bad | warn | info | ok
+	Title   string `json:"title"`
+	Meaning string `json:"meaning"`
+	Advice  string `json:"advice"`
+	Count   int    `json:"count"`
+	Sample  string `json:"sample"`
+	Time    string `json:"time"`
+}
+
 type LogResult struct {
-	Source  string         `json:"source"`
-	Hours   int            `json:"hours"`
-	Scanned int            `json:"scanned"`
-	Entries []LogEntry     `json:"entries"`
-	Groups  []LogGroup     `json:"groups"`
-	Summary []string       `json:"summary"`
-	Counts  map[string]int `json:"counts"`
-	Total   int            `json:"total"`
-	Message string         `json:"message"`
+	Source   string         `json:"source"`
+	Hours    int            `json:"hours"`
+	Scanned  int            `json:"scanned"`
+	Entries  []LogEntry     `json:"entries"`
+	Groups   []LogGroup     `json:"groups"`
+	Summary  []string       `json:"summary"`
+	Insights []LogInsight   `json:"insights"`
+	Counts   map[string]int `json:"counts"`
+	Total    int            `json:"total"`
+	Message  string         `json:"message"`
 }
 
 var logRules = []struct {
@@ -199,17 +212,20 @@ fi
 	res.Total = len(tl)
 
 	res.Summary = buildSummary(res)
+	res.Insights = buildInsights(res)
 	if res.Scanned == 0 {
 		res.Message = "这段时间 journal 里没有读数（可能没启 journald）"
 	}
 	return res, nil
 }
 
-// buildSummary 把分类计数变成几句人话。
-func buildSummary(res LogResult) []string {
-	var out []string
+// buildInsights 把日志归纳成"主题 + 是否要紧 + 怎么办"，让人一眼看懂。
+func buildInsights(res LogResult) []LogInsight {
+	var out []LogInsight
 	c := res.Counts
-	pick := func(cat string) (LogGroup, bool) {
+	add := func(i LogInsight) { out = append(out, i) }
+
+	firstOf := func(cat string) (LogGroup, bool) {
 		for _, g := range res.Groups {
 			if g.Category == cat {
 				return g, true
@@ -217,58 +233,168 @@ func buildSummary(res LogResult) []string {
 		}
 		return LogGroup{}, false
 	}
-
-	if g, ok := pick("reboot"); ok {
-		out = append(out, fmt.Sprintf("系统重启过 %d 次（最近 %s）", g.Count, g.Last))
-	}
-	if n := c["service"]; n > 0 {
-		if g, ok := pick("service"); ok {
-			out = append(out, fmt.Sprintf("服务有 %d 条启停/失败记录，最频繁的是「%s」× %d（最近 %s）", n, trimMsg(g.Sample, 46), g.Count, g.Last))
-		}
-	}
-	if n := c["auth"]; n > 0 {
-		fails := 0
-		ips := map[string]bool{}
+	countPhrase := func(re *regexp.Regexp) (int, string, string) {
+		n := 0
+		sample, last := "", ""
 		for _, e := range res.Entries {
-			if e.Category != "auth" {
-				continue
-			}
-			if strings.Contains(strings.ToLower(e.Message), "failed") || strings.Contains(strings.ToLower(e.Message), "invalid") {
-				fails++
-				if m := regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`).FindString(e.Message); m != "" {
-					ips[m] = true
+			msg := e.Message + " " + e.Raw
+			if re.MatchString(msg) {
+				n++
+				if sample == "" {
+					sample = trimMsg(e.Message, 60)
+					last = e.Time
 				}
 			}
 		}
-		if fails > 0 {
-			out = append(out, fmt.Sprintf("登录失败 %d 次%s", fails, ipHint(ips)))
-		} else {
-			out = append(out, fmt.Sprintf("登录/会话事件 %d 条", n))
-		}
+		return n, sample, last
 	}
+
+	// 1) 内存
 	if n := c["oom"]; n > 0 {
-		out = append(out, fmt.Sprintf("内存不足：内核杀进程 %d 次（最先看这几条）", n))
+		g, _ := firstOf("oom")
+		add(LogInsight{Key: "oom", Level: "bad", Title: "内存被打满，内核杀过进程", Count: n, Sample: trimMsg(g.Sample, 60), Time: g.Last,
+			Meaning: "系统内存不够用，内核直接 kill 了占内存最多的进程（常见于 Java/容器没限制堆大小）。",
+			Advice:  "查这几个进程的 -Xmx / 容器 mem_limit，或者加 swap、加内存。"})
 	}
+
+	// 2) 磁盘
 	if n := c["disk"]; n > 0 {
-		out = append(out, fmt.Sprintf("磁盘/文件系统异常 %d 条（空间不足或只读）", n))
+		g, _ := firstOf("disk")
+		add(LogInsight{Key: "disk", Level: "bad", Title: "磁盘空间/文件系统出问题", Count: n, Sample: trimMsg(g.Sample, 60), Time: g.Last,
+			Meaning: "出现「No space left」或只读文件系统，写入会失败、服务可能起不来。",
+			Advice:  "df -h 看哪个分区满了，清理日志（journalctl --vacuum-size=500M）或扩容。"})
 	}
-	if n := c["firewall"]; n > 0 {
-		out = append(out, fmt.Sprintf("防火墙规则变动 %d 条（firewalld/iptables）", n))
+
+	// 3) 登录失败 / 爆破
+	failN, failSample, failTime := countPhrase(regexp.MustCompile(`(?i)failed password|invalid user|authentication failure`))
+	if failN > 0 {
+		lvl, title, meaning, advice := "warn", "有登录失败记录", "有人用错密码或脚本配错账号登录过。", "确认是不是你自己/自动化脚本；不是就改密码。"
+		if failN >= 30 {
+			lvl, title = "bad", "疑似有人在猜 SSH 密码（爆破）"
+			meaning = "短时间内大量 Failed password / Invalid user，来自外部 IP 的暴力破解。"
+			advice = "装 fail2ban，或改 SSH 端口、禁止 root 密码登录（PasswordAuthentication no）。"
+		}
+		add(LogInsight{Key: "auth-fail", Level: lvl, Title: title, Count: failN, Sample: failSample, Time: failTime, Meaning: meaning, Advice: advice})
 	}
-	if n := c["pkg"]; n > 0 {
-		if g, ok := pick("pkg"); ok {
-			out = append(out, fmt.Sprintf("装包/升级 %d 条，最近：%s", n, trimMsg(g.Sample, 50)))
+
+	// 4) 会话/登录正常事件
+	sessN, _, _ := countPhrase(regexp.MustCompile(`(?i)Started Session .* of User|session opened for user|new session`))
+	if sessN >= 50 && failN == 0 {
+		add(LogInsight{Key: "session", Level: "info", Title: "会话开启很频繁（一般是你自己或脚本）", Count: sessN,
+			Meaning: "systemd-logind 记录到大量 session 开启，SSH 登录、cron、CI 拉起的 shell 都会产生这种记录，本身不是故障。",
+			Advice:  "如果不是你在操作，查一下定时任务（crontab -l）和监控探活。"})
+	}
+
+	// 5) 服务启动失败 / 反复重启
+	started := map[string]int{}
+	failedN := 0
+	failedSample, failedTime := "", ""
+	reStarted := regexp.MustCompile(`(?i)Started (.+?)\.?$`)
+	for _, e := range res.Entries {
+		if e.Category != "service" {
+			continue
+		}
+		if m := reStarted.FindStringSubmatch(strings.TrimSpace(e.Message)); m != nil {
+			started[strings.TrimSpace(m[1])]++
+		}
+		if regexp.MustCompile(`(?i)failed to start|main process exited|entered failed state|Failed with result`).MatchString(e.Message) {
+			failedN++
+			if failedSample == "" {
+				failedSample, failedTime = trimMsg(e.Message, 60), e.Time
+			}
 		}
 	}
+	if failedN > 0 {
+		add(LogInsight{Key: "svc-failed", Level: "bad", Title: "有服务启动失败", Count: failedN, Sample: failedSample, Time: failedTime,
+			Meaning: "systemd 报了 failed to start / main process exited，说明服务起不来或起来就挂。",
+			Advice:  "journalctl -u <服务名> -n 100 看具体原因（端口占用、配置错误、权限）。"})
+	}
+	for unit, n := range started {
+		if n >= 15 {
+			add(LogInsight{Key: "svc-loop-" + unit, Level: "warn", Title: fmt.Sprintf("「%s」在反复启动 %d 次", unit, n), Count: n,
+				Meaning: "同一个服务在这段时间被启动了非常多次，通常是崩溃后被自动拉起（重启循环）。",
+				Advice:  "systemctl status " + unit + "，再 journalctl -u " + unit + " -n 200 看崩溃原因。"})
+		}
+	}
+
+	// 6) 外部 HTTPS 访问失败（curl SSL）
+	sslN, sslSample, sslTime := countPhrase(regexp.MustCompile(`(?i)SSL connect error|curl error \(35\)|certificate verify failed|unable to get local issuer|certificate has expired`))
+	if sslN > 0 {
+		add(LogInsight{Key: "ssl", Level: "warn", Title: "程序访问外部 HTTPS 失败（证书/代理）", Count: sslN, Sample: sslSample, Time: sslTime,
+			Meaning: "curl 报 SSL connect error 常见于：机器时间不对、走代理没被信任、对端证书过期、或防火墙拦截了 443。",
+			Advice:  "date 看时间，确认有没配 https_proxy；必要时用 curl -v 复现。"})
+	}
+
+	// 7) 连接被拒 / 网络
+	refusedN, refusedSample, refusedTime := countPhrase(regexp.MustCompile(`(?i)connection refused`))
+	if refusedN > 0 {
+		add(LogInsight{Key: "refused", Level: "info", Title: "有连接被拒（目标端口没在监听）", Count: refusedN, Sample: refusedSample, Time: refusedTime,
+			Meaning: "程序去连某个端口，但那边没有服务在监听（服务没起、端口写错、或者只听 127.0.0.1）。",
+			Advice:  "ss -lntp 看端口；确认服务已启动、监听地址不是只绑本机。"})
+	}
+	linkN, linkSample, linkTime := countPhrase(regexp.MustCompile(`(?i)link is down|carrier lost|network is unreachable|no route to host`))
+	if linkN > 0 {
+		add(LogInsight{Key: "link", Level: "warn", Title: "网卡掉线 / 路由不可达", Count: linkN, Sample: linkSample, Time: linkTime,
+			Meaning: "网卡状态变化或被断网，网络层面有中断。",
+			Advice:  "dmesg | grep -i eth 看网卡；云主机还要看安全组/网络 ACL。"})
+	}
+
+	// 8) 重启
+	if n := c["reboot"]; n > 0 {
+		g, _ := firstOf("reboot")
+		add(LogInsight{Key: "reboot", Level: "info", Title: fmt.Sprintf("系统重启过 %d 次", n), Count: n, Sample: "", Time: g.Last,
+			Meaning: "journal 里出现启动/关机流程记录，说明这段时间机器重启或关机过。", Advice: "如果是意外重启，查 last reboot 和内核日志。"})
+	}
+
+	// 9) 内核异常
 	if n := c["kernel"]; n > 0 {
-		out = append(out, fmt.Sprintf("内核异常 %d 条（panic/segfault 之类）", n))
+		g, _ := firstOf("kernel")
+		add(LogInsight{Key: "kernel", Level: "bad", Title: "内核报错（panic/segfault/硬件）", Count: n, Sample: trimMsg(g.Sample, 60), Time: g.Last,
+			Meaning: "内核层面出现段错误、硬件错误或 call trace，属于比较严重的信号。",
+			Advice:  "dmesg -T | tail -50 看全貌；频繁出现要换硬件或升级内核。"})
 	}
-	if n := c["net"]; n > 0 {
-		out = append(out, fmt.Sprintf("网络异常 %d 条（网卡状态/连接被拒）", n))
+
+	// 10) 防火墙变动
+	if n := c["firewall"]; n > 0 {
+		g, _ := firstOf("firewall")
+		add(LogInsight{Key: "fw", Level: "info", Title: "防火墙规则有变动", Count: n, Sample: trimMsg(g.Sample, 60), Time: g.Last,
+			Meaning: "有人（或脚本）改了 firewalld/iptables 规则。", Advice: "确认是不是你自己加的放行，避免规则被误改。"})
 	}
+
+	// 11) 装包
+	if n := c["pkg"]; n > 0 {
+		g, _ := firstOf("pkg")
+		add(LogInsight{Key: "pkg", Level: "info", Title: "装包/升级过软件", Count: n, Sample: trimMsg(g.Sample, 60), Time: g.Last,
+			Meaning: "系统上执行过安装或升级。", Advice: "升级后如果服务异常，先看是不是依赖版本变了。"})
+	}
+
+	// 12) 其他报错
 	if n := c["app"]; n > 0 {
-		if g, ok := pick("app"); ok {
-			out = append(out, fmt.Sprintf("报错 %d 条，最多的是「%s」× %d（最近 %s）", n, trimMsg(g.Sample, 46), g.Count, g.Last))
+		g, _ := firstOf("app")
+		add(LogInsight{Key: "app", Level: "warn", Title: "应用报错（最多的一类）", Count: n, Sample: trimMsg(g.Sample, 60), Time: g.Last,
+			Meaning: "日志里出现 error/failed/exception，数量最多的是下面这条。", Advice: "点开下面「按问题归纳」看同一条报错的次数和跨度。"})
+	}
+
+	if len(out) == 0 {
+		out = append(out, LogInsight{Key: "ok", Level: "ok", Title: "这段时间没有发现异常", Meaning: "没有内存不足、磁盘满、服务失败、爆破等记录。"})
+	}
+
+	rank := map[string]int{"bad": 0, "warn": 1, "info": 2, "ok": 3}
+	sort.SliceStable(out, func(i, j int) bool { return rank[out[i].Level] < rank[out[j].Level] })
+	return out
+}
+
+// buildSummary 兼容旧版：把 insights 压成几行人话。
+func buildSummary(res LogResult) []string {
+	var out []string
+	for _, i := range res.Insights {
+		line := i.Title
+		if i.Count > 0 {
+			line = fmt.Sprintf("%s（%d 条）", line, i.Count)
+		}
+		out = append(out, line)
+		if len(out) >= 5 {
+			break
 		}
 	}
 	if len(out) == 0 {
@@ -276,7 +402,6 @@ func buildSummary(res LogResult) []string {
 	}
 	return out
 }
-
 func ipHint(ips map[string]bool) string {
 	if len(ips) == 0 {
 		return ""

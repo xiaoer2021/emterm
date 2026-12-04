@@ -50,6 +50,10 @@ export function DockerContainers(arg1) {
   return window['go']['main']['App']['DockerContainers'](arg1);
 }
 
+export function DockerLogs(arg1, arg2, arg3) {
+  return window['go']['main']['App']['DockerLogs'](arg1, arg2, arg3);
+}
+
 export function DockerService(arg1, arg2) {
   return window['go']['main']['App']['DockerService'](arg1, arg2);
 }
@@ -178,8 +182,40 @@ export function PrepareDesktop(arg1, arg2) {
   return window['go']['main']['App']['PrepareDesktop'](arg1, arg2);
 }
 
+export function ProcKill(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ProcKill'](arg1, arg2, arg3);
+}
+
+export function ProcList(arg1) {
+  return window['go']['main']['App']['ProcList'](arg1);
+}
+
+export function ProcStart(arg1, arg2) {
+  return window['go']['main']['App']['ProcStart'](arg1, arg2);
+}
+
 export function Resize(arg1, arg2, arg3) {
   return window['go']['main']['App']['Resize'](arg1, arg2, arg3);
+}
+
+export function RouteAdd(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['RouteAdd'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function RouteDel(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['RouteDel'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function RouteInfo(arg1) {
+  return window['go']['main']['App']['RouteInfo'](arg1);
+}
+
+export function RuleAdd(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['RuleAdd'](arg1, arg2, arg3, arg4);
+}
+
+export function RuleDel(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['RuleDel'](arg1, arg2, arg3, arg4);
 }
 
 export function RunningForwards(arg1) {
