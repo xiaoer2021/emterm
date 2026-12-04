@@ -4932,3 +4932,159 @@ body.immersive .immersive-exit {
   font-size: 11.5px;
   line-height: 22px;
 }
+
+/* ---------- 常用服务：子页签（Docker / Nginx / K8s） ---------- */
+.svc-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px 0;
+}
+.svc-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 6px 6px 0 0;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.svc-tab:hover { color: var(--text); }
+.svc-tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.svc-pane { display: none; }
+.svc-pane.active { display: block; }
+
+/* Nginx */
+.ngx-status { display: flex; flex-direction: column; gap: 6px; }
+.ngx-line { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.ngx-name { font-weight: 600; color: var(--text); }
+.ngx-ver { color: var(--text-dim); font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 11px; }
+.ngx-configs { display: flex; flex-direction: column; gap: 3px; }
+.ngx-conf {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 11px;
+  color: var(--text);
+  border-bottom: 1px dashed var(--border-soft);
+}
+.ngx-conf:hover { background: var(--bg-3); color: var(--accent); }
+.ngx-conf-icon { opacity: 0.7; font-size: 10px; }
+.ngx-conf-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ngx-listen { margin-top: 6px; }
+
+/* ---------- 日志页签 ---------- */
+.log-top { display: flex; align-items: center; gap: 8px; padding: 2px 0 6px; }
+.log-range { display: flex; gap: 4px; }
+.log-range-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.log-range-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.log-filter { display: flex; flex-direction: column; gap: 6px; padding-bottom: 6px; }
+.log-cats { display: flex; flex-wrap: wrap; gap: 5px; }
+.log-cat {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.log-cat.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.log-counts { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 11px; color: var(--text-dim); padding: 2px 0 6px; }
+.log-count {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+}
+.log-count.active { color: var(--accent); }
+.log-cat-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-dim); }
+.log-cat-dot.service { background: #5b9dff; }
+.log-cat-dot.auth { background: #e6c07b; }
+.log-cat-dot.app { background: #f07178; }
+.log-cat-dot.net { background: #7fd88f; }
+.log-cat-dot.disk { background: #e08ad8; }
+.log-cat-dot.oom { background: #ff8a65; }
+.log-cat-dot.firewall { background: #8aa0ff; }
+.log-cat-dot.pkg { background: #5fd7d7; }
+.log-cat-dot.kernel { background: #c792ea; }
+.log-list { display: flex; flex-direction: column; }
+.log-row {
+  display: grid;
+  grid-template-columns: 74px 56px 1fr;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border-soft);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.log-row:hover { background: var(--bg-2); }
+.log-time { font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: 10.5px; color: var(--text-dim); }
+.log-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-3);
+  color: var(--text-dim);
+  text-align: center;
+  white-space: nowrap;
+}
+.log-badge.app, .log-badge.oom { color: #f07178; }
+.log-badge.auth, .log-badge.disk { color: #e6c07b; }
+.log-badge.net { color: #7fd88f; }
+.log-badge.service { color: #5b9dff; }
+.log-msg { color: var(--text); overflow-wrap: anywhere; }
+.log-msg.err { color: #ff8b8f; }
+.log-raw { margin: 0 0 6px 0; max-height: 160px; }
+.log-raw.hidden { display: none; }
+
+/* ---------- 防火墙：端口体检 / 规则工具条 ---------- */
+.fw-check { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.fw-form2 { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.fw-form2 .input, .fw-form2 .btn { height: 26px; }
+.fw-check-res { display: flex; flex-direction: column; gap: 3px; }
+.fw-check-line { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+.fw-check-dot { width: 7px; height: 7px; border-radius: 50%; background: #6b7280; flex: none; }
+.fw-check-dot.on { background: #7fd88f; }
+.fw-check-warn { color: #f07178; }
+.fw-rules-tools { display: flex; align-items: center; gap: 8px; }
+.fw-rules-tools .input { height: 24px; font-size: 11px; max-width: 170px; }
+.fw-summary {
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.fw-summary:hover { color: var(--accent); border-color: var(--accent); }
+.fw-history { display: flex; flex-direction: column; gap: 3px; }
+.fw-history-row {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+}

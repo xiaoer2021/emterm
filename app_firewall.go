@@ -315,6 +315,16 @@ func (a *App) FirewallAction(termID, action, arg string) (string, error) {
 		if cmd == "" {
 			return "", errors.New("先填端口，多个用逗号或空格分隔")
 		}
+	case "add-service", "remove-service":
+		name := strings.TrimSpace(arg)
+		if !reServiceName.MatchString(name) {
+			return "", errors.New("服务名不合法，例如 http、https、mysql")
+		}
+		flag := "--add-service="
+		if action == "remove-service" {
+			flag = "--remove-service="
+		}
+		cmd = "firewall-cmd --permanent " + flag + name + " && firewall-cmd --reload"
 	default:
 		return "", errors.New("不支持的操作")
 	}

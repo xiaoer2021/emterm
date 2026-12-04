@@ -1,8 +1,36 @@
-import { api, type Container, type FirewallInfo, type Route, type SysInfo } from './api';
+import {
+  api,
+  type Container,
+  type FirewallInfo,
+  type LogResult,
+  type NginxInfo,
+  type Route,
+  type SysInfo,
+} from './api';
 import { clear, h } from './dom';
-import { confirmDialog, toast } from './modal';
+import { confirmDialog, openModal, promptText, toast } from './modal';
 
-type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'k8s' | 'fw';
+type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'fw' | 'logs';
+type SvcKey = 'docker' | 'nginx' | 'k8s';
+
+/** 日志分类（和后端 app_logs.go 里的 category 对齐） */
+const LOG_CATS: Array<[string, string]> = [
+  ['service', '服务启停'],
+  ['auth', '登录认证'],
+  ['app', '报错'],
+  ['net', '网络'],
+  ['disk', '磁盘'],
+  ['oom', '内存OOM'],
+  ['firewall', '防火墙'],
+  ['pkg', '装包'],
+  ['kernel', '内核'],
+  ['other', '其它'],
+];
+
+function catLabel(cat: string): string {
+  const hit = LOG_CATS.find(([k]) => k === cat);
+  return hit ? hit[1] : '其它';
+}
 
 function fmtBytes(n: number): string {
   if (!n || n < 0) return '0 B';
@@ -69,8 +97,8 @@ const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
   disk: '#e6c07b',
   net: '#7fd88f',
   docker: '#4aa8ff',
-  k8s: '#8aa0ff',
   fw: '#f07178',
+  logs: '#e6c07b',
 };
 
 const RING_R = 34;
@@ -139,6 +167,24 @@ export class ToolsPanel {
   private k8sPods!: HTMLElement;
   private k8sBtn!: HTMLButtonElement;
   private k8sAt = 0;
+  private svcTab: SvcKey = 'docker';
+  private svcPanes: Record<string, HTMLElement> = {};
+  private ngxStatus!: HTMLElement;
+  private ngxConfigs!: HTMLElement;
+  private ngxListen!: HTMLElement;
+  private ngxErr!: HTMLElement;
+  private ngxBtn!: HTMLButtonElement;
+  private ngxAt = 0;
+  private logList!: HTMLElement;
+  private logCounts!: HTMLElement;
+  private logCats!: HTMLElement;
+  private logSearch!: HTMLInputElement;
+  private logBtn!: HTMLButtonElement;
+  private logAt = 0;
+  private logHours = 72;
+  private logKeyword = '';
+  private logCatOn = new Set<string>();
+  private logData: LogResult | null = null;
   private fwRes!: HTMLElement;
   private fwBtn!: HTMLButtonElement;
   private fwPort!: HTMLInputElement;
@@ -147,6 +193,13 @@ export class ToolsPanel {
   private fwLast: FirewallInfo | null = null;
   private fwHideDocker = true;
   private fwRulesBox: HTMLElement | null = null;
+  private fwCheckIn!: HTMLInputElement;
+  private fwCheckRes!: HTMLElement;
+  private fwSearch!: HTMLInputElement;
+  private fwRuleQuery = '';
+  private fwRulesOpen = false;
+  private fwSummary!: HTMLButtonElement;
+  private fwHistory: string[] = [];
 
   constructor(
     termId: string,
@@ -164,9 +217,9 @@ export class ToolsPanel {
       mem: this.buildMem(),
       disk: this.buildDisk(),
       net: this.buildNet(),
-      docker: this.buildDocker(),
-      k8s: this.buildK8s(),
+      docker: this.buildServices(),
       fw: this.buildFw(),
+      logs: this.buildLogs(),
     };
 
     const tabs: Array<[ViewKey, string]> = [
@@ -176,8 +229,8 @@ export class ToolsPanel {
       ['disk', '磁盘'],
       ['net', '网络'],
       ['docker', '常用服务'],
-      ['k8s', 'K8s'],
       ['fw', '防火墙'],
+      ['logs', '日志'],
     ];
 
     const tabBar = h('div', { class: 'tools-tabs' });
@@ -657,36 +710,51 @@ export class ToolsPanel {
     for (const k of Object.keys(this.views) as ViewKey[]) {
       this.views[k].classList.toggle('active', k === key);
     }
-    if (key === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
-    if (key === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
+    if (key === 'docker' && Date.now() - this.dockerAt > 15000) {
+      if (this.svcTab === 'nginx') void this.loadNginx();
+      else if (this.svcTab === 'k8s') void this.loadK8s();
+      else void this.loadDocker();
+    }
     if (key === 'fw' && Date.now() - this.fwAt > 5000) void this.loadFw();
+    if (key === 'logs' && Date.now() - this.logAt > 5000) void this.loadLogs();
   }
 
-  private buildK8s(): HTMLElement {
-    this.k8sMsg = h('div', { class: 'tempty' }, '正在读取集群…');
-    this.k8sNodes = h('div', { class: 'tlist' });
-    this.k8sPods = h('div', { class: 'k8s-pods' });
-    this.k8sBtn = h('button', { class: 'btn', onclick: () => void this.loadK8s() }, '刷新');
+  /* ---------- 常用服务（Docker / Nginx / K8s 子页签） ---------- */
 
-    return this.makeView('k8s', [
-      h('section', { class: 'tcard full k8s' }, [
-        h('div', { class: 'tcard-head' }, [
-          h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, '节点')]),
-          h('span', { class: 'lp-count', 'data-ref': 'k8sNodeCount' }, '0'),
-          h('div', { class: 'spacer' }),
-          this.k8sBtn,
-        ]),
-        this.k8sMsg,
-        this.k8sNodes,
-      ]),
-      h('section', { class: 'tcard full k8s' }, [
-        h('div', { class: 'tcard-head' }, [
-          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, 'Pod')]),
-          h('span', { class: 'lp-count', 'data-ref': 'k8sPodCount' }, '0'),
-        ]),
-        this.k8sPods,
-      ]),
-    ]);
+  private buildServices(): HTMLElement {
+    const bar = h('div', { class: 'svc-tabs' });
+    const panes: Record<string, HTMLElement> = {
+      docker: h('div', { class: 'svc-pane active' }, this.dockerCards()),
+      nginx: h('div', { class: 'svc-pane' }, this.nginxCards()),
+      k8s: h('div', { class: 'svc-pane' }, this.k8sCards()),
+    };
+    this.svcPanes = panes;
+    const items: Array<[SvcKey, string]> = [
+      ['docker', 'Docker'],
+      ['nginx', 'Nginx'],
+      ['k8s', 'K8s'],
+    ];
+    for (const [key, label] of items) {
+      bar.append(
+        h('button', {
+          class: `svc-tab${key === this.svcTab ? ' active' : ''}`,
+          'data-svc': key,
+          onclick: () => this.switchSvc(key),
+        }, label),
+      );
+    }
+    return this.makeView('docker', [bar, panes.docker, panes.nginx, panes.k8s]);
+  }
+
+  private switchSvc(key: SvcKey): void {
+    this.svcTab = key;
+    this.el.querySelectorAll('.svc-tab').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.svc === key);
+    });
+    for (const [k, pane] of Object.entries(this.svcPanes)) pane.classList.toggle('active', k === key);
+    if (key === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
+    if (key === 'nginx' && Date.now() - this.ngxAt > 15000) void this.loadNginx();
+    if (key === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
   }
 
   async loadK8s(): Promise<void> {
@@ -747,14 +815,12 @@ export class ToolsPanel {
     }
   }
 
-  private buildDocker(): HTMLElement {
-    this.dockerRes = h('div', { class: 'docker-list' }, [
-      h('div', { class: 'tempty' }, '正在读取容器…'),
-    ]);
+  private dockerCards(): HTMLElement[] {
+    this.dockerRes = h('div', { class: 'docker-list' }, [h('div', { class: 'tempty' }, '正在读取容器…')]);
     this.dockerBtn = h('button', { class: 'btn', onclick: () => void this.loadDocker() }, '刷新');
     this.svcRes = h('div', { class: 'svc-list' }, [h('div', { class: 'tempty' }, '读取中…')]);
 
-    return this.makeView('docker', [
+    return [
       h('section', { class: 'tcard full docker' }, [
         h('div', { class: 'tcard-head' }, [
           h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, 'Docker 容器')]),
@@ -766,12 +832,273 @@ export class ToolsPanel {
       ]),
       h('section', { class: 'tcard full docker' }, [
         h('div', { class: 'tcard-head' }, [
-          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '常用服务')]),
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '系统服务')]),
           h('span', { class: 'lp-count', 'data-ref': 'svcCount' }, '0'),
         ]),
         this.svcRes,
       ]),
+    ];
+  }
+
+  private k8sCards(): HTMLElement[] {
+    this.k8sMsg = h('div', { class: 'tempty' }, '正在读取集群…');
+    this.k8sNodes = h('div', { class: 'tlist' });
+    this.k8sPods = h('div', { class: 'k8s-pods' });
+    this.k8sBtn = h('button', { class: 'btn', onclick: () => void this.loadK8s() }, '刷新');
+
+    return [
+      h('section', { class: 'tcard full k8s' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, '节点')]),
+          h('span', { class: 'lp-count', 'data-ref': 'k8sNodeCount' }, '0'),
+          h('div', { class: 'spacer' }),
+          this.k8sBtn,
+        ]),
+        this.k8sMsg,
+        this.k8sNodes,
+      ]),
+      h('section', { class: 'tcard full k8s' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, 'Pod')]),
+          h('span', { class: 'lp-count', 'data-ref': 'k8sPodCount' }, '0'),
+        ]),
+        this.k8sPods,
+      ]),
+    ];
+  }
+
+  private nginxCards(): HTMLElement[] {
+    this.ngxStatus = h('div', { class: 'ngx-status' }, [h('div', { class: 'tempty' }, '正在读取 nginx…')]);
+    this.ngxConfigs = h('div', { class: 'ngx-configs' });
+    this.ngxListen = h('div', { class: 'ngx-listen' });
+    this.ngxErr = h('pre', { class: 'fw-pre' }, '');
+    this.ngxBtn = h('button', { class: 'btn', onclick: () => void this.loadNginx() }, '刷新');
+
+    return [
+      h('section', { class: 'tcard full' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, 'Nginx')]),
+          h('div', { class: 'spacer' }),
+          this.ngxBtn,
+        ]),
+        this.ngxStatus,
+        this.ngxListen,
+      ]),
+      h('section', { class: 'tcard full' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('box'), h('span', null, '配置文件')]),
+          h('span', { class: 'lp-count', 'data-ref': 'ngxCount' }, '0'),
+        ]),
+        this.ngxConfigs,
+      ]),
+      h('section', { class: 'tcard full' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, 'error.log 最近 25 行')]),
+        ]),
+        this.ngxErr,
+      ]),
+    ];
+  }
+
+  async loadNginx(): Promise<void> {
+    this.ngxAt = Date.now();
+    this.ngxBtn.disabled = true;
+    try {
+      const info: NginxInfo = await api.nginxInfo(this.termId);
+      clear(this.ngxStatus);
+      if (!info.installed) {
+        this.ngxStatus.append(h('div', { class: 'tempty' }, info.message || '这台机器没有 nginx'));
+        this.setText('ngxCount', '0');
+        return;
+      }
+      const on = info.active;
+      this.ngxStatus.append(
+        h('div', { class: 'ngx-line' }, [
+          h('span', { class: `dc-dot${on ? ' on' : ''}` }),
+          h('span', { class: 'ngx-name' }, on ? 'nginx 运行中' : 'nginx 已停止'),
+          h('span', { class: 'ngx-ver' }, info.version.replace(/^nginx version:\s*/, '')),
+        ]),
+        h('div', { class: 'ngx-line' }, [
+          h('span', { class: `fw-chip ${info.testOk ? 'ok' : 'bad'}` }, info.testOk ? '配置语法通过' : '配置有问题'),
+          h('span', { class: 'fw-muted' }, info.enabled ? '开机自启 是' : '开机自启 否'),
+        ]),
+      );
+      if (!info.testOk && info.testMsg) {
+        this.ngxStatus.append(h('pre', { class: 'fw-pre' }, info.testMsg));
+      }
+      clear(this.ngxListen);
+      this.ngxListen.append(
+        h('div', { class: 'fw-open' }, [
+          h('span', { class: 'fw-open-label' }, '监听'),
+          ...(info.listening.length
+            ? info.listening.map((x) => h('span', { class: 'fw-tag' }, x))
+            : [h('span', { class: 'fw-muted' }, '没有监听到端口')]),
+        ]),
+      );
+
+      clear(this.ngxConfigs);
+      this.setText('ngxCount', String(info.configs.length));
+      for (const path of info.configs) {
+        this.ngxConfigs.append(
+          h('div', {
+            class: 'ngx-conf',
+            title: '点击查看内容',
+            onclick: () => void this.openNginxConfig(path),
+          }, [
+            h('span', { class: 'ngx-conf-icon' }, '📄'),
+            h('span', { class: 'ngx-conf-path' }, path),
+          ]),
+        );
+      }
+      if (!info.configs.length) {
+        this.ngxConfigs.append(h('div', { class: 'tempty' }, '没找到配置文件'));
+      }
+      this.ngxErr.textContent = info.errorTail || '（没有错误日志或日志文件不存在）';
+    } catch (e) {
+      clear(this.ngxStatus);
+      this.ngxStatus.append(h('div', { class: 'tempty' }, String(e)));
+    } finally {
+      this.ngxBtn.disabled = false;
+    }
+  }
+
+  private async openNginxConfig(path: string): Promise<void> {
+    const pre = h('pre', { class: 'fw-pre' }, '读取中…');
+    const close = h('button', { class: 'btn primary', onclick: () => m.close() }, '关闭');
+    const m = openModal({ title: path, body: h('div', {}, [pre]), footer: [close], width: 760 });
+    try {
+      pre.textContent = await api.nginxConfig(this.termId, path);
+    } catch (e) {
+      pre.textContent = String(e);
+    }
+  }
+
+  /* ---------- 日志 ---------- */
+
+  private buildLogs(): HTMLElement {
+    this.logList = h('div', { class: 'log-list' }, [h('div', { class: 'tempty' }, '正在读取日志…')]);
+    this.logCounts = h('div', { class: 'log-counts' });
+
+    const ranges: Array<[number, string]> = [
+      [24, '24 小时'],
+      [72, '3 天'],
+      [168, '7 天'],
+    ];
+    const rangeBar = h('div', { class: 'log-range' });
+    for (const [h2, label] of ranges) {
+      rangeBar.append(
+        h('button', {
+          class: `log-range-btn${h2 === this.logHours ? ' active' : ''}`,
+          'data-hours': String(h2),
+          onclick: () => {
+            this.logHours = h2;
+            this.el.querySelectorAll('.log-range-btn').forEach((b) => {
+              b.classList.toggle('active', (b as HTMLElement).dataset.hours === String(h2));
+            });
+            void this.loadLogs();
+          },
+        }, label),
+      );
+    }
+
+    this.logSearch = h('input', { class: 'input', placeholder: '搜索：端口 / 服务 / 关键字' }) as HTMLInputElement;
+    this.logSearch.addEventListener('input', () => {
+      this.logKeyword = this.logSearch.value.trim().toLowerCase();
+      this.renderLogs();
+    });
+
+    this.logCats = h('div', { class: 'log-cats' });
+    for (const [key, label] of LOG_CATS) {
+      this.logCats.append(
+        h('button', {
+          class: `log-cat${this.logCatOn.has(key) ? ' active' : ''}`,
+          'data-cat': key,
+          onclick: () => {
+            if (this.logCatOn.has(key)) this.logCatOn.delete(key);
+            else this.logCatOn.add(key);
+            this.renderLogs();
+          },
+        }, label),
+      );
+    }
+
+    this.logBtn = h('button', { class: 'btn sm', onclick: () => void this.loadLogs() }, '刷新');
+
+    return this.makeView('logs', [
+      h('div', { class: 'log-top' }, [rangeBar, h('div', { class: 'spacer' }), this.logBtn]),
+      h('div', { class: 'log-filter' }, [this.logSearch, this.logCats]),
+      this.logCounts,
+      this.logList,
     ]);
+  }
+
+  async loadLogs(): Promise<void> {
+    this.logBtn.disabled = true;
+    clear(this.logList);
+    this.logList.append(h('div', { class: 'tempty' }, `正在读取最近 ${this.logHours} 小时的日志…`));
+    try {
+      const res = await api.logQuery(this.termId, this.logHours);
+      this.logAt = Date.now();
+      this.logData = res;
+      this.renderLogs();
+    } catch (e) {
+      clear(this.logList);
+      this.logList.append(h('div', { class: 'tempty' }, String(e)));
+    } finally {
+      this.logBtn.disabled = false;
+    }
+  }
+
+  private renderLogs(): void {
+    const res = this.logData;
+    if (!res) return;
+    clear(this.logCounts);
+    this.logCats.querySelectorAll('.log-cat').forEach((b) => {
+      const key = (b as HTMLElement).dataset.cat || '';
+      b.classList.toggle('active', this.logCatOn.has(key));
+    });
+
+    const entries = (res.entries || []).filter((e) => {
+      if (this.logCatOn.size && !this.logCatOn.has(e.category)) return false;
+      if (this.logKeyword) {
+        const hay = `${e.message} ${e.unit} ${e.raw}`.toLowerCase();
+        if (!hay.includes(this.logKeyword)) return false;
+      }
+      return true;
+    });
+
+    // 类别计数
+    for (const [key, label] of LOG_CATS) {
+      const n = (res.entries || []).filter((e) => e.category === key).length;
+      if (n === 0) continue;
+      this.logCounts.append(
+        h('button', {
+          class: `log-count${this.logCatOn.has(key) ? ' active' : ''}`,
+          onclick: () => {
+            if (this.logCatOn.has(key)) this.logCatOn.delete(key);
+            else this.logCatOn.add(key);
+            this.renderLogs();
+          },
+        }, [h('span', { class: `log-cat-dot ${key}` }), `${label} ${n}`]),
+      );
+    }
+    this.logCounts.append(h('span', { class: 'fw-muted' }, `共 ${entries.length} 条`));
+
+    clear(this.logList);
+    if (!entries.length) {
+      this.logList.append(h('div', { class: 'tempty' }, res.message || '没有匹配的日志'));
+      return;
+    }
+    for (const e of entries.slice(0, 400)) {
+      const row = h('div', { class: 'log-row' }, [
+        h('span', { class: 'log-time' }, e.time),
+        h('span', { class: `log-badge ${e.category}` }, catLabel(e.category)),
+        h('span', { class: `log-msg ${e.level}` }, e.message),
+      ]);
+      const detail = h('pre', { class: 'fw-pre log-raw hidden' }, e.raw);
+      row.addEventListener('click', () => detail.classList.toggle('hidden'));
+      this.logList.append(row, detail);
+    }
   }
 
   private renderServices(list: Array<{ name: string; state: string; version: string }>): void {
@@ -965,7 +1292,7 @@ export class ToolsPanel {
 
     /* 放行 */
     this.fwRes.append(
-      this.fwSection('放行端口', null, [this.fwAllowBlock(), this.fwOpenLists(info)]),
+      this.fwSection('放行端口', null, [this.fwAllowBlock(), this.fwOpenLists(info), this.fwPortCheck()]),
     );
 
     /* iptables */
@@ -975,13 +1302,28 @@ export class ToolsPanel {
       this.fwHideDocker = hideBox.checked;
       this.renderFwRules();
     });
+    this.fwSearch = h('input', { class: 'input', placeholder: '过滤：端口 / 链 / 动作' }) as HTMLInputElement;
+    this.fwSearch.value = this.fwRuleQuery;
+    this.fwSearch.addEventListener('input', () => {
+      this.fwRuleQuery = this.fwSearch.value.trim().toLowerCase();
+      this.renderFwRules();
+    });
+    this.fwSummary = h('button', {
+      class: 'fw-summary',
+      onclick: () => {
+        this.fwRulesOpen = !this.fwRulesOpen;
+        this.renderFwRules();
+      },
+    }, '');
     this.fwRulesBox = h('div', { class: 'fw-rules-block' });
+    const toolbar = h('div', { class: 'fw-rules-tools' }, [this.fwSummary, h('div', { class: 'spacer' }), this.fwSearch]);
     this.fwRes.append(
       this.fwSection(
         'iptables 规则',
         h('label', { class: 'chk fw-hide' }, [hideBox, h('span', null, '隐藏 Docker')]),
         [
           h('div', { class: 'fw-note-line' }, '内核级包过滤：从上到下逐条匹配，命中即执行；Docker/K8s 会自己插链'),
+          toolbar,
           this.fwRulesBox,
           info.iptables.trim()
             ? h('details', { class: 'fw-details' }, [
@@ -992,7 +1334,68 @@ export class ToolsPanel {
         ],
       ),
     );
+
+    if (this.fwHistory.length) {
+      this.fwRes.append(
+        this.fwSection(
+          '最近操作',
+          null,
+          [h('div', { class: 'fw-history' }, this.fwHistory.slice(0, 6).map((x) => h('div', { class: 'fw-history-row' }, x)))],
+        ),
+      );
+    }
     this.renderFwRules();
+  }
+
+  /** 端口体检：一输就知道「谁在听、防火墙放没放、有没有被拦」 */
+  private fwPortCheck(): HTMLElement {
+    this.fwCheckIn = h('input', { class: 'input', placeholder: '体检端口，如 8080' }) as HTMLInputElement;
+    this.fwCheckIn.addEventListener('keydown', (e: Event) => {
+      if ((e as KeyboardEvent).key === 'Enter') void this.runPortCheck();
+    });
+    this.fwCheckRes = h('div', { class: 'fw-check-res' }, '');
+    return h('div', { class: 'fw-check' }, [
+      h('div', { class: 'fw-form2' }, [
+        this.fwCheckIn,
+        h('button', { class: 'btn sm', onclick: () => void this.runPortCheck() }, '体检'),
+      ]),
+      this.fwCheckRes,
+    ]);
+  }
+
+  private async runPortCheck(): Promise<void> {
+    const port = Number(this.fwCheckIn.value.trim());
+    if (!port || port < 1 || port > 65535) {
+      toast('填一个 1-65535 的端口', 'error');
+      return;
+    }
+    clear(this.fwCheckRes);
+    this.fwCheckRes.append(h('span', { class: 'fw-muted' }, '检查中…'));
+    try {
+      const c = await api.checkPort(this.termId, port);
+      clear(this.fwCheckRes);
+      const line = (ok: boolean, text: string): HTMLElement =>
+        h('div', { class: 'fw-check-line' }, [
+          h('span', { class: `fw-check-dot${ok ? ' on' : ''}` }),
+          h('span', null, text),
+        ]);
+      this.fwCheckRes.append(
+        line(c.listening, c.listening ? `有进程在监听：${c.process || '（看不到进程名，可能需要 root）'}` : '没有进程监听这个端口'),
+        line(c.firewalld.length > 0, c.firewalld.length ? `firewalld 已放行：${c.firewalld.join(' / ')}` : 'firewalld 没放行这个端口'),
+      );
+      if (c.blockedBy.length) {
+        this.fwCheckRes.append(
+          h('div', { class: 'fw-check-line' }, [
+            h('span', { class: 'fw-check-dot' }),
+            h('span', { class: 'fw-check-warn' }, `被 ${c.blockedBy.length} 条规则拦：${c.blockedBy[0]}`),
+          ]),
+        );
+      }
+      this.fwCheckRes.append(h('div', { class: 'fw-note-line' }, c.note));
+    } catch (e) {
+      clear(this.fwCheckRes);
+      this.fwCheckRes.append(h('div', { class: 'fw-note-line' }, String(e)));
+    }
   }
 
   /** 放行表单 + 常用端口 */
@@ -1040,20 +1443,20 @@ export class ToolsPanel {
     ]);
   }
 
-  /** 已有的放行服务 / 端口（端口可单条撤销） */
+  /** 已有的放行服务 / 端口（都能单条撤销） */
   private fwOpenLists(info: FirewallInfo): HTMLElement {
-    const row = (label: string, items: string[], removable: boolean): HTMLElement =>
+    const row = (label: string, items: string[], onRemove?: (x: string) => void): HTMLElement =>
       h('div', { class: 'fw-open' }, [
         h('span', { class: 'fw-open-label' }, label),
         ...(items.length
           ? items.map((x) =>
-              removable
+              onRemove
                 ? h('span', { class: 'fw-tag removable' }, [
                     h('span', null, x),
                     h('button', {
                       class: 'fw-tag-x',
-                      title: '撤销这个放行',
-                      onclick: () => void this.fwPortAction(true, x),
+                      title: '撤销这一条',
+                      onclick: () => onRemove(x),
                     }, '✕'),
                   ])
                 : h('span', { class: 'fw-tag' }, x),
@@ -1062,10 +1465,28 @@ export class ToolsPanel {
       ]);
 
     return h('div', { class: 'fw-open-lists' }, [
-      row('端口', info.ports, true),
-      row('服务', info.services, false),
-      info.richRules.length ? row('rich', info.richRules, false) : h('span', { class: 'fw-muted hidden' }, ''),
+      row('端口', info.ports, (x) => void this.fwPortAction(true, x)),
+      row('服务', info.services, (x) => void this.fwServiceAction(x, true)),
+      info.richRules.length ? row('rich', info.richRules) : h('span', { class: 'fw-muted hidden' }, ''),
     ]);
+  }
+
+  private async fwServiceAction(name: string, remove: boolean): Promise<void> {
+    try {
+      const out = await api.allowService(this.termId, name, remove);
+      this.addFwHistory(`${remove ? '撤销服务' : '放行服务'} ${name}`);
+      toast(out ? out.split('\n')[0] : '完成', 'ok', 5000);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadFw();
+  }
+
+  private addFwHistory(text: string): void {
+    const now = new Date();
+    const t = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    this.fwHistory.unshift(`${t}  ${text}`);
+    if (this.fwHistory.length > 10) this.fwHistory.pop();
   }
 
   /** 只重画规则列表（勾选「隐藏 Docker」时用，不重新拉数据） */
@@ -1079,22 +1500,42 @@ export class ToolsPanel {
       /^DOCKER/i.test(chain) || /^(BR-|KUBE-|CNI-)/i.test(chain);
 
     const all = info.rules || [];
-    const shown = this.fwHideDocker
+    let base = this.fwHideDocker
       ? all.filter((r) => !isDocker(r.chain) && !/^br-|^docker|^veth/i.test(r.outIf || r.inIf || ''))
       : all;
+    if (this.fwRuleQuery) {
+      const q = this.fwRuleQuery;
+      base = base.filter(
+        (r) =>
+          r.chain.toLowerCase().includes(q) ||
+          r.target.toLowerCase().includes(q) ||
+          r.dport.includes(q) ||
+          (r.note || '').toLowerCase().includes(q) ||
+          (r.outIf || '').toLowerCase().includes(q),
+      );
+    }
+
+    const counts = new Map<string, number>();
+    for (const r of base) counts.set(r.chain, (counts.get(r.chain) || 0) + 1);
+    if (this.fwSummary) {
+      const sum = [...counts.entries()].slice(0, 3).map(([c, n]) => `${c} ${n}`).join(' · ');
+      this.fwSummary.textContent = `${this.fwRulesOpen ? '收起' : '展开'} ${base.length} 条${sum ? ' · ' + sum : ''}`;
+      this.fwSummary.classList.toggle('open', this.fwRulesOpen);
+    }
+    if (!this.fwRulesOpen) return;
 
     if (!all.length) {
       box.append(h('div', { class: 'fw-muted' }, '没有可解析的 iptables 规则（可能用 nftables 直管）'));
       return;
     }
-    if (!shown.length) {
-      box.append(h('div', { class: 'fw-muted' }, `当前 ${all.length} 条都是容器插的链，取消勾选可以看`));
+    if (!base.length) {
+      box.append(h('div', { class: 'fw-muted' }, `当前 ${all.length} 条都被过滤掉了，改一下条件再看`));
       return;
     }
 
     const order: string[] = [];
     const byChain = new Map<string, typeof all>();
-    for (const r of shown) {
+    for (const r of base) {
       if (!byChain.has(r.chain)) {
         byChain.set(r.chain, []);
         order.push(r.chain);
@@ -1127,12 +1568,20 @@ export class ToolsPanel {
   }
 
   private async fwAction(action: string, title: string, danger: string): Promise<void> {
-    if (danger) {
+    if (action === 'stop-disable') {
+      // 能搞挂生产的按钮：要求手打 stop 才执行
+      const typed = await promptText(title, `${danger}\n\n确认请输入 stop：`, '', 'stop');
+      if ((typed || '').trim().toLowerCase() !== 'stop') {
+        toast('已取消', 'info');
+        return;
+      }
+    } else if (danger) {
       const ok = await confirmDialog(title, danger, { okText: '确定', danger: action !== 'reload' });
       if (!ok) return;
     }
     try {
       const out = await api.firewallAction(this.termId, action);
+      this.addFwHistory(title);
       toast(out ? `${title}：${out.split('\n')[0]}` : `${title} 完成`, 'ok', 5000);
     } catch (e) {
       toast(String(e), 'error', 8000);

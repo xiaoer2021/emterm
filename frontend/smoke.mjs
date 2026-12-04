@@ -308,6 +308,20 @@ const MOCK = `
       ],
       nft: '', message: '' }),
     FirewallAction: async () => 'success',
+    CheckPort: async () => ({ port: 8080, listening: true, process: 'nginx', firewalld: ['tcp'], services: ['ssh'],
+      blockedBy: [], allowedBy: [], note: '看起来是通的：有进程在听，防火墙也放行了' }),
+    AllowService: async () => 'success',
+    NginxInfo: async () => ({ installed: true, active: true, enabled: true, version: 'nginx version: nginx/1.24.0',
+      testOk: true, testMsg: 'nginx: configuration file /etc/nginx/nginx.conf test is successful',
+      configs: ['/etc/nginx/nginx.conf', '/etc/nginx/conf.d/demo.conf'], listening: ['0.0.0.0:80'],
+      errorTail: '2026/12/04 09:00:01 [error] upstream timed out (110: Connection timed out)', siteCount: 12, message: '' }),
+    NginxConfig: async () => 'server {\\\\n  listen 80;\\\\n  server_name demo.local;\\\\n}',
+    LogQuery: async () => ({ source: 'journalctl', total: 3, message: '', counts: { auth: 1, app: 1, service: 1 },
+      entries: [
+        { time: '12-04 09:47', unit: 'sshd', level: 'warn', category: 'auth', message: 'Failed password for root from 192.0.2.5 port 51022 ssh2', raw: '2026-12-04T09:47:00+0800 localhost sshd[1]: Failed password for root from 192.0.2.5 port 51022 ssh2' },
+        { time: '12-04 09:50', unit: 'nginx', level: 'err', category: 'app', message: 'upstream timed out (110: Connection timed out)', raw: '2026-12-04T09:50:00+0800 localhost nginx[2]: upstream timed out' },
+        { time: '12-04 09:59', unit: 'systemd', level: 'info', category: 'service', message: 'Started nginx.service', raw: '2026-12-04T09:59:00+0800 localhost systemd[1]: Started nginx.service' },
+      ] }),
     DockerContainers: async () => [
       { id: 'bf7889162fee', name: 'demo-app-1', image: 'demo/app:20261130-bc3f1840',
         state: 'running', status: 'Up 6 hours (healthy)', ports: '0.0.0.0:13000->3000/tcp',
@@ -649,10 +663,10 @@ report.dockerCards = await evaluate(`document.querySelectorAll('.dc-card').lengt
 report.dockerName = await evaluate(`document.querySelector('.dc-name')?.textContent || ''`);
 report.svcRows = await evaluate(`document.querySelectorAll('.svc-row').length`);
 await shot('ui-19-tools-docker.png');
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === 'K8s').click()`);
+await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === 'K8s')?.click()`);
 await sleep(500);
-report.k8sNodes = await evaluate(`document.querySelectorAll('.k8s-row').length`);
-report.k8sPods = await evaluate(`document.querySelectorAll('.k8s-pod-row').length`);
+report.k8sNodes = await evaluate(`document.querySelectorAll('.tools-view.active .k8s-row').length`);
+report.k8sPods = await evaluate(`document.querySelectorAll('.tools-view.active .k8s-pod-row').length`);
 await shot('ui-21-tools-k8s.png');
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '处理器').click()`);
 await sleep(300);
@@ -664,6 +678,37 @@ report.cpuCores = await evaluate(`document.querySelectorAll('.tools-view.active 
 report.cpuProcs = await evaluate(`document.querySelectorAll('.tools-view.active .proc-row').length`);
 report.cpuChart = await evaluate(`document.querySelectorAll('[data-ref="cpuchart"] .spark-svg').length`);
 await shot('ui-17-cpu.png');
+
+// 常用服务：子页签（Docker / Nginx / K8s）
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '常用服务')?.click()`);
+await sleep(600);
+report.svcTabs = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .svc-tab')].map(e => e.textContent).join(' | ')`,
+);
+await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === 'Nginx')?.click()`);
+await sleep(700);
+report.ngxConfigs = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .ngx-conf-path')].map(e => e.textContent).join(' | ')`,
+);
+report.ngxStatus = await evaluate(
+  `document.querySelector('.tools-view.active .ngx-name')?.textContent || ''`,
+);
+await shot('ui-30-nginx.png');
+await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === 'K8s')?.click()`);
+await sleep(500);
+report.k8sInServices = await evaluate(`document.querySelectorAll('.tools-view.active .svc-pane.active .k8s-row').length`);
+
+// 日志
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '日志')?.click()`);
+await sleep(800);
+report.logRows = await evaluate(`document.querySelectorAll('.tools-view.active .log-row').length`);
+report.logBadges = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .log-badge')].map(e => e.textContent).join(' | ')`,
+);
+report.logCounts = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .log-count')].map(e => e.textContent).join(' | ')`,
+);
+await shot('ui-31-logs.png');
 
 // 防火墙页签
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '防火墙')?.click()`);

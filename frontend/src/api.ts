@@ -161,6 +161,51 @@ export interface FirewallInfo {
   message: string;
 }
 
+/** Nginx 面板信息 */
+export interface NginxInfo {
+  installed: boolean;
+  active: boolean;
+  enabled: boolean;
+  version: string;
+  testOk: boolean;
+  testMsg: string;
+  configs: string[];
+  listening: string[];
+  errorTail: string;
+  siteCount: number;
+  message: string;
+}
+
+/** 一条分类后的系统日志 */
+export interface LogEntry {
+  time: string;
+  unit: string;
+  level: 'err' | 'warn' | 'info';
+  category: string;
+  message: string;
+  raw: string;
+}
+
+export interface LogResult {
+  source: string;
+  entries: LogEntry[];
+  counts: Record<string, number>;
+  total: number;
+  message: string;
+}
+
+/** 端口体检结果 */
+export interface PortCheck {
+  port: number;
+  listening: boolean;
+  process: string;
+  firewalld: string[];
+  services: string[];
+  blockedBy: string[];
+  allowedBy: string[];
+  note: string;
+}
+
 /** 解析后的 iptables 规则 */
 export interface IptRule {
   chain: string;
@@ -449,6 +494,14 @@ export const api = {
   firewallInfo: (termId: string) => app().FirewallInfo(termId) as Promise<FirewallInfo>,
   firewallAction: (termId: string, action: string, arg = '') =>
     app().FirewallAction(termId, action, arg) as Promise<string>,
+  checkPort: (termId: string, port: number) => app().CheckPort(termId, port) as Promise<PortCheck>,
+  allowService: (termId: string, name: string, remove: boolean) =>
+    app().AllowService(termId, name, remove) as Promise<string>,
+  nginxInfo: (termId: string) => app().NginxInfo(termId) as Promise<NginxInfo>,
+  nginxConfig: (termId: string, path: string) => app().NginxConfig(termId, path) as Promise<string>,
+  logQuery: (termId: string, hours: number) => app().LogQuery(termId, hours) as Promise<LogResult>,
+  logTail: (termId: string, target: string, lines: number) =>
+    app().LogTail(termId, target, lines) as Promise<string>,
 
   checkUpdate: () => app().CheckUpdate() as Promise<UpdateInfo>,
   downloadUpdate: () => app().DownloadUpdate() as Promise<string>,

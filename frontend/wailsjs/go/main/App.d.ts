@@ -6,7 +6,11 @@ import {sshx} from '../models';
 
 export function AddForward(arg1:string,arg2:store.Forward):Promise<store.SessionView>;
 
+export function AllowService(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+
 export function ApplyUpdate(arg1:string):Promise<void>;
+
+export function CheckPort(arg1:string,arg2:number):Promise<main.PortCheck>;
 
 export function CheckUpdate():Promise<main.UpdateInfo>;
 
@@ -57,6 +61,14 @@ export function LocalRemove(arg1:string,arg2:boolean):Promise<void>;
 export function LocalRename(arg1:string,arg2:string):Promise<void>;
 
 export function LocalRoots():Promise<Array<sshx.FileEntry>>;
+
+export function LogQuery(arg1:string,arg2:number):Promise<main.LogResult>;
+
+export function LogTail(arg1:string,arg2:string,arg3:number):Promise<string>;
+
+export function NginxConfig(arg1:string,arg2:string):Promise<string>;
+
+export function NginxInfo(arg1:string):Promise<main.NginxInfo>;
 
 export function OpenConfigDir():Promise<void>;
 

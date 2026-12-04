@@ -6,8 +6,16 @@ export function AddForward(arg1, arg2) {
   return window['go']['main']['App']['AddForward'](arg1, arg2);
 }
 
+export function AllowService(arg1, arg2, arg3) {
+  return window['go']['main']['App']['AllowService'](arg1, arg2, arg3);
+}
+
 export function ApplyUpdate(arg1) {
   return window['go']['main']['App']['ApplyUpdate'](arg1);
+}
+
+export function CheckPort(arg1, arg2) {
+  return window['go']['main']['App']['CheckPort'](arg1, arg2);
 }
 
 export function CheckUpdate() {
@@ -108,6 +116,22 @@ export function LocalRename(arg1, arg2) {
 
 export function LocalRoots() {
   return window['go']['main']['App']['LocalRoots']();
+}
+
+export function LogQuery(arg1, arg2) {
+  return window['go']['main']['App']['LogQuery'](arg1, arg2);
+}
+
+export function LogTail(arg1, arg2, arg3) {
+  return window['go']['main']['App']['LogTail'](arg1, arg2, arg3);
+}
+
+export function NginxConfig(arg1, arg2) {
+  return window['go']['main']['App']['NginxConfig'](arg1, arg2);
+}
+
+export function NginxInfo(arg1) {
+  return window['go']['main']['App']['NginxInfo'](arg1);
 }
 
 export function OpenConfigDir() {
