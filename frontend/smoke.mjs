@@ -134,7 +134,17 @@ async function evaluate(expression) {
   return r.result.value;
 }
 
-async function shot(name) {
+async function shot(name, clean = true) {
+  // 截图前清掉浮层（toast / 下拉 / 弹窗），保证 README 里的图干净
+  if (clean) {
+    await evaluate(
+      `(() => {
+        document.querySelectorAll('.toast').forEach(t => t.remove());
+        document.querySelectorAll('.pf-pop').forEach(t => { t.style.display = 'none'; });
+        return true;
+      })()`,
+    ).catch(() => {});
+  }
   let r;
   try {
     r = await send('Page.captureScreenshot', { format: 'png' });
@@ -868,7 +878,7 @@ await evaluate(`document.querySelector('.pf-trigger')?.click()`);
 await sleep(300);
 report.pfItems = await evaluate(`document.querySelectorAll('.pf-item').length`);
 report.pfSearch = await evaluate(`!!document.querySelector('.pf-search')`);
-await shot('ui-36-fw-ports.png');
+await shot('ui-36-fw-ports.png', false);
 await evaluate(`document.body.click()`);
 await sleep(200);
 

@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.2.8-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.3.9-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -24,7 +24,11 @@
 ## 亮点
 
 - **工具面板是"抽屉"**：打开时窗口加宽、图标条收起，**终端列数一格不变**，不是盖住半个屏幕的悬浮窗
-- **不用装 agent 看服务器状态**：CPU / 内存 / 磁盘 / 网络 / 路由 / 端口 / 进程排行全部直接读 `/proc`、`/sys`，还带 Docker、systemd 服务和 K8s 概览
+- **不用装 agent 看服务器状态**：CPU / 内存 / 磁盘 / 网络 / 路由 / 端口 / 进程全部直接读 `/proc`、`/sys`，还带 Docker、Nginx、systemd、K8s
+- **服务能启停**：Nginx 启停/重载、Docker 服务与单个容器启停、防火墙开关，都在面板上点
+- **进程看得懂也能安全收拾**：`java -jar dsh-8080.jar` 直接显示成业务名，能看它的日志，能先 SIGTERM 让它自己收尾
+- **Nginx 配置能改**：内置编辑器带高亮、指令补全和模板，保存时自动 `nginx -t`，通过才 reload，不通过自动还原
+- **日志会告诉你哪里坏了**：按次数列出具体报错，每条给「是什么 / 怎么处理 / 原始日志」
 - **命令补全带中文注释**：900+ 条运维命令，输入两个字符就在光标下方弹出，`Tab` 补全、回车执行
 - **文件拖进终端就上传**：拖到终端画面上松手，直接传到那台机器的**当前目录**（跟着 `cd` 走）
 - **端口转发像跳板机**：本地 / 远程 / SOCKS5，内置 MySQL、Redis、PG 等预设，点一下就能用，不动服务器防火墙
@@ -46,11 +50,35 @@
 | --- | --- |
 | ![文件传输](docs/screenshots/transfer.png) | ![端口转发](docs/screenshots/forwards.png) |
 
-**处理器 / 负载趋势 · 常用服务（Docker + systemd）**
+**工具面板：一级只有 6 个页签，其余都收进分组**
 
-| 处理器 | 常用服务 |
+![工具总览](docs/screenshots/tools-overview.png)
+
+| 资源（处理器/内存/磁盘/网络） | 进程（识别 java/python，可安全结束、看日志） |
 | --- | --- |
-| ![处理器](docs/screenshots/tools-cpu.png) | ![常用服务](docs/screenshots/tools-docker.png) |
+| ![内存](docs/screenshots/tools-mem.png) | ![进程](docs/screenshots/tools-proc.png) |
+
+| 路由（在用出口 / 策略 / 系统分离，新建即开机自启） | 防火墙（放行端口下拉 + 端口测试） |
+| --- | --- |
+| ![路由](docs/screenshots/tools-route.png) | ![防火墙](docs/screenshots/tools-firewall.png) |
+
+| Docker（服务与容器启停、日志按级别上色） | 容器日志 |
+| --- | --- |
+| ![常用服务](docs/screenshots/tools-docker.png) | ![容器日志](docs/screenshots/docker-log.png) |
+
+**日志：按次数列出具体报错，每条给「是什么 / 怎么处理 / 原始日志」**
+
+![日志](docs/screenshots/tools-logs.png)
+
+**Nginx：面板里启停服务、改配置**
+
+| Nginx 面板 | 配置编辑器（高亮 + 补全 + 模板，保存自动 nginx -t） |
+| --- | --- |
+| ![Nginx](docs/screenshots/tools-nginx.png) | ![配置编辑器](docs/screenshots/nginx-editor.png) |
+
+**工具显示与排序：隐藏不需要的、拖动排序、二级可以提成一级**
+
+![工具显示与排序](docs/screenshots/tool-settings.png)
 
 **外观设置 · 高亮规则**
 
@@ -77,6 +105,7 @@
 - 29 套终端配色（Dracula、Catppuccin、Solarized、One Half、Gruvbox、Monokai、GitHub…）
 - 深色/浅色一键切换，切换时自动选中该组的默认主题
 - 字体（内置 Cascadia Mono，随 exe 打包）、字号、字重、行高、内边距都可调
+- 会话列表宽度、工具面板宽度都能拖，宽度会记住
 
 **效率**
 - `Ctrl+Space` 呼出会话搜索，输入名称/用户/IP 过滤，回车直连
@@ -85,9 +114,15 @@
 - 传输进度、上传圆环、通知统一在顶部居中出现
 
 **运维**
-- 设备监控：综合 / 处理器 / 内存 / 磁盘 / 网络 / 常用服务 / K8s
+- 页签按组收拢：**综合 · 资源 · 进程 · 服务 · 网络 · 日志**，⚙ 里能隐藏、排序、把二级提成一级
+- 设备监控：CPU / 内存 / 磁盘 / 网络，全部读 `/proc`、`/sys`，不需要装 agent
+- **进程**：识别 java / python / node / nginx / mysql 等并显示真实业务名（如 `dsh-8080.jar`），带搜索、业务进程/全部/我的用户筛选；「安全结束」先发 SIGTERM；「日志」自动定位 systemd 单元 / journal / 输出文件
+- **服务**：Docker 服务与单个容器启停、容器日志（最近 100/300 条、实时 50 条，按级别上色）；Nginx 启停/重载；systemd 服务；K8s 节点与 Pod
+- **Nginx 配置**：高亮 + 指令补全 + 模板（反代/HTTPS/WebSocket/负载均衡），保存前自动 `nginx -t`，通过才 reload，失败自动还原；新建配置可选目录
+- **防火墙**：firewalld 启停/开机自启、放行端口（下拉列表可搜索、逐条删除）、端口测试、iptables 规则按链解析并可隐藏 Docker
+- **路由**：默认出口/本机网段一眼可见，策略路由与系统路由分开；新建路由可勾选写进 `/etc/rc.local` 实现开机生效，并自动检测是否已持久化
+- **日志**：`journalctl` 或 `/var/log/*`，把具体报错按次数列出来，每条给「是什么（原因）/ 怎么处理 / 时间跨度 / 来源服务 / 原始日志」
 - 大文件查找（扫出占满磁盘的文件）
-- 监听端口、连接状态、路由表、Docker 容器、systemd 服务
 
 ---
 
@@ -139,6 +174,8 @@ node smoke.mjs                 # 界面冒烟：无头 Chrome + 模拟后端，�
 node shots.mjs                 # 重新生成 README 的截图和动图（docs\screenshots，需要 Python + Pillow）
 ```
 
+> 改了界面之后：先跑 `node smoke.mjs` 看 `build\ui-*.png` 有没有问题，再把需要的截图拷进 `docs\screenshots` 并更新下面的「界面预览」。
+
 本地联调用的 SSH 服务器：
 
 ```powershell
@@ -168,9 +205,14 @@ go run ./cmd/devsshd -addr 127.0.0.1:2222 -user test -pass secret -root .\tmp
 ```
 app.go / app_sftp.go / app_transfer.go / app_drop.go / app_forward.go
                                    暴露给前端的接口与事件
+app_proc.go                        进程列表（识别 java/python/node）、安全结束、进程日志
+app_route.go                       路由表 / 策略、新建与删除、开机自启写入
+app_docker.go                      Docker 服务与容器操作、容器日志
+app_nginx.go                       Nginx 状态、启停、配置读写（备份 / nginx -t / reload）
+app_logs.go                        日志采集与归类、具体报错清单
 internal/store                     配置持久化 + DPAPI
 internal/sshx                      SSH 连接、终端、SFTP、端口转发、错误中文化
-frontend/src                       xterm 终端、会话侧栏、传输窗口、拖动上传、对话框
+frontend/src                       xterm 终端、会话侧栏、传输窗口、拖动上传、对话框、工具面板
 ```
 
 图形桌面（VNC over SSH）后端与 noVNC 视图仍在仓库里（`app_desktop*.go`、`desktop.ts`），但界面没有入口，暂不作为可用功能。
@@ -180,6 +222,9 @@ frontend/src                       xterm 终端、会话侧栏、传输窗口、
 - 仅 Windows（依赖 DPAPI 与 Wails/WebView2）
 - 拖拽上传需要 WebView2 113+（旧版拿不到拖入文件的真实路径）
 - 设备监控只支持 Linux（读 `/proc`、`/sys`）
+- **非 root 登录时**：别的用户的进程只能看到名字（看不到完整命令/路径），也只能结束自己的进程；防火墙、路由、Nginx 的写操作需要 root
+- 路由的「开机自动生效」写入 `/etc/rc.local`，需要 root；没有该文件会自动创建
+- 日志分析依赖 `journalctl` 或 `/var/log/{messages,syslog,secure,auth.log,kern.log}`
 - 远程当前目录依赖 shell 的 OSC 7 上报，换 fish 等未挂钩子的 shell 时回到主目录
 - 只支持密码 / 私钥认证，暂未接 ssh-agent、ProxyJump
 - 删除目录只删空目录（不做递归删除）
