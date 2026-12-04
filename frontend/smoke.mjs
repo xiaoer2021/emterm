@@ -316,6 +316,7 @@ const MOCK = `
       configs: ['/etc/nginx/nginx.conf', '/etc/nginx/conf.d/demo.conf'], listening: ['0.0.0.0:80'],
       errorTail: '2026/12/04 09:00:01 [error] upstream timed out (110: Connection timed out)', siteCount: 12, message: '' }),
     NginxConfig: async () => 'server {\\\\n  listen 80;\\\\n  server_name demo.local;\\\\n}',
+    NginxSaveConfig: async () => ({ testOk: true, testMsg: 'nginx: configuration file ... test is successful', reloadMsg: '', backup: '/tmp/x.bak' }),
     LogQuery: async () => ({ source: 'journalctl', total: 3, hours: 72, scanned: 812, message: '', counts: { auth: 1, app: 1, service: 1 },
       summary: ['服务有 1 条启停/失败记录，最频繁的是「Started nginx.service」× 1', '登录失败 1 次（来自 192.0.2.5）', '报错 1 条，最多的是「upstream timed out (110: Connection timed out)」× 1'],
       groups: [
@@ -700,6 +701,21 @@ report.ngxStatus = await evaluate(
   `document.querySelector('.tools-view.active .ngx-name')?.textContent || ''`,
 );
 await shot('ui-30-nginx.png');
+// 配置文件编辑器：大窗口 + 保存并重载
+await evaluate(`document.querySelector('.tools-view.active .ngx-conf')?.click()`);
+await sleep(700);
+report.ngxEditor = await evaluate(
+  `(() => { const t = document.querySelector('.ngx-editor'); if (!t) return 'none'; return [t.tagName, t.value.length, Math.round(t.getBoundingClientRect().width) + 'x' + Math.round(t.getBoundingClientRect().height)].join('|'); })()`,
+);
+report.ngxSaveBtn = await evaluate(
+  `[...document.querySelectorAll('.modal-foot .btn')].map(b => b.textContent).join(' | ')`,
+);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent.includes('保存'))?.click()`);
+await sleep(600);
+report.ngxSaveStatus = await evaluate(`document.querySelector('.ngx-save-ok, .ngx-save-fail')?.textContent || ''`);
+await shot('ui-32-nginx-editor.png');
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(300);
 await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === 'K8s')?.click()`);
 await sleep(500);
 report.k8sInServices = await evaluate(`document.querySelectorAll('.tools-view.active .svc-pane.active .k8s-row').length`);

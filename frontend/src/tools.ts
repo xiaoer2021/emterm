@@ -965,13 +965,73 @@ export class ToolsPanel {
   }
 
   private async openNginxConfig(path: string): Promise<void> {
-    const pre = h('pre', { class: 'fw-pre' }, '读取中…');
-    const close = h('button', { class: 'btn primary', onclick: () => m.close() }, '关闭');
-    const m = openModal({ title: path, body: h('div', {}, [pre]), footer: [close], width: 760 });
+    const ta = h('textarea', { class: 'ngx-editor', spellcheck: 'false' }) as HTMLTextAreaElement;
+    ta.value = '读取中…';
+    const status = h('div', { class: 'ngx-save-status' });
+
+    // Tab 插两个空格，Ctrl+S 直接保存
+    ta.addEventListener('keydown', (e: Event) => {
+      const ke = e as KeyboardEvent;
+      if (ke.key === 'Tab') {
+        ke.preventDefault();
+        const start = ta.selectionStart;
+        ta.value = `${ta.value.slice(0, start)}  ${ta.value.slice(ta.selectionEnd)}`;
+        ta.selectionStart = ta.selectionEnd = start + 2;
+      } else if ((ke.ctrlKey || ke.metaKey) && ke.key.toLowerCase() === 's') {
+        ke.preventDefault();
+        void save();
+      }
+    });
+
+    const closeBtn = h('button', { class: 'btn', onclick: () => m.close() }, '关闭');
+    const saveBtn = h('button', { class: 'btn primary', onclick: () => void save() }, '保存并重载');
+
+    const m = openModal({
+      title: path,
+      body: h('div', { class: 'ngx-editor-wrap' }, [ta, status]),
+      footer: [closeBtn, saveBtn],
+      width: Math.min(1040, Math.round(window.innerWidth * 0.92)),
+      bodyClass: 'ngx-editor-body',
+    });
+
+    const setBusy = (text: string): void => {
+      clear(status);
+      status.append(h('div', { class: 'ngx-save-loading' }, [h('div', { class: 'spinner' }), h('span', null, text)]));
+    };
+
+    const save = async (): Promise<void> => {
+      saveBtn.disabled = true;
+      closeBtn.disabled = true;
+      setBusy('正在写入并检查 nginx 配置…');
+      try {
+        const res = await api.nginxSaveConfig(this.termId, path, ta.value);
+        clear(status);
+        if (res.testOk) {
+          status.append(
+            h('div', { class: 'ngx-save-ok' }, '配置已保存，nginx -t 通过，已 reload'),
+            res.reloadMsg ? h('pre', { class: 'fw-pre' }, res.reloadMsg) : h('span'),
+          );
+          toast('nginx 配置已保存并重载', 'ok', 4000);
+          void this.loadNginx();
+        } else {
+          status.append(
+            h('div', { class: 'ngx-save-fail' }, '配置有问题，没有 reload（已还原为修改前的文件）'),
+            h('pre', { class: 'fw-pre' }, res.testMsg || '（nginx -t 没有输出）'),
+          );
+        }
+      } catch (e) {
+        clear(status);
+        status.append(h('div', { class: 'ngx-save-fail' }, String(e)));
+      } finally {
+        saveBtn.disabled = false;
+        closeBtn.disabled = false;
+      }
+    };
+
     try {
-      pre.textContent = await api.nginxConfig(this.termId, path);
+      ta.value = await api.nginxConfig(this.termId, path);
     } catch (e) {
-      pre.textContent = String(e);
+      ta.value = `读取失败：${String(e)}`;
     }
   }
 

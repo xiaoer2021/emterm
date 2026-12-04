@@ -437,6 +437,24 @@ export namespace main {
 	        this.message = source["message"];
 	    }
 	}
+	export class NginxSaveResult {
+	    testOk: boolean;
+	    testMsg: string;
+	    reloadMsg: string;
+	    backup: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new NginxSaveResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.testOk = source["testOk"];
+	        this.testMsg = source["testMsg"];
+	        this.reloadMsg = source["reloadMsg"];
+	        this.backup = source["backup"];
+	    }
+	}
 	export class PortCheck {
 	    port: number;
 	    listening: boolean;

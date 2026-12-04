@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -160,7 +161,75 @@ func appendUnique(list []string, v string) []string {
 
 var reConfPath = regexp.MustCompile(`^/[A-Za-z0-9._/@\-]+$`)
 
-// NginxConfig 读一个配置文件（nginx -T 列出来的路径，或 .conf / nginx* 文件）。
+// NginxSaveResult 保存配置后的检查结果。
+type NginxSaveResult struct {
+	TestOK    bool   `json:"testOk"`
+	TestMsg   string `json:"testMsg"`
+	ReloadMsg string `json:"reloadMsg"`
+	Backup    string `json:"backup"`
+}
+
+// NginxSaveConfig 写回配置文件：先备份，再 nginx -t，通过才 reload；不通过自动还原。
+func (a *App) NginxSaveConfig(termID, path, content string) (NginxSaveResult, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return NginxSaveResult{}, errors.New("会话已断开：重新连接后再试")
+	}
+	path = strings.TrimSpace(path)
+	if !strings.HasPrefix(path, "/") || strings.Contains(path, "..") || !reConfPath.MatchString(path) {
+		return NginxSaveResult{}, errors.New("路径不合法")
+	}
+	lower := strings.ToLower(path)
+	if !strings.HasSuffix(lower, ".conf") && !strings.Contains(lower, "nginx") {
+		return NginxSaveResult{}, errors.New("只支持写 nginx 配置文件")
+	}
+	if len(content) > 1<<20 {
+		return NginxSaveResult{}, errors.New("文件太大（超过 1 MB）")
+	}
+
+	res := NginxSaveResult{Backup: path + ".emterm.bak"}
+	b64 := base64.StdEncoding.EncodeToString([]byte(content))
+	script := fmt.Sprintf(`cp -p %s %s 2>/dev/null
+echo %s | base64 -d > %s 2>/tmp/emterm-nginx-write.err || { cat /tmp/emterm-nginx-write.err; echo __WRITE_FAIL__; exit 0; }
+OUT=$(nginx -t 2>&1)
+echo "$OUT"
+echo __TEST_SPLIT__
+if echo "$OUT" | grep -q "test is successful"; then
+  echo __TEST_OK__
+  (systemctl reload nginx 2>&1 || nginx -s reload 2>&1) | tail -n 6
+  echo __RELOADED__
+else
+  cp -p %s %s 2>/dev/null
+  echo __TEST_FAIL__
+fi`,
+		shellQuote(path), shellQuote(res.Backup),
+		b64, shellQuote(path),
+		shellQuote(res.Backup), shellQuote(path),
+	)
+	out, err := e.Client.Exec("sh -c " + shellQuote(script))
+	if err != nil && strings.TrimSpace(out) == "" {
+		return res, fmt.Errorf("保存失败：%v", err)
+	}
+	text := out
+	if i := strings.Index(text, "__TEST_SPLIT__"); i >= 0 {
+		res.TestMsg = strings.TrimSpace(text[:i])
+		rest := text[i+len("__TEST_SPLIT__"):]
+		switch {
+		case strings.Contains(rest, "__RELOADED__"):
+			res.TestOK = true
+			res.ReloadMsg = strings.TrimSpace(strings.ReplaceAll(rest, "__RELOADED__", ""))
+		case strings.Contains(rest, "__TEST_FAIL__"):
+			res.TestOK = false
+		}
+	} else if strings.Contains(text, "__WRITE_FAIL__") {
+		return res, fmt.Errorf("写入失败：%s", strings.TrimSpace(strings.ReplaceAll(text, "__WRITE_FAIL__", "")))
+	}
+	if !res.TestOK {
+		return res, nil // 由调用方展示 nginx -t 的报错
+	}
+	return res, nil
+}
+
 func (a *App) NginxConfig(termID, path string) (string, error) {
 	e := a.entry(termID)
 	if e == nil {

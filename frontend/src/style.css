@@ -5144,3 +5144,47 @@ body.immersive .immersive-exit {
   font-family: var(--mono, ui-monospace, Consolas, monospace);
   padding-bottom: 3px;
 }
+
+/* Nginx 配置编辑器 */
+.modal-body.ngx-editor-body {
+  padding: 12px 14px 8px;
+  max-height: 76vh;
+  overflow: hidden;
+}
+.ngx-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+}
+.ngx-editor {
+  width: 100%;
+  height: 62vh;
+  min-height: 360px;
+  resize: vertical;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-3);
+  color: var(--text);
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 12.5px;
+  line-height: 1.6;
+  tab-size: 2;
+  outline: none;
+  white-space: pre;
+  overflow: auto;
+}
+.ngx-editor:focus {
+  border-color: var(--accent);
+}
+.ngx-save-status { min-height: 0; }
+.ngx-save-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.ngx-save-ok { font-size: 12px; color: #7fd88f; }
+.ngx-save-fail { font-size: 12px; color: #f07178; }

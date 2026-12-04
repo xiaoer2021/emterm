@@ -176,6 +176,14 @@ export interface NginxInfo {
   message: string;
 }
 
+/** 保存 nginx 配置后的检查结果 */
+export interface NginxSaveResult {
+  testOk: boolean;
+  testMsg: string;
+  reloadMsg: string;
+  backup: string;
+}
+
 /** 一条分类后的系统日志 */
 export interface LogEntry {
   time: string;
@@ -514,6 +522,8 @@ export const api = {
     app().AllowService(termId, name, remove) as Promise<string>,
   nginxInfo: (termId: string) => app().NginxInfo(termId) as Promise<NginxInfo>,
   nginxConfig: (termId: string, path: string) => app().NginxConfig(termId, path) as Promise<string>,
+  nginxSaveConfig: (termId: string, path: string, content: string) =>
+    app().NginxSaveConfig(termId, path, content) as Promise<NginxSaveResult>,
   logQuery: (termId: string, hours: number) => app().LogQuery(termId, hours) as Promise<LogResult>,
   logTail: (termId: string, target: string, lines: number) =>
     app().LogTail(termId, target, lines) as Promise<string>,
