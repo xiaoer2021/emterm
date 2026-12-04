@@ -575,6 +575,7 @@ export namespace main {
 	    src: string;
 	    proto: string;
 	    scope: string;
+	    kind: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RouteEntry(source);
@@ -589,6 +590,7 @@ export namespace main {
 	        this.src = source["src"];
 	        this.proto = source["proto"];
 	        this.scope = source["scope"];
+	        this.kind = source["kind"];
 	    }
 	}
 	export class RouteRule {
@@ -617,6 +619,7 @@ export namespace main {
 	    name: string;
 	    id: string;
 	    routes: RouteEntry[];
+	    kind: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new RouteTable(source);
@@ -627,6 +630,7 @@ export namespace main {
 	        this.name = source["name"];
 	        this.id = source["id"];
 	        this.routes = this.convertValues(source["routes"], RouteEntry);
+	        this.kind = source["kind"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

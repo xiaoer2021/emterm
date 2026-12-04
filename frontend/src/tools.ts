@@ -7,6 +7,7 @@ import {
   type NginxInfo,
   type ProcInfo,
   type Route,
+  type RouteEntry,
   type RouteInfo,
   type SysInfo,
 } from './api';
@@ -263,6 +264,7 @@ export class ToolsPanel {
   private fwCheckIn!: HTMLInputElement;
   private fwCheckRes!: HTMLElement;
   private fwSearch!: HTMLInputElement;
+  private fwPop: HTMLElement | null = null;
   private fwRuleQuery = '';
   private fwRulesOpen = false;
   private fwSummary!: HTMLButtonElement;
@@ -1815,23 +1817,24 @@ export class ToolsPanel {
         h('div', { class: 'pr-top' }, [
           h('span', { class: 'pr-name' }, p.name),
           h('span', { class: 'pr-kind' }, p.kind),
-          h('div', { class: 'spacer' }),
-          h('button', {
-            class: 'btn xs',
-            title: '先发 SIGTERM，让它自己收尾',
-            onclick: (e: Event) => {
-              e.stopPropagation();
-              void this.killProc(p, false);
-            },
-          }, '结束'),
-          h('button', {
-            class: 'btn xs danger',
-            title: 'SIGKILL，强制终止',
-            onclick: (e: Event) => {
-              e.stopPropagation();
-              void this.killProc(p, true);
-            },
-          }, '强制'),
+          h('div', { class: 'pr-actions' }, [
+            h('button', {
+              class: 'btn xs',
+              title: '先发 SIGTERM，让它自己收尾',
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                void this.killProc(p, false);
+              },
+            }, '结束'),
+            h('button', {
+              class: 'btn xs danger',
+              title: 'SIGKILL，强制终止',
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                void this.killProc(p, true);
+              },
+            }, '强制'),
+          ]),
         ]),
         h('div', { class: 'pr-meta' }, [
           h('span', null, `PID ${p.pid}`),
@@ -1931,34 +1934,96 @@ export class ToolsPanel {
   private renderRoute(info: RouteInfo): void {
     clear(this.routeBody);
 
+    const allRoutes = (info.tables || []).flatMap((t) => t.routes);
+    const def = allRoutes.filter((r) => r.kind === 'default').sort((a) => (a.table === 'main' ? -1 : 1));
+    const connected = allRoutes.filter((r) => r.kind === 'connected');
+    const staticR = allRoutes.filter((r) => r.kind === 'static');
+    const policyRoutes = allRoutes.filter((r) => r.kind === 'policy');
+    const systemRoutes = allRoutes.filter((r) => r.kind === 'system');
+    const policyRules = (info.rules || []).filter((r) => r.table && r.table !== 'local' && r.table !== 'main' && r.table !== 'default');
+    const baseRules = (info.rules || []).filter((r) => !policyRules.includes(r));
+
+    const rowEl = (r: RouteEntry): HTMLElement =>
+      h('div', { class: `rt-row ${r.kind}` }, [
+        h('span', { class: `rt-dot ${r.kind}` }),
+        h('span', { class: 'rt-dst' }, r.dst),
+        r.via ? h('span', { class: 'rt-via' }, ['→ ', r.via]) : h('span', { class: 'rt-via dim' }, '直连'),
+        r.dev ? h('span', { class: 'rt-chip' }, r.dev) : null,
+        r.table !== 'main' ? h('span', { class: 'rt-chip subtle' }, `表 ${r.table}`) : null,
+        h('div', { class: 'spacer' }),
+        h('button', {
+          class: 'rt-del',
+          title: '删除这条路由',
+          onclick: async () => {
+            const ok = await confirmDialog('删除路由', `删除 ${r.dst}${r.via ? ` → ${r.via}` : ''}？`, { okText: '删除', danger: true });
+            if (!ok) return;
+            try {
+              toast(await api.routeDel(this.termId, r.dst, r.via, r.dev, r.table), 'ok', 5000);
+            } catch (e) {
+              toast(String(e), 'error', 8000);
+            }
+            await this.loadRoute();
+          },
+        }, '删除'),
+      ]);
+
+    /* 1) 真正的出口 */
+    const hero = h('div', { class: 'rt-hero' }, [
+      h('div', { class: 'rt-hero-label' }, '上网走这里'),
+      def.length
+        ? h('div', { class: 'rt-hero-main' }, [
+            h('span', { class: 'rt-hero-arrow' }, 'default →'),
+            h('span', { class: 'rt-hero-gw' }, def[0].via || '（无网关）'),
+            def[0].dev ? h('span', { class: 'rt-chip' }, def[0].dev) : null,
+          ])
+        : h('div', { class: 'rt-hero-main muted' }, '没有默认路由：这台机器访问不了外网'),
+      connected.length
+        ? h('div', { class: 'rt-hero-net' }, [
+            h('span', { class: 'rt-hero-label2' }, '本机网段'),
+            ...connected.slice(0, 4).map((r) => h('span', { class: 'rt-net-item' }, `${r.dst}${r.dev ? ` · ${r.dev}` : ''}`)),
+          ])
+        : null,
+      staticR.length ? h('div', { class: 'rt-hero-net' }, [
+        h('span', { class: 'rt-hero-label2' }, '额外静态路由'),
+        ...staticR.slice(0, 6).map((r) => h('span', { class: 'rt-net-item' }, `${r.dst}${r.via ? ` → ${r.via}` : ''}`)),
+      ]) : null,
+    ]);
+    this.routeBody.append(hero);
+
+    /* 2) 持久化横幅 */
     this.routeBody.append(
-      h('div', { class: `route-flag ${info.persisted ? 'ok' : 'warn'}` }, [
-        h('span', { class: 'route-flag-dot' }),
-        h('span', null, info.persisted
-          ? '这些路由有开机持久化配置（重启后还在）'
-          : '注意：没找到开机持久化配置——现在加的路由重启后会丢'),
+      h('div', { class: `rt-banner ${info.persisted ? 'ok' : 'warn'}` }, [
+        h('span', { class: 'rt-banner-dot' }),
+        h('span', null, info.persisted ? '有开机持久化配置，重启后这些路由还在' : '没有开机持久化配置：现在加的路由重启后会丢'),
       ]),
-      ...(info.hints || []).map((t) => h('div', { class: 'route-hint' }, t)),
+      ...(info.hints || []).slice(0, 2).map((t) => h('div', { class: 'rt-hint' }, t)),
     );
 
-    // 策略
-    this.routeBody.append(h('div', { class: 'route-sec' }, `路由策略（ip rule）· ${info.rules.length} 条`));
-    if (!info.rules.length) {
-      this.routeBody.append(h('div', { class: 'tempty' }, '没有策略（只有默认的 local/main/default）'));
+    /* 3) 策略路由（折叠） */
+    const policyFold = h('details', { class: 'rt-fold', open: '' }, [
+      h('summary', null, [
+        h('span', null, '策略路由'),
+        h('span', { class: 'rt-count' }, `${policyRules.length} 条策略 · ${policyRoutes.length} 条路由`),
+      ]),
+    ]);
+    if (!policyRules.length && !policyRoutes.length) {
+      policyFold.append(h('div', { class: 'rt-empty' }, '没有自定义策略（只有系统默认的 local / main）'));
     }
-    for (const r of info.rules) {
-      this.routeBody.append(
-        h('div', { class: 'route-row' }, [
-          h('span', { class: 'route-prio' }, r.prio || '—'),
-          h('span', { class: 'route-raw' }, r.raw),
+    for (const p of policyRules) {
+      policyFold.append(
+        h('div', { class: 'rt-row policy' }, [
+          h('span', { class: 'rt-dot policy' }),
+          h('span', { class: 'rt-dst' }, p.from ? `来自 ${p.from}` : '所有来源'),
+          h('span', { class: 'rt-via' }, ['查表 → ', p.table]),
+          h('span', { class: 'rt-chip' }, `优先级 ${p.prio || '—'}`),
           h('div', { class: 'spacer' }),
           h('button', {
-            class: 'btn xs',
+            class: 'rt-del',
             onclick: async () => {
-              const ok = await confirmDialog('删除策略', `删除这条策略？\n\n${r.raw}`, { okText: '删除', danger: true });
+              const ok = await confirmDialog('删除策略', `删除这条策略？\n${p.raw}`, { okText: '删除', danger: true });
               if (!ok) return;
               try {
-                toast(await api.ruleDel(this.termId, r.from, r.table, r.prio), 'ok', 5000);
+                toast(await api.ruleDel(this.termId, p.from, p.table, p.prio), 'ok', 5000);
               } catch (e) {
                 toast(String(e), 'error', 8000);
               }
@@ -1968,34 +2033,29 @@ export class ToolsPanel {
         ]),
       );
     }
+    for (const r of policyRoutes) policyFold.append(rowEl(r));
+    this.routeBody.append(policyFold);
 
-    // 路由表
-    for (const t of info.tables) {
-      this.routeBody.append(h('div', { class: 'route-sec' }, `路由表 ${t.name} · ${t.routes.length} 条`));
-      for (const rt of t.routes) {
-        this.routeBody.append(
-          h('div', { class: 'route-row' }, [
-            h('span', { class: 'route-dst' }, rt.dst),
-            h('span', { class: 'route-via' }, rt.via ? `via ${rt.via}` : '直连'),
-            rt.dev ? h('span', { class: 'route-dev' }, rt.dev) : null,
-            h('div', { class: 'spacer' }),
-            h('button', {
-              class: 'btn xs',
-              onclick: async () => {
-                const ok = await confirmDialog('删除路由', `删除 ${rt.dst}${rt.via ? ` via ${rt.via}` : ''}？`, { okText: '删除', danger: true });
-                if (!ok) return;
-                try {
-                  toast(await api.routeDel(this.termId, rt.dst, rt.via, rt.dev, rt.table), 'ok', 5000);
-                } catch (e) {
-                  toast(String(e), 'error', 8000);
-                }
-                await this.loadRoute();
-              },
-            }, '删除'),
-          ]),
-        );
+    /* 4) 系统 / 容器路由（默认收起） */
+    const sysFold = h('details', { class: 'rt-fold' }, [
+      h('summary', null, [
+        h('span', null, '系统与容器路由'),
+        h('span', { class: 'rt-count' }, `${systemRoutes.length} 条（local、docker、组播等，一般不用管）`),
+      ]),
+    ]);
+    for (const r of systemRoutes.slice(0, 120)) sysFold.append(rowEl(r));
+    if (baseRules.length) {
+      sysFold.append(h('div', { class: 'rt-sub' }, '系统默认策略'));
+      for (const p of baseRules) {
+        sysFold.append(h('div', { class: 'rt-row system' }, [
+          h('span', { class: 'rt-dot system' }),
+          h('span', { class: 'rt-dst' }, p.from ? `来自 ${p.from}` : '所有来源'),
+          h('span', { class: 'rt-via' }, ['查表 → ', p.table]),
+          h('span', { class: 'rt-chip' }, `优先级 ${p.prio || '—'}`),
+        ]));
       }
     }
+    this.routeBody.append(sysFold);
   }
 
   private routeForm(title: string, fields: Array<{ key: string; label: string; placeholder: string; value?: string }>, onOk: (v: Record<string, string>) => Promise<string>): void {
@@ -2141,7 +2201,7 @@ export class ToolsPanel {
 
     /* 放行 */
     this.fwRes.append(
-      this.fwSection('放行端口', null, [this.fwAllowBlock(), this.fwOpenLists(info), this.fwPortCheck()]),
+      this.fwSection('放行端口', null, [this.fwPortField(info), this.fwServiceRow(info), this.fwPortCheck()]),
     );
 
     /* iptables */
@@ -2247,48 +2307,113 @@ export class ToolsPanel {
     }
   }
 
-  /** 放行表单 + 常用端口 */
-  private fwAllowBlock(): HTMLElement {
-    this.fwPort = h('input', { class: 'input', placeholder: '8080 或 3306-3310' }) as HTMLInputElement;
-    this.fwPort.addEventListener('keydown', (e: Event) => {
-      if ((e as KeyboardEvent).key === 'Enter') void this.fwPortAction(false);
-    });
-
-    this.fwProto = h('select', { class: 'input' }) as HTMLSelectElement;
+  /** 放行的端口：左边标签，右边一个下拉框（点开＝搜索 + 添加 + 逐条删除） */
+  private fwPortField(info: FirewallInfo): HTMLElement {
+    this.fwPop?.remove();
+    this.fwPop = null;
+    this.fwProto = h('select', { class: 'input pf-proto' }) as HTMLSelectElement;
     this.fwProto.append(
       h('option', { value: 'tcp' }, 'TCP'),
       h('option', { value: 'udp' }, 'UDP'),
       h('option', { value: 'both' }, 'TCP+UDP'),
     );
+    this.fwPort = h('input', { class: 'input pf-input', placeholder: '8080 或 3306-3310' }) as HTMLInputElement;
+    this.fwPort.addEventListener('keydown', (e: Event) => {
+      if ((e as KeyboardEvent).key === 'Enter') void this.fwPortAction(false);
+    });
+    const search = h('input', { class: 'input pf-search', placeholder: '搜索已放行的端口…' }) as HTMLInputElement;
+    const list = h('div', { class: 'pf-list' });
 
-    const quick: Array<[string, string]> = [
-      ['SSH', '22'],
-      ['HTTP', '80'],
-      ['HTTPS', '443'],
-      ['MySQL', '3306'],
-      ['Redis', '6379'],
-    ];
-    const quickBar = h('div', { class: 'fw-quick' });
-    for (const [name, port] of quick) {
-      quickBar.append(
-        h('button', {
-          class: 'fw-quick-chip',
-          title: `填 ${port}`,
-          onclick: () => {
-            this.fwPort.value = this.fwPort.value ? `${this.fwPort.value}, ${port}` : port;
-            this.fwPort.focus();
-          },
-        }, name),
-      );
-    }
+    const trigger = h('button', { class: 'pf-trigger' }, [
+      h('span', { class: 'pf-value' }, info.ports.length ? `${info.ports.length} 个端口` : '未单独放行'),
+      h('span', { class: 'pf-caret' }, '▾'),
+    ]);
 
-    return h('div', { class: 'fw-allow-card' }, [
-      h('div', { class: 'fw-form' }, [
-        this.fwProto,
-        this.fwPort,
-        h('button', { class: 'btn primary sm', onclick: () => void this.fwPortAction(false) }, '放行'),
-      ]),
-      quickBar,
+    const pop = h('div', { class: 'pf-pop' }, [
+      h('div', { class: 'pf-add' }, [this.fwProto, this.fwPort, h('button', {
+        class: 'btn primary sm',
+        onclick: () => void this.fwPortAction(false),
+      }, '放行')]),
+      search,
+      list,
+    ]);
+    pop.style.display = 'none';
+    // 浮层挂到 body，避免被工具面板/卡片裁切，也不会被后面的元素盖住
+    this.fwPop = pop;
+    document.body.append(pop);
+
+    const renderList = (): void => {
+      const q = search.value.trim();
+      const shown = q ? info.ports.filter((x) => x.includes(q)) : info.ports;
+      clear(list);
+      if (!shown.length) {
+        list.append(h('div', { class: 'pf-empty' }, info.ports.length ? '没有匹配的端口' : '还没有单独放行的端口，上面输入后点「放行」'));
+        return;
+      }
+      for (const x of shown) {
+        list.append(
+          h('div', { class: 'pf-item' }, [
+            h('span', { class: 'pf-item-port' }, x),
+            h('button', {
+              class: 'btn xs danger',
+              onclick: () => void this.fwPortAction(true, x),
+            }, '删除'),
+          ]),
+        );
+      }
+    };
+
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const closed = pop.style.display === 'none';
+      if (closed) {
+        const r = trigger.getBoundingClientRect();
+        const width = Math.max(280, Math.min(r.width + 60, window.innerWidth - r.left - 12));
+        pop.style.position = 'fixed';
+        pop.style.width = `${width}px`;
+        pop.style.left = `${Math.min(r.left, window.innerWidth - width - 10)}px`;
+        const below = window.innerHeight - r.bottom;
+        pop.style.top = below < 260 ? `${Math.max(8, r.top - 8 - 300)}px` : `${r.bottom + 4}px`;
+        pop.style.display = '';
+        renderList();
+        search.value = '';
+        search.focus();
+      } else {
+        pop.style.display = 'none';
+      }
+    });
+    search.addEventListener('input', renderList);
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', () => {
+      if (pop.style.display !== 'none') pop.style.display = 'none';
+    });
+    renderList();
+
+    return h('div', { class: 'pf' }, [
+      h('span', { class: 'pf-label' }, '放行的端口'),
+      h('div', { class: 'pf-box' }, [trigger]),
+    ]);
+  }
+
+  /** 已放行的服务（单条可撤销） */
+  private fwServiceRow(info: FirewallInfo): HTMLElement {
+    return h('div', { class: 'fw-open' }, [
+      h('span', { class: 'fw-open-label' }, '服务'),
+      ...(info.services.length
+        ? info.services.map((x) =>
+            h('span', { class: 'fw-tag removable' }, [
+              h('span', null, x),
+              h('button', {
+                class: 'fw-tag-x',
+                title: '撤销这一条',
+                onclick: () => void this.fwServiceAction(x, true),
+              }, '✕'),
+            ]),
+          )
+        : [h('span', { class: 'fw-muted' }, '无')]),
+      ...(info.richRules.length
+        ? info.richRules.map((x) => h('span', { class: 'fw-tag' }, x))
+        : []),
     ]);
   }
 
@@ -2347,34 +2472,6 @@ export class ToolsPanel {
     search.addEventListener('input', render);
     render();
     return h('div', { class: 'pd' }, [head, body]);
-  }
-
-  /** 已有的放行服务 / 端口（都能单条撤销） */
-  private fwOpenLists(info: FirewallInfo): HTMLElement {
-    const svcRow = (label: string, items: string[], onRemove?: (x: string) => void): HTMLElement =>
-      h('div', { class: 'fw-open' }, [
-        h('span', { class: 'fw-open-label' }, label),
-        ...(items.length
-          ? items.map((x) =>
-              onRemove
-                ? h('span', { class: 'fw-tag removable' }, [
-                    h('span', null, x),
-                    h('button', {
-                      class: 'fw-tag-x',
-                      title: '撤销这一条',
-                      onclick: () => onRemove(x),
-                    }, '✕'),
-                  ])
-                : h('span', { class: 'fw-tag' }, x),
-            )
-          : [h('span', { class: 'fw-muted' }, '无')]),
-      ]);
-
-    return h('div', { class: 'fw-open-lists' }, [
-      this.portDropdown('放行的端口', info.ports, (x) => void this.fwPortAction(true, x), '还没有单独放行的端口'),
-      svcRow('服务', info.services, (x) => void this.fwServiceAction(x, true)),
-      info.richRules.length ? svcRow('rich', info.richRules) : h('span', { class: 'fw-muted hidden' }, ''),
-    ]);
   }
 
   private async fwServiceAction(name: string, remove: boolean): Promise<void> {

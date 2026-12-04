@@ -17,6 +17,7 @@ type RouteEntry struct {
 	Src   string `json:"src"`
 	Proto string `json:"proto"`
 	Scope string `json:"scope"`
+	Kind  string `json:"kind"` // default | connected | static | system | policy
 }
 
 type RouteRule struct {
@@ -32,6 +33,7 @@ type RouteTable struct {
 	Name   string       `json:"name"`
 	ID     string       `json:"id"`
 	Routes []RouteEntry `json:"routes"`
+	Kind   string       `json:"kind"` // main | policy | system
 }
 
 type RouteInfo struct {
@@ -160,6 +162,50 @@ func (a *App) RouteInfo(termID string) (RouteInfo, error) {
 			}
 		}
 		info.Rules = append(info.Rules, rule)
+	}
+
+	// 标记：哪些表是策略表、哪些是系统表；哪些路由是"真正在用"的
+	ruleTables := map[string]bool{}
+	for _, r := range info.Rules {
+		if r.Table != "" && r.Table != "local" && r.Table != "main" && r.Table != "default" {
+			ruleTables[r.Table] = true
+		}
+	}
+	for ti := range info.Tables {
+		t := &info.Tables[ti]
+		switch {
+		case t.Name == "main" || t.Name == "254":
+			t.Kind = "main"
+		case ruleTables[t.Name]:
+			t.Kind = "policy"
+		default:
+			t.Kind = "system"
+		}
+		for ei := range t.Routes {
+			r := &t.Routes[ei]
+			switch {
+			case r.Dst == "default":
+				r.Kind = "default"
+			case t.Kind == "policy":
+				r.Kind = "policy"
+			case t.Kind == "system":
+				r.Kind = "system"
+			case strings.Contains(r.Dst, "multicast") || strings.Contains(r.Dst, "broadcast") ||
+				strings.HasPrefix(r.Dst, "224.") || strings.HasPrefix(r.Dst, "239.") ||
+				strings.HasPrefix(r.Dst, "ff") || strings.HasPrefix(r.Dst, "fe80") ||
+				strings.HasPrefix(r.Dst, "127.") || strings.HasPrefix(r.Dst, "169.254"):
+				r.Kind = "system"
+			case r.Dev != "" && (strings.HasPrefix(r.Dev, "docker") || strings.HasPrefix(r.Dev, "br-") ||
+				strings.HasPrefix(r.Dev, "veth") || strings.HasPrefix(r.Dev, "cni") ||
+				strings.HasPrefix(r.Dev, "flannel") || strings.HasPrefix(r.Dev, "cali") ||
+				strings.HasPrefix(r.Dev, "virbr")):
+				r.Kind = "system"
+			case r.Proto == "kernel" && (r.Scope == "link" || r.Scope == "host"):
+				r.Kind = "connected"
+			default:
+				r.Kind = "static"
+			}
+		}
 	}
 
 	// 持久化检测：rc.local / netplan / network-scripts / systemd-networkd

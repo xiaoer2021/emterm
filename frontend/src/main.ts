@@ -289,6 +289,32 @@ function buildLayout(): void {
 
   ui.termArea = h('div', { class: 'term-area' }, [ui.empty]);
   ui.toolsHost = h('div', { class: 'tools-host' });
+  // 工具面板左边界的拖拽把手（面板打开时才显示）
+  const toolsResizer = h('div', { class: 'tools-resizer', title: '拖动调整工具面板宽度' });
+  toolsResizerEl = toolsResizer;
+  toolsResizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const startX = (e as MouseEvent).clientX;
+    const startW = ui.toolsHost?.getBoundingClientRect().width || toolsW();
+    const move = (ev: MouseEvent): void => {
+      const maxW = Math.min(760, Math.round(window.innerWidth * 0.62));
+      const w = Math.min(maxW, Math.max(300, startW - (ev.clientX - startX)));
+      document.documentElement.style.setProperty('--tools-w', `${w}px`);
+    };
+    const up = (): void => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      document.body.classList.remove('resizing-h');
+      const w = Math.round(ui.toolsHost?.getBoundingClientRect().width || toolsW());
+      localStorage.setItem('emterm.tools.w', String(w));
+      for (const x of state.tabs) {
+        if (x.pane.classList.contains('active')) x.view?.refit();
+      }
+    };
+    document.body.classList.add('resizing-h');
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  });
 
   ui.statusLeft = h('span', { class: 'status-left' }, '未连接');
   ui.statusMid = h('span', { class: 'status-mid' }, '');
@@ -376,7 +402,7 @@ function buildLayout(): void {
       sidebarResizer,
       h('main', { class: 'main' }, [
         ui.tabbar,
-        h('div', { class: 'workspace' }, [ui.termArea, rail, ui.toolsHost]),
+        h('div', { class: 'workspace' }, [ui.termArea, rail, toolsResizer, ui.toolsHost]),
       ]),
     ]),
     h('footer', { class: 'statusbar' }, [
@@ -688,13 +714,23 @@ async function createGroup(dir: 'h' | 'v', sessionIds: string[]): Promise<void> 
   toast(`${state.groups[state.groups.length - 1].name} 已创建：${termIds.length} 个终端并排显示`, 'info');
 }
 
-/** 工具面板宽度（CSS px），和样式里的 .tools-host width 保持一致 */
-const TOOLS_W = 380;
+/** 工具面板宽度（CSS px），可从 --tools-w 读，默认 380 */
+const TOOLS_W_DEFAULT = 380;
+function toolsW(): number {
+  const v = Number(getComputedStyle(document.documentElement).getPropertyValue('--tools-w').replace('px', '').trim());
+  return v >= 300 && v <= 900 ? v : TOOLS_W_DEFAULT;
+}
+const savedToolsW = Number(localStorage.getItem('emterm.tools.w'));
+if (savedToolsW >= 300 && savedToolsW <= 900) {
+  document.documentElement.style.setProperty('--tools-w', `${savedToolsW}px`);
+}
 /** 图标条宽度，面板展开时它让位，所以窗口只补差出来的那部分 */
 const RAIL_W = 52;
 
 /** 右侧工具图标条：面板打开时隐藏，避免中间多出一条 */
 let railEl: HTMLElement | null = null;
+/** 工具面板左边界的拖拽把手 */
+let toolsResizerEl: HTMLElement | null = null;
 
 /** 打开工具面板前把窗口加宽，保证终端宽度不变 */
 let grownFrom: { x: number; y: number; w: number; h: number } | null = null;
@@ -738,7 +774,7 @@ async function growForPanel(): Promise<void> {
     if (maximised) return; // 最大化时没法再变宽
     const b = await api.windowBounds();
     if (!b || b.w <= 0 || b.h <= 0) return;
-    const delta = TOOLS_W - RAIL_W;
+    const delta = toolsW() - RAIL_W;
     const availW = window.screen.availWidth;
     const roomRight = availW - (b.x + b.w);
     let target: Bounds;
@@ -778,6 +814,7 @@ function syncToolsVisibility(): void {
   const wasOpen = host.classList.contains('open');
   // 面板打开时收起工具图标条，布局就是「终端 + 工具面板」两条
   railEl?.classList.toggle('hidden', on);
+  toolsResizerEl?.classList.toggle('on', on);
 
   const refitAll = (): void => {
     for (const x of state.tabs) {

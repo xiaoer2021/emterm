@@ -209,6 +209,7 @@ export interface RouteEntry {
   src: string;
   proto: string;
   scope: string;
+  kind: 'default' | 'connected' | 'static' | 'system' | 'policy';
 }
 
 export interface RouteRule {
@@ -224,6 +225,7 @@ export interface RouteTable {
   name: string;
   id: string;
   routes: RouteEntry[];
+  kind?: 'main' | 'policy' | 'system';
 }
 
 export interface RouteInfo {

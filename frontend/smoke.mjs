@@ -335,12 +335,14 @@ const MOCK = `
       persisted: false,
       hints: ['没找到开机持久化配置：现在这些路由/策略是运行时的，重启后会丢失'],
       tables: [
-        { name: 'main', id: 'main', routes: [
-          { table: 'main', dst: 'default', via: '192.168.20.1', dev: 'eth0', proto: 'dhcp', scope: 'global', src: '' },
-          { table: 'main', dst: '192.168.20.0/24', via: '', dev: 'eth0', proto: 'kernel', scope: 'link', src: '' },
+        { name: 'main', id: 'main', kind: 'main', routes: [
+          { table: 'main', dst: 'default', via: '192.168.20.1', dev: 'eth0', proto: 'dhcp', scope: 'global', src: '', kind: 'default' },
+          { table: 'main', dst: '192.168.20.0/24', via: '', dev: 'eth0', proto: 'kernel', scope: 'link', src: '', kind: 'connected' },
+          { table: 'main', dst: '224.0.0.0/4', via: '', dev: 'eth0', proto: 'static', scope: 'link', src: '', kind: 'system' },
+          { table: 'main', dst: '172.17.0.0/16', via: '', dev: 'docker0', proto: 'kernel', scope: 'link', src: '', kind: 'system' },
         ] },
-        { name: '100', id: '100', routes: [
-          { table: '100', dst: '10.8.0.0/24', via: '192.168.20.254', dev: 'eth0', proto: 'static', scope: 'global', src: '' },
+        { name: '100', id: '100', kind: 'policy', routes: [
+          { table: '100', dst: '10.8.0.0/24', via: '192.168.20.254', dev: 'eth0', proto: 'static', scope: 'global', src: '', kind: 'policy' },
         ] },
       ],
       rules: [
@@ -794,12 +796,49 @@ await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textCon
 await sleep(700);
 report.procRows = await evaluate(`document.querySelectorAll('.tools-view.active .pr-row').length`);
 report.procFirst = await evaluate(`document.querySelector('.tools-view.active .pr-name')?.textContent || ''`);
+report.procOverlap = await evaluate(`(() => {
+  const rows = [...document.querySelectorAll('.tools-view.active .pr-row')];
+  if (rows.length < 2) return 'few';
+  const a = rows[0].getBoundingClientRect(), b = rows[1].getBoundingClientRect();
+  return b.top >= a.bottom - 1 ? 'ok' : 'OVERLAP ' + a.bottom.toFixed(0) + '>' + b.top.toFixed(0);
+})()`);
 await shot('ui-34-proc.png');
+// 工具面板拖拽调宽
+report.toolsResizer = await evaluate(`!!document.querySelector('.tools-resizer.on')`);
+report.toolsWidthBefore = await evaluate(`Math.round(document.querySelector('.tools-host').getBoundingClientRect().width)`);
+await evaluate(`(() => {
+  const r = document.querySelector('.tools-resizer.on');
+  if (!r) return 'no-resizer';
+  const rect = r.getBoundingClientRect();
+  const x = rect.left + 2, y = rect.top + 200;
+  r.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
+  window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: x - 90, clientY: y }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x - 90, clientY: y }));
+  return 'dragged';
+})()`);
+await sleep(400);
+report.toolsWidthAfter = await evaluate(`Math.round(document.querySelector('.tools-host').getBoundingClientRect().width)`);
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '路由')?.click()`);
 await sleep(700);
-report.routeRows = await evaluate(`document.querySelectorAll('.tools-view.active .route-row').length`);
-report.routeFlag = await evaluate(`document.querySelector('.tools-view.active .route-flag')?.textContent || ''`);
+report.routeRows = await evaluate(`document.querySelectorAll('.tools-view.active .rt-row').length`);
+report.routeHero = await evaluate(`document.querySelector('.tools-view.active .rt-hero-main')?.textContent || ''`);
+report.routeFlag = await evaluate(`document.querySelector('.tools-view.active .rt-banner')?.textContent || ''`);
+report.routePolicyFold = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .rt-fold summary')].map(s => s.textContent).join(' || ')`,
+);
 await shot('ui-35-route.png');
+// 防火墙的放行端口下拉
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '防火墙')?.click()`);
+await sleep(900);
+report.pfField = await evaluate(`document.querySelector('.pf-trigger')?.textContent || ''`);
+report.pfLabel = await evaluate(`document.querySelector('.pf-label')?.textContent || ''`);
+await evaluate(`document.querySelector('.pf-trigger')?.click()`);
+await sleep(300);
+report.pfItems = await evaluate(`document.querySelectorAll('.pf-item').length`);
+report.pfSearch = await evaluate(`!!document.querySelector('.pf-search')`);
+await shot('ui-36-fw-ports.png');
+await evaluate(`document.body.click()`);
+await sleep(200);
 
 // 日志
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '日志')?.click()`);
