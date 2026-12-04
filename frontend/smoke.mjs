@@ -675,7 +675,7 @@ report.fwTags = await evaluate(
   `[...document.querySelectorAll('.tools-view.active .fw-tag')].map(e => e.textContent).join(' | ')`,
 );
 report.fwButtons = await evaluate(
-  `[...document.querySelectorAll('.tools-view.active .fw-actions .btn')].map(e => e.textContent).join(' | ')`,
+  `[...document.querySelectorAll('.tools-view.active .fw-btns .btn')].map(e => e.textContent).join(' | ')`,
 );
 await shot('ui-29-firewall.png');
 await evaluate(`document.querySelector('.tools-head .btn.icon[title*="关闭"]')?.click()`);

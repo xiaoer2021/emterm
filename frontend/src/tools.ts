@@ -872,10 +872,10 @@ export class ToolsPanel {
   /* ---------- 防火墙 ---------- */
 
   private buildFw(): HTMLElement {
-    this.fwRes = h('div', { class: 'fw-body' });
-    this.fwBtn = h('button', { class: 'btn', onclick: () => void this.loadFw() }, '刷新');
+    this.fwRes = h('div', { class: 'fw' });
+    this.fwBtn = h('button', { class: 'btn sm', onclick: () => void this.loadFw() }, '刷新');
     return this.makeView('fw', [
-      h('section', { class: 'tcard full' }, [
+      h('section', { class: 'tcard full fw-card' }, [
         h('div', { class: 'tcard-head' }, [
           h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '防火墙')]),
           h('div', { class: 'spacer' }),
@@ -886,17 +886,123 @@ export class ToolsPanel {
     ]);
   }
 
-  /** 放行端口那一块（每次都重建，放在规则上方） */
+  async loadFw(): Promise<void> {
+    this.fwBtn.disabled = true;
+    clear(this.fwRes);
+    this.fwRes.append(h('div', { class: 'tempty' }, '正在读取防火墙状态…'));
+    try {
+      const info = await api.firewallInfo(this.termId);
+      this.fwAt = Date.now();
+      this.fwLast = info;
+      this.renderFw(info);
+    } catch (e) {
+      clear(this.fwRes);
+      this.fwRes.append(h('div', { class: 'tempty' }, String(e)));
+    } finally {
+      this.fwBtn.disabled = false;
+    }
+  }
+
+  /** 一个带标题的区块 */
+  private fwSection(title: string, extra: HTMLElement | null, children: HTMLElement[]): HTMLElement {
+    return h('div', { class: 'fw-sec' }, [
+      h('div', { class: 'fw-sec-head' }, [
+        h('span', { class: 'fw-sec-title' }, title),
+        h('div', { class: 'spacer' }),
+        extra,
+      ]),
+      ...children,
+    ]);
+  }
+
+  private renderFw(info: FirewallInfo): void {
+    clear(this.fwRes);
+
+    /* 状态 */
+    const on = info.hasFirewalld && info.active;
+    const meta: HTMLElement[] = [];
+    if (info.hasFirewalld) meta.push(h('span', null, `开机自启 ${info.enabled ? '是' : '否'}`));
+    if (info.zone) meta.push(h('span', null, `默认区域 ${info.zone}`));
+    if (info.hasUfw) meta.push(h('span', null, 'ufw 已安装'));
+    this.fwRes.append(
+      h('div', { class: 'fw-status' }, [
+        h('div', { class: 'fw-status-main' }, [
+          h('span', { class: `fw-dot ${on ? 'on' : 'off'}` }),
+          h('span', null, info.hasFirewalld ? (on ? 'firewalld 运行中' : 'firewalld 已停止') : '未安装 firewalld'),
+        ]),
+        meta.length ? h('div', { class: 'fw-status-meta' }, meta) : null,
+      ]),
+    );
+    if (info.message) this.fwRes.append(h('div', { class: 'fw-note-line' }, info.message));
+
+    /* 操作 */
+    const btns = h('div', { class: 'fw-btns' });
+    if (info.hasFirewalld && on) {
+      btns.append(
+        h('button', {
+          class: 'btn sm',
+          onclick: () => void this.fwAction('stop', '停止 firewalld', '停止后现有规则全部失效，被挡的端口会立刻恢复。确定？'),
+        }, '停止'),
+        h('button', {
+          class: 'btn sm danger',
+          onclick: () => void this.fwAction('stop-disable', '停止并禁止开机自启', '停止规则，并取消开机自启（重启后也不会自己起来）。确定？'),
+        }, '停止并禁止自启'),
+        h('button', { class: 'btn sm', onclick: () => void this.fwAction('reload', '重载规则', '') }, '重载规则'),
+      );
+    } else if (info.hasFirewalld) {
+      btns.append(
+        h('button', {
+          class: 'btn sm primary',
+          onclick: () => void this.fwAction('start', '启动 firewalld', '启动后只放行默认服务（通常只有 ssh），其它端口会被挡。确定？'),
+        }, '启动'),
+        h('button', {
+          class: 'btn sm',
+          onclick: () => void this.fwAction('enable', '开启并设为开机自启', '启动 firewalld 并设为开机自启。确定？'),
+        }, '设为开机自启'),
+      );
+    }
+    if (btns.childElementCount) this.fwRes.append(btns);
+
+    /* 放行 */
+    this.fwRes.append(
+      this.fwSection('放行端口', null, [this.fwAllowBlock(), this.fwOpenLists(info)]),
+    );
+
+    /* iptables */
+    const hideBox = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    hideBox.checked = this.fwHideDocker;
+    hideBox.addEventListener('change', () => {
+      this.fwHideDocker = hideBox.checked;
+      this.renderFwRules();
+    });
+    this.fwRulesBox = h('div', { class: 'fw-rules-block' });
+    this.fwRes.append(
+      this.fwSection(
+        'iptables 规则',
+        h('label', { class: 'chk fw-hide' }, [hideBox, h('span', null, '隐藏 Docker')]),
+        [
+          h('div', { class: 'fw-note-line' }, '内核级包过滤：从上到下逐条匹配，命中即执行；Docker/K8s 会自己插链'),
+          this.fwRulesBox,
+          info.iptables.trim()
+            ? h('details', { class: 'fw-details' }, [
+                h('summary', null, '原始规则'),
+                h('pre', { class: 'fw-pre' }, info.iptables.trim()),
+              ])
+            : h('span', { class: 'fw-muted' }, ''),
+        ],
+      ),
+    );
+    this.renderFwRules();
+  }
+
+  /** 放行表单 + 常用端口 */
   private fwAllowBlock(): HTMLElement {
-    this.fwPort = h('input', {
-      class: 'input',
-      placeholder: '8080 或 3306-3310，多个用逗号',
-    }) as HTMLInputElement;
+    this.fwPort = h('input', { class: 'input', placeholder: '8080 或 3306-3310' }) as HTMLInputElement;
     this.fwPort.addEventListener('keydown', (e: Event) => {
       if ((e as KeyboardEvent).key === 'Enter') void this.fwPortAction(false);
     });
 
-    this.fwProto = h('select', { class: 'input fw-proto' }) as HTMLSelectElement;
+    this.fwProto = h('select', { class: 'input' }) as HTMLSelectElement;
     this.fwProto.append(
       h('option', { value: 'tcp' }, 'TCP'),
       h('option', { value: 'udp' }, 'UDP'),
@@ -924,84 +1030,29 @@ export class ToolsPanel {
       );
     }
 
-    return h('div', { class: 'fw-allow' }, [
-      h('div', { class: 'fw-block-title' }, '放行端口（firewalld）'),
-      h('div', { class: 'fw-port-row' }, [
+    return h('div', { class: 'fw-allow-card' }, [
+      h('div', { class: 'fw-form' }, [
         this.fwProto,
         this.fwPort,
-        h('button', { class: 'btn primary', onclick: () => void this.fwPortAction(false) }, '放行'),
+        h('button', { class: 'btn primary sm', onclick: () => void this.fwPortAction(false) }, '放行'),
       ]),
       quickBar,
-      h('div', { class: 'fw-hint' }, '端口只写数字或范围；协议在上面选 TCP / UDP / 两个都要。常用端口点标签直接填进去。'),
     ]);
   }
 
-  async loadFw(): Promise<void> {
-    this.fwBtn.disabled = true;
-    clear(this.fwRes);
-    this.fwRes.append(h('div', { class: 'tempty' }, '正在读取防火墙状态…'));
-    try {
-      const info = await api.firewallInfo(this.termId);
-      this.fwAt = Date.now();
-      this.fwLast = info;
-      this.renderFw(info);
-    } catch (e) {
-      clear(this.fwRes);
-      this.fwRes.append(h('div', { class: 'tempty' }, String(e)));
-    } finally {
-      this.fwBtn.disabled = false;
-    }
-  }
-
-  private renderFw(info: FirewallInfo): void {
-    clear(this.fwRes);
-    const chip = (label: string, cls: string): HTMLElement => h('span', { class: `fw-chip ${cls}` }, label);
-
-    const chips: HTMLElement[] = [];
-    if (info.hasFirewalld) {
-      chips.push(chip(info.active ? 'firewalld 运行中' : 'firewalld 已停止', info.active ? 'bad' : 'ok'));
-      chips.push(chip(info.enabled ? '开机自启：是' : '开机自启：否', info.enabled ? 'warn' : 'ok'));
-      if (info.zone) chips.push(chip(`默认区域 ${info.zone}`, ''));
-    }
-    if (info.hasUfw) chips.push(chip(`ufw：${info.ufwStatus.split('\n')[0]}`, 'warn'));
-    if (info.message) chips.push(chip(info.message, 'warn'));
-
-    const actions = h('div', { class: 'fw-actions' });
-    if (info.hasFirewalld && info.active) {
-      actions.append(
-        h('button', {
-          class: 'btn',
-          onclick: () => void this.fwAction('stop', '停止 firewalld', '停止后现有规则全部失效，被挡的端口会立刻恢复。确定？'),
-        }, '停止 firewalld'),
-        h('button', {
-          class: 'btn danger',
-          onclick: () => void this.fwAction('stop-disable', '停止并禁止开机自启', '停止规则，并取消开机自启（重启后也不会自己起来）。确定？'),
-        }, '停止并禁止自启'),
-        h('button', { class: 'btn', onclick: () => void this.fwAction('reload', '重载规则', '') }, '重载'),
-      );
-    } else if (info.hasFirewalld) {
-      actions.append(
-        h('button', {
-          class: 'btn',
-          onclick: () => void this.fwAction('start', '启动 firewalld', '启动后只放行默认服务（通常只有 ssh），其它端口会被挡。确定？'),
-        }, '启动 firewalld'),
-        h('button', {
-          class: 'btn',
-          onclick: () => void this.fwAction('enable', '开启并设为开机自启', '启动 firewalld 并设为开机自启。确定？'),
-        }, '开启自启'),
-      );
-    }
-
-    const listBox = (title: string, items: string[], removable = false): HTMLElement =>
-      h('div', { class: 'fw-list' }, [
-        h('div', { class: 'fw-list-title' }, `${title}（${items.length}）`),
+  /** 已有的放行服务 / 端口（端口可单条撤销） */
+  private fwOpenLists(info: FirewallInfo): HTMLElement {
+    const row = (label: string, items: string[], removable: boolean): HTMLElement =>
+      h('div', { class: 'fw-open' }, [
+        h('span', { class: 'fw-open-label' }, label),
         ...(items.length
           ? items.map((x) =>
               removable
-                ? h('span', { class: 'fw-tag removable', title: '点右边的 ✕ 撤销这个放行' }, [
+                ? h('span', { class: 'fw-tag removable' }, [
                     h('span', null, x),
                     h('button', {
                       class: 'fw-tag-x',
+                      title: '撤销这个放行',
                       onclick: () => void this.fwPortAction(true, x),
                     }, '✕'),
                   ])
@@ -1010,49 +1061,14 @@ export class ToolsPanel {
           : [h('span', { class: 'fw-muted' }, '无')]),
       ]);
 
-    this.fwRes.append(
-      h('div', { class: 'fw-chips' }, chips),
-      actions,
-      this.fwAllowBlock(),
-      listBox('放行服务', info.services),
-      listBox('放行端口', info.ports, true),
-      listBox('rich 规则', info.richRules),
-    );
-
-    // iptables：放在放行区下面，默认隐藏 Docker 插的链
-    this.fwRulesBox = h('div', { class: 'fw-rules-block' });
-    const hideBox = h('input', { type: 'checkbox' }) as HTMLInputElement;
-    hideBox.checked = this.fwHideDocker;
-    hideBox.addEventListener('change', () => {
-      this.fwHideDocker = hideBox.checked;
-      this.renderFwRules();
-    });
-    this.fwRes.append(
-      h('div', { class: 'fw-rules-head' }, [
-        h('span', { class: 'fw-block-title' }, 'iptables 规则'),
-        h('div', { class: 'spacer' }),
-        h('label', { class: 'chk' }, [hideBox, h('span', null, '隐藏 Docker 相关')]),
-      ]),
-      h(
-        'div',
-        { class: 'fw-hint' },
-        '内核级包过滤：从上到下逐条匹配，命中就执行动作；Docker/K8s 会自己往里插链，勾上左边就只看系统规则',
-      ),
-      this.fwRulesBox,
-    );
-    this.renderFwRules();
-
-    if (info.iptables.trim()) {
-      this.fwRes.append(
-        h('details', { class: 'fw-details' }, [
-          h('summary', null, '查看原始规则（iptables -S）'),
-          h('pre', { class: 'fw-pre' }, info.iptables.trim()),
-        ]),
-      );
-    }
+    return h('div', { class: 'fw-open-lists' }, [
+      row('端口', info.ports, true),
+      row('服务', info.services, false),
+      info.richRules.length ? row('rich', info.richRules, false) : h('span', { class: 'fw-muted hidden' }, ''),
+    ]);
   }
 
-  /** 只重画规则列表（勾选/取消「隐藏 Docker 相关」时用，不重新拉数据） */
+  /** 只重画规则列表（勾选「隐藏 Docker」时用，不重新拉数据） */
   private renderFwRules(): void {
     const box = this.fwRulesBox;
     const info = this.fwLast;
@@ -1072,7 +1088,7 @@ export class ToolsPanel {
       return;
     }
     if (!shown.length) {
-      box.append(h('div', { class: 'fw-muted' }, `当前 ${all.length} 条都是 Docker/K8s 插的链，取消勾选可以看到`));
+      box.append(h('div', { class: 'fw-muted' }, `当前 ${all.length} 条都是容器插的链，取消勾选可以看`));
       return;
     }
 
@@ -1086,24 +1102,28 @@ export class ToolsPanel {
       byChain.get(r.chain)!.push(r);
     }
 
-    const box2 = h('div', { class: 'fw-rules' });
     for (const chain of order) {
       const list = byChain.get(chain)!;
-      box2.append(h('div', { class: 'fw-chain-title' }, `${chain}（${list.length} 条）`));
+      const group = h('div', { class: 'fw-chain' }, [
+        h('div', { class: 'fw-chain-name' }, [
+          h('span', null, chain),
+          h('span', { class: 'fw-chain-count' }, String(list.length)),
+        ]),
+      ]);
       for (const r of list.slice(0, 20)) {
         const cls = /ACCEPT/i.test(r.target) ? 'ok' : /DROP|REJECT/i.test(r.target) ? 'bad' : 'mute';
-        box2.append(
+        group.append(
           h('div', { class: 'fw-rule', title: r.raw }, [
-            h('span', { class: `fw-target ${cls}` }, r.target || '—'),
-            h('span', { class: 'fw-note' }, r.note),
+            h('span', { class: `fw-rule-target ${cls}` }, r.target || '—'),
+            h('span', { class: 'fw-rule-note' }, r.note),
           ]),
         );
       }
       if (list.length > 20) {
-        box2.append(h('div', { class: 'fw-muted' }, `…还有 ${list.length - 20} 条`));
+        group.append(h('div', { class: 'fw-muted' }, `还有 ${list.length - 20} 条`));
       }
+      box.append(group);
     }
-    box.append(box2);
   }
 
   private async fwAction(action: string, title: string, danger: string): Promise<void> {
