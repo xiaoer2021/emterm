@@ -1,7 +1,8 @@
-import { api, type Container, type Route, type SysInfo } from './api';
+import { api, type Container, type FirewallInfo, type Route, type SysInfo } from './api';
 import { clear, h } from './dom';
+import { confirmDialog, toast } from './modal';
 
-type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'k8s';
+type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'k8s' | 'fw';
 
 function fmtBytes(n: number): string {
   if (!n || n < 0) return '0 B';
@@ -69,6 +70,7 @@ const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
   net: '#7fd88f',
   docker: '#4aa8ff',
   k8s: '#8aa0ff',
+  fw: '#f07178',
 };
 
 const RING_R = 34;
@@ -137,6 +139,10 @@ export class ToolsPanel {
   private k8sPods!: HTMLElement;
   private k8sBtn!: HTMLButtonElement;
   private k8sAt = 0;
+  private fwRes!: HTMLElement;
+  private fwBtn!: HTMLButtonElement;
+  private fwPort!: HTMLInputElement;
+  private fwAt = 0;
 
   constructor(
     termId: string,
@@ -156,6 +162,7 @@ export class ToolsPanel {
       net: this.buildNet(),
       docker: this.buildDocker(),
       k8s: this.buildK8s(),
+      fw: this.buildFw(),
     };
 
     const tabs: Array<[ViewKey, string]> = [
@@ -166,6 +173,7 @@ export class ToolsPanel {
       ['net', '网络'],
       ['docker', '常用服务'],
       ['k8s', 'K8s'],
+      ['fw', '防火墙'],
     ];
 
     const tabBar = h('div', { class: 'tools-tabs' });
@@ -647,6 +655,7 @@ export class ToolsPanel {
     }
     if (key === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
     if (key === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
+    if (key === 'fw' && Date.now() - this.fwAt > 5000) void this.loadFw();
   }
 
   private buildK8s(): HTMLElement {
@@ -854,6 +863,140 @@ export class ToolsPanel {
         ]),
       );
     }
+  }
+
+  /* ---------- 防火墙 ---------- */
+
+  private buildFw(): HTMLElement {
+    this.fwRes = h('div', { class: 'fw-body' });
+    this.fwPort = h('input', { class: 'input', placeholder: '8080/tcp 或 3306-3310/tcp' }) as HTMLInputElement;
+    this.fwBtn = h('button', { class: 'btn', onclick: () => void this.loadFw() }, '刷新');
+
+    return this.makeView('fw', [
+      h('section', { class: 'tcard full' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [iconEl('proc'), h('span', null, '防火墙')]),
+          h('div', { class: 'spacer' }),
+          this.fwBtn,
+        ]),
+        this.fwRes,
+        h('div', { class: 'fw-port-row' }, [
+          this.fwPort,
+          h('button', { class: 'btn primary', onclick: () => void this.fwPortAction('add-port') }, '放行'),
+          h('button', { class: 'btn', onclick: () => void this.fwPortAction('remove-port') }, '撤销放行'),
+        ]),
+      ]),
+    ]);
+  }
+
+  async loadFw(): Promise<void> {
+    this.fwBtn.disabled = true;
+    clear(this.fwRes);
+    this.fwRes.append(h('div', { class: 'tempty' }, '正在读取防火墙状态…'));
+    try {
+      const info = await api.firewallInfo(this.termId);
+      this.fwAt = Date.now();
+      this.renderFw(info);
+    } catch (e) {
+      clear(this.fwRes);
+      this.fwRes.append(h('div', { class: 'tempty' }, String(e)));
+    } finally {
+      this.fwBtn.disabled = false;
+    }
+  }
+
+  private renderFw(info: FirewallInfo): void {
+    clear(this.fwRes);
+    const chip = (label: string, cls: string): HTMLElement => h('span', { class: `fw-chip ${cls}` }, label);
+
+    const chips: HTMLElement[] = [];
+    if (info.hasFirewalld) {
+      chips.push(chip(info.active ? 'firewalld 运行中' : 'firewalld 已停止', info.active ? 'bad' : 'ok'));
+      chips.push(chip(info.enabled ? '开机自启：是' : '开机自启：否', info.enabled ? 'warn' : 'ok'));
+      if (info.zone) chips.push(chip(`默认区域 ${info.zone}`, ''));
+    }
+    if (info.hasUfw) chips.push(chip(`ufw：${info.ufwStatus.split('\n')[0]}`, 'warn'));
+    if (info.message) chips.push(chip(info.message, 'warn'));
+
+    const actions = h('div', { class: 'fw-actions' });
+    if (info.hasFirewalld && info.active) {
+      actions.append(
+        h('button', {
+          class: 'btn',
+          onclick: () => void this.fwAction('stop', '停止 firewalld', '停止后现有规则全部失效，被挡的端口会立刻恢复。确定？'),
+        }, '停止 firewalld'),
+        h('button', {
+          class: 'btn danger',
+          onclick: () => void this.fwAction('stop-disable', '停止并禁止开机自启', '停止规则，并取消开机自启（重启后也不会自己起来）。确定？'),
+        }, '停止并禁止自启'),
+        h('button', { class: 'btn', onclick: () => void this.fwAction('reload', '重载规则', '') }, '重载'),
+      );
+    } else if (info.hasFirewalld) {
+      actions.append(
+        h('button', {
+          class: 'btn',
+          onclick: () => void this.fwAction('start', '启动 firewalld', '启动后只放行默认服务（通常只有 ssh），其它端口会被挡。确定？'),
+        }, '启动 firewalld'),
+        h('button', {
+          class: 'btn',
+          onclick: () => void this.fwAction('enable', '开启并设为开机自启', '启动 firewalld 并设为开机自启。确定？'),
+        }, '开启自启'),
+      );
+    }
+
+    const listBox = (title: string, items: string[]): HTMLElement =>
+      h('div', { class: 'fw-list' }, [
+        h('div', { class: 'fw-list-title' }, `${title}（${items.length}）`),
+        ...(items.length
+          ? items.map((x) => h('span', { class: 'fw-tag' }, x))
+          : [h('span', { class: 'fw-muted' }, '无')]),
+      ]);
+
+    this.fwRes.append(
+      h('div', { class: 'fw-chips' }, chips),
+      actions,
+      listBox('放行服务', info.services),
+      listBox('放行端口', info.ports),
+      listBox('rich 规则', info.richRules),
+    );
+    if (info.iptables.trim()) {
+      this.fwRes.append(
+        h('details', { class: 'fw-details' }, [
+          h('summary', null, 'iptables 规则'),
+          h('pre', { class: 'fw-pre' }, info.iptables.trim()),
+        ]),
+      );
+    }
+  }
+
+  private async fwAction(action: string, title: string, danger: string): Promise<void> {
+    if (danger) {
+      const ok = await confirmDialog(title, danger, { okText: '确定', danger: action !== 'reload' });
+      if (!ok) return;
+    }
+    try {
+      const out = await api.firewallAction(this.termId, action);
+      toast(out ? `${title}：${out.split('\n')[0]}` : `${title} 完成`, 'ok', 5000);
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadFw();
+  }
+
+  private async fwPortAction(action: 'add-port' | 'remove-port'): Promise<void> {
+    const port = this.fwPort.value.trim();
+    if (!port) {
+      toast('先填端口，例如 8080/tcp', 'error');
+      return;
+    }
+    try {
+      const out = await api.firewallAction(this.termId, action, port);
+      toast(out ? out.split('\n')[0] : '完成', 'ok', 5000);
+      this.fwPort.value = '';
+    } catch (e) {
+      toast(String(e), 'error', 8000);
+    }
+    await this.loadFw();
   }
 
   async start(): Promise<void> {

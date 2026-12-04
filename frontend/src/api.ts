@@ -140,9 +140,28 @@ export interface DesktopInfo {
   pass: string;
 }
 
+/** 防火墙现状（firewalld / ufw / iptables） */
+export interface FirewallInfo {
+  hasFirewalld: boolean;
+  active: boolean;
+  enabled: boolean;
+  version: string;
+  zone: string;
+  target: string;
+  interfaces: string[];
+  sources: string[];
+  services: string[];
+  ports: string[];
+  richRules: string[];
+  hasUfw: boolean;
+  ufwStatus: string;
+  iptables: string;
+  nft: string;
+  message: string;
+}
+
 /** 「自动准备远程桌面」的结果：过程日志 + 是否就绪 */
-export interface PrepareResult {
-  ok: boolean;
+export interface PrepareResult {  ok: boolean;
   port: number;
   session: string;
   hint: string;
@@ -410,6 +429,9 @@ export const api = {
   dockerContainers: (termId: string) => app().DockerContainers(termId) as Promise<Container[]>,
   hostServices: (termId: string) => app().HostServices(termId) as Promise<ServiceStatus[]>,
   k8sOverview: (termId: string) => app().K8sOverview(termId) as Promise<K8sInfo>,
+  firewallInfo: (termId: string) => app().FirewallInfo(termId) as Promise<FirewallInfo>,
+  firewallAction: (termId: string, action: string, arg = '') =>
+    app().FirewallAction(termId, action, arg) as Promise<string>,
 
   checkUpdate: () => app().CheckUpdate() as Promise<UpdateInfo>,
   downloadUpdate: () => app().DownloadUpdate() as Promise<string>,

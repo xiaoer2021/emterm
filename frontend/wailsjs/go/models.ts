@@ -114,6 +114,48 @@ export namespace main {
 	        this.note = source["note"];
 	    }
 	}
+	export class FirewallInfo {
+	    hasFirewalld: boolean;
+	    active: boolean;
+	    enabled: boolean;
+	    version: string;
+	    zone: string;
+	    target: string;
+	    interfaces: string[];
+	    sources: string[];
+	    services: string[];
+	    ports: string[];
+	    richRules: string[];
+	    hasUfw: boolean;
+	    ufwStatus: string;
+	    iptables: string;
+	    nft: string;
+	    message: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FirewallInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hasFirewalld = source["hasFirewalld"];
+	        this.active = source["active"];
+	        this.enabled = source["enabled"];
+	        this.version = source["version"];
+	        this.zone = source["zone"];
+	        this.target = source["target"];
+	        this.interfaces = source["interfaces"];
+	        this.sources = source["sources"];
+	        this.services = source["services"];
+	        this.ports = source["ports"];
+	        this.richRules = source["richRules"];
+	        this.hasUfw = source["hasUfw"];
+	        this.ufwStatus = source["ufwStatus"];
+	        this.iptables = source["iptables"];
+	        this.nft = source["nft"];
+	        this.message = source["message"];
+	    }
+	}
 	export class K8sPod {
 	    name: string;
 	    namespace: string;

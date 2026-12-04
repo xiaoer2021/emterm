@@ -297,6 +297,11 @@ const MOCK = `
       { size: 1073741824, path: '/home/deploy/dump.sql' },
       { size: 524288000, path: '/opt/backup.tar.gz' },
     ],
+    FirewallInfo: async () => ({ hasFirewalld: true, active: true, enabled: true, version: '1.2.0',
+      zone: 'public', target: 'default', interfaces: ['ens192'], sources: [], services: ['ssh', 'dhcpv6-client'],
+      ports: ['80/tcp'], richRules: [], hasUfw: false, ufwStatus: '',
+      iptables: '-P INPUT ACCEPT\\\\n-A INPUT -p tcp --dport 22 -j ACCEPT', nft: '', message: '' }),
+    FirewallAction: async () => 'success',
     DockerContainers: async () => [
       { id: 'bf7889162fee', name: 'demo-app-1', image: 'demo/app:20261130-bc3f1840',
         state: 'running', status: 'Up 6 hours (healthy)', ports: '0.0.0.0:13000->3000/tcp',
@@ -653,6 +658,20 @@ report.cpuCores = await evaluate(`document.querySelectorAll('.tools-view.active 
 report.cpuProcs = await evaluate(`document.querySelectorAll('.tools-view.active .proc-row').length`);
 report.cpuChart = await evaluate(`document.querySelectorAll('[data-ref="cpuchart"] .spark-svg').length`);
 await shot('ui-17-cpu.png');
+
+// 防火墙页签
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '防火墙')?.click()`);
+await sleep(600);
+report.fwChips = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .fw-chip')].map(e => e.textContent).join(' | ')`,
+);
+report.fwTags = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .fw-tag')].map(e => e.textContent).join(' | ')`,
+);
+report.fwButtons = await evaluate(
+  `[...document.querySelectorAll('.tools-view.active .fw-actions .btn')].map(e => e.textContent).join(' | ')`,
+);
+await shot('ui-29-firewall.png');
 await evaluate(`document.querySelector('.tools-head .btn.icon[title*="关闭"]')?.click()`);
 await sleep(300);
 

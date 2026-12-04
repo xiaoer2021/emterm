@@ -28,6 +28,10 @@ export function DownloadUpdate():Promise<string>;
 
 export function DropUpload(arg1:string,arg2:Array<string>,arg3:string):Promise<main.DropResult>;
 
+export function FirewallAction(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function FirewallInfo(arg1:string):Promise<main.FirewallInfo>;
+
 export function GetSecret(arg1:string,arg2:string):Promise<string>;
 
 export function GetSettings():Promise<store.Settings>;
