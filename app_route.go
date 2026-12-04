@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -231,8 +232,8 @@ echo "$H"`
 	return info, nil
 }
 
-// RouteAdd 新建一条路由。
-func (a *App) RouteAdd(termID, dst, via, dev, table string) (string, error) {
+// RouteAdd 新建一条路由；persist=true 时同时写进 /etc/rc.local，重启后自动恢复。
+func (a *App) RouteAdd(termID, dst, via, dev, table string, persist bool) (string, error) {
 	e := a.entry(termID)
 	if e == nil {
 		return "", errors.New("会话已断开：重新连接后再试")
@@ -254,12 +255,44 @@ func (a *App) RouteAdd(termID, dst, via, dev, table string) (string, error) {
 	if t := strings.TrimSpace(table); t != "" && t != "main" {
 		args = append(args, "table", t)
 	}
-	out, _ := e.Client.Exec("sh -c " + shellQuote(strings.Join(args, " ")+" 2>&1"))
+	cmdline := strings.Join(args, " ")
+	out, _ := e.Client.Exec("sh -c " + shellQuote(cmdline+" 2>&1"))
 	res := strings.TrimSpace(out)
 	if res != "" && (strings.Contains(res, "Error") || strings.Contains(res, "RTNETLINK") || strings.Contains(res, "exists")) {
 		return res, errors.New(res)
 	}
-	return "已添加：" + dst, nil
+	msg := "已添加：" + dst
+	if persist {
+		if note, err := persistRoute(e, cmdline); err != nil {
+			return msg, fmt.Errorf("路由已加，但写开机自启失败：%v", err)
+		} else {
+			msg += "；" + note
+		}
+	}
+	return msg, nil
+}
+
+// persistRoute 把一条 ip route 命令写进 /etc/rc.local，保证重启后自动执行。
+func persistRoute(e *termEntry, cmdline string) (string, error) {
+	b64 := base64.StdEncoding.EncodeToString([]byte(cmdline))
+	script := fmt.Sprintf(`LINE=$(echo %s | base64 -d)
+if [ "$(id -u)" != "0" ]; then echo "FAIL 需要 root 才能写 /etc/rc.local"; exit 0; fi
+if [ ! -f /etc/rc.local ]; then
+  printf '#!/bin/bash\n# added by emterm\n\nexit 0\n' > /etc/rc.local
+  chmod +x /etc/rc.local
+fi
+if grep -qF "$LINE" /etc/rc.local 2>/dev/null; then echo "OK 已在 /etc/rc.local 里"; exit 0; fi
+if grep -q '^exit 0' /etc/rc.local; then
+  sed -i "0,/^exit 0/s//$LINE\nexit 0/" /etc/rc.local
+else
+  printf '%%s\n' "$LINE" >> /etc/rc.local
+fi
+if grep -qF "$LINE" /etc/rc.local; then echo "OK 已写入 /etc/rc.local（重启自动执行）"; else echo "FAIL 写入失败"; fi`, shellQuote(b64))
+	out, _ := e.Client.Exec("sh -c " + shellQuote(script))
+	if strings.Contains(out, "FAIL") {
+		return "", fmt.Errorf("%s", strings.TrimSpace(strings.Replace(out, "FAIL", "", 1)))
+	}
+	return "已写入 /etc/rc.local（重启自动执行）", nil
 }
 
 // RouteDel 删除一条路由。

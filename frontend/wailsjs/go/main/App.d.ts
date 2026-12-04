@@ -96,13 +96,15 @@ export function PrepareDesktop(arg1:string,arg2:boolean):Promise<main.PrepareRes
 
 export function ProcKill(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
-export function ProcList(arg1:string):Promise<Array<main.ProcInfo>>;
+export function ProcList(arg1:string):Promise<main.ProcResult>;
+
+export function ProcLogs(arg1:string,arg2:string,arg3:number):Promise<string>;
 
 export function ProcStart(arg1:string,arg2:string):Promise<string>;
 
 export function Resize(arg1:string,arg2:number,arg3:number):Promise<void>;
 
-export function RouteAdd(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<string>;
+export function RouteAdd(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:boolean):Promise<string>;
 
 export function RouteDel(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<string>;
 

@@ -190,6 +190,10 @@ export function ProcList(arg1) {
   return window['go']['main']['App']['ProcList'](arg1);
 }
 
+export function ProcLogs(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ProcLogs'](arg1, arg2, arg3);
+}
+
 export function ProcStart(arg1, arg2) {
   return window['go']['main']['App']['ProcStart'](arg1, arg2);
 }
@@ -198,8 +202,8 @@ export function Resize(arg1, arg2, arg3) {
   return window['go']['main']['App']['Resize'](arg1, arg2, arg3);
 }
 
-export function RouteAdd(arg1, arg2, arg3, arg4, arg5) {
-  return window['go']['main']['App']['RouteAdd'](arg1, arg2, arg3, arg4, arg5);
+export function RouteAdd(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['RouteAdd'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function RouteDel(arg1, arg2, arg3, arg4, arg5) {

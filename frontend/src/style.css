@@ -5887,3 +5887,73 @@ body.resizing-h .term-area { pointer-events: none; }
 }
 .pf-item-port { flex: 1; font-family: var(--mono, monospace); font-size: 11px; color: var(--text); }
 .pf-empty { padding: 10px 6px; font-size: 10.5px; color: var(--text-dim); text-align: center; line-height: 1.6; }
+
+/* ---------- 进程筛选 / 日志 / 分组设置补充 ---------- */
+.pr-filters { display: flex; gap: 6px; margin: 6px 0 2px; }
+.pr-filter {
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--text-dim);
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pr-filter:hover { color: var(--text); }
+.pr-filter.active { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.pr-note {
+  font-size: 10.5px;
+  color: #e6c07b;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(230, 192, 123, 0.08);
+  margin-bottom: 4px;
+  line-height: 1.5;
+}
+.pr-more { margin-top: 6px; width: 100%; }
+.pr-log-src { font-size: 11px; color: var(--text-dim); margin-bottom: 6px; }
+.pr-log { max-height: 60vh; overflow: auto; }
+
+/* 路由：开机自启勾选 / 高级 */
+.rt-persist {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text);
+  padding: 6px 0;
+}
+.rt-adv { padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.rt-adv-text { font-size: 10.5px; color: var(--text-dim); line-height: 1.6; }
+
+/* 日志结论里的原始上下文 */
+.log-ins-ctx { margin-top: 6px; }
+.log-ins-ctx > summary {
+  font-size: 10.5px;
+  color: var(--accent);
+  cursor: pointer;
+  list-style: none;
+}
+.log-ins-ctx > summary::-webkit-details-marker { display: none; }
+.log-ins-ctx > summary::before { content: '▸ '; }
+.log-ins-ctx[open] > summary::before { content: '▾ '; }
+.log-ctx-line {
+  margin: 4px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 90px;
+  overflow: auto;
+}
+.log-ins-mean b, .log-ins-advice b { color: var(--text); font-weight: 600; }
+.tl-group {
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-3);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  padding: 0 4px;
+  flex: none;
+}

@@ -200,6 +200,12 @@ export interface ProcInfo {
   exe: string;
 }
 
+export interface ProcResult {
+  root: boolean;
+  items: ProcInfo[];
+  note: string;
+}
+
 /** 路由表 / 策略 */
 export interface RouteEntry {
   table: string;
@@ -240,12 +246,14 @@ export interface RouteInfo {
 export interface LogInsight {
   key: string;
   level: 'bad' | 'warn' | 'info' | 'ok';
+  cat: string;
   title: string;
   meaning: string;
   advice: string;
   count: number;
   sample: string;
   time: string;
+  context: string[];
 }
 
 /** 一条分类后的系统日志 */
@@ -598,12 +606,13 @@ export const api = {
   dockerContainer: (termId: string, id: string, action: string) =>
     app().DockerContainer(termId, id, action) as Promise<string>,
   dockerLogs: (termId: string, id: string, lines: number) => app().DockerLogs(termId, id, lines) as Promise<string>,
-  procList: (termId: string) => app().ProcList(termId) as Promise<ProcInfo[]>,
+  procList: (termId: string) => app().ProcList(termId) as Promise<ProcResult>,
+  procLogs: (termId: string, pid: number, lines: number) => app().ProcLogs(termId, String(pid), lines) as Promise<string>,
   procKill: (termId: string, pid: number, force: boolean) => app().ProcKill(termId, String(pid), force) as Promise<string>,
   procStart: (termId: string, cmd: string) => app().ProcStart(termId, cmd) as Promise<string>,
   routeInfo: (termId: string) => app().RouteInfo(termId) as Promise<RouteInfo>,
-  routeAdd: (termId: string, dst: string, via: string, dev: string, table: string) =>
-    app().RouteAdd(termId, dst, via, dev, table) as Promise<string>,
+  routeAdd: (termId: string, dst: string, via: string, dev: string, table: string, persist: boolean) =>
+    app().RouteAdd(termId, dst, via, dev, table, persist) as Promise<string>,
   routeDel: (termId: string, dst: string, via: string, dev: string, table: string) =>
     app().RouteDel(termId, dst, via, dev, table) as Promise<string>,
   ruleAdd: (termId: string, from: string, table: string, prio: string) =>

@@ -27,22 +27,36 @@ type ProcInfo struct {
 
 var procKinds = []string{"java", "python", "node", "nginx", "mysql", "redis", "postgres", "mongodb", "php", "tomcat", "elastic"}
 
+// ProcResult 进程列表 + 当前权限。
+type ProcResult struct {
+	Root  bool       `json:"root"`
+	Items []ProcInfo `json:"items"`
+	Note  string     `json:"note"`
+}
+
 // ProcList 读取进程列表，并按启动命令识别业务类型和真实名称。
-func (a *App) ProcList(termID string) ([]ProcInfo, error) {
+func (a *App) ProcList(termID string) (ProcResult, error) {
 	e := a.entry(termID)
 	if e == nil {
-		return nil, errors.New("会话已断开：重新连接后再试")
+		return ProcResult{}, errors.New("会话已断开：重新连接后再试")
 	}
-	script := `ps -eo pid=,ppid=,user=,pcpu=,pmem=,rss=,stat=,etimes=,comm=,args= 2>/dev/null | while read pid ppid user cpu mem rss stat etimes comm args; do
+	script := `id -u
+ps -eo pid=,ppid=,user=,pcpu=,pmem=,rss=,stat=,etimes=,comm=,args= 2>/dev/null | while read pid ppid user cpu mem rss stat etimes comm args; do
   exe=$(readlink /proc/$pid/exe 2>/dev/null)
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$ppid" "$user" "$cpu" "$mem" "$rss" "$stat" "$etimes" "$comm" "$exe" "$args"
 done`
 	out, err := e.Client.Exec("sh -c " + shellQuote(script))
 	if err != nil && strings.TrimSpace(out) == "" {
-		return nil, fmt.Errorf("读取进程失败：%v", err)
+		return ProcResult{}, fmt.Errorf("读取进程失败：%v", err)
 	}
+	res := ProcResult{Items: []ProcInfo{}}
 	var list []ProcInfo
 	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "0" && res.Note == "" && len(list) == 0 {
+			res.Root = true
+			continue
+		}
 		f := strings.Split(line, "\t")
 		if len(f) < 11 {
 			continue
@@ -63,7 +77,11 @@ done`
 			State: f[6], Times: etimes, Kind: kind, Name: name, Cmd: cmd, Exe: f[9],
 		})
 	}
-	return list, nil
+	if !res.Root {
+		res.Note = "当前不是 root：别的用户的进程只能看到名字，看不到完整命令和路径；也只能结束自己的进程"
+	}
+	res.Items = list
+	return res, nil
 }
 
 // classifyProc 从命令里看出这是什么服务、叫什么名字。
@@ -128,6 +146,65 @@ func classifyProc(comm, cmd string) (kind, name string) {
 		kind = "进程"
 	}
 	return kind, name
+}
+
+// ProcLogs 看某个进程的日志：优先 systemd 单元，其次 journal 里该 PID 的记录，最后是它自己重定向的输出文件。
+func (a *App) ProcLogs(termID, pid string, lines int) (string, error) {
+	e := a.entry(termID)
+	if e == nil {
+		return "", errors.New("会话已断开：重新连接后再试")
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(pid))
+	if err != nil || n <= 0 {
+		return "", errors.New("PID 不合法")
+	}
+	if lines <= 0 || lines > 2000 {
+		lines = 100
+	}
+	script := fmt.Sprintf(`PID=%d
+LINES=%d
+UNIT=$(cat /proc/$PID/cgroup 2>/dev/null | sed -n 's#.*/\([^/]*\.service\).*#\1#p' | head -n 1)
+if [ -n "$UNIT" ] && command -v journalctl >/dev/null 2>&1; then
+  echo "__SRC__systemd 单元 $UNIT（journalctl -u）"
+  journalctl -u "$UNIT" -n $LINES --no-pager -o short-iso 2>&1
+  exit 0
+fi
+if command -v journalctl >/dev/null 2>&1; then
+  OUT=$(journalctl _PID=$PID -n $LINES --no-pager -o short-iso 2>&1)
+  if [ -n "$OUT" ]; then
+    echo "__SRC__journal 里这个 PID 的记录"
+    echo "$OUT"
+    exit 0
+  fi
+fi
+F=$(readlink /proc/$PID/fd/1 2>/dev/null)
+case "$F" in
+  /*)
+    if [ -f "$F" ]; then
+      echo "__SRC__进程输出文件 $F"
+      tail -n $LINES "$F" 2>&1
+      exit 0
+    fi
+    ;;
+esac
+F2=$(readlink /proc/$PID/fd/2 2>/dev/null)
+case "$F2" in
+  /*)
+    if [ -f "$F2" ]; then
+      echo "__SRC__进程错误输出 $F2"
+      tail -n $LINES "$F2" 2>&1
+      exit 0
+    fi
+    ;;
+esac
+echo "__SRC__none"
+echo "没有找到这个进程的日志：它既不属于 systemd 服务，journal 里也没有它的记录，输出大概率去了一个已关闭的终端。"
+echo "建议：应用侧把日志写到文件，或用 nohup 启动（emterm 启动任务就是写到 /tmp/emterm-task.log）。"`, n, lines)
+	out, err := e.Client.Exec("sh -c " + shellQuote(script))
+	if err != nil && strings.TrimSpace(out) == "" {
+		return "", fmt.Errorf("读取日志失败：%v", err)
+	}
+	return out, nil
 }
 
 // ProcKill 结束进程：默认 TERM 让程序自己收尾，仍存活则报告给前端由用户决定是否强杀。

@@ -6,6 +6,7 @@ import {
   type LogResult,
   type NginxInfo,
   type ProcInfo,
+  type ProcResult,
   type Route,
   type RouteEntry,
   type RouteInfo,
@@ -16,32 +17,38 @@ import { confirmDialog, openModal, promptText, toast } from './modal';
 import { openNginxEditor, TEMPLATES } from './nginx-editor';
 
 type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'proc' | 'route' | 'fw' | 'logs';
-type TabId = ViewKey | 'services';
+type GroupKey = 'res' | 'net' | 'services';
+type TabId = ViewKey | GroupKey;
+type TabGroup = 'top' | GroupKey;
 
 interface ToolTabMeta {
   id: ViewKey;
   label: string;
-  group: 'top' | 'services';
+  group: TabGroup;
 }
+
+/** 分组页签的名字 */
+const GROUP_LABEL: Record<GroupKey, string> = { res: '资源', net: '网络', services: '服务' };
+const GROUP_ORDER: GroupKey[] = ['res', 'net', 'services'];
 
 const TOOL_TABS: ToolTabMeta[] = [
   { id: 'all', label: '综合', group: 'top' },
-  { id: 'cpu', label: '处理器', group: 'top' },
-  { id: 'mem', label: '内存', group: 'top' },
-  { id: 'disk', label: '磁盘', group: 'top' },
-  { id: 'net', label: '网络', group: 'top' },
+  { id: 'cpu', label: '处理器', group: 'res' },
+  { id: 'mem', label: '内存', group: 'res' },
+  { id: 'disk', label: '磁盘', group: 'res' },
+  { id: 'net', label: '网络', group: 'res' },
+  { id: 'proc', label: '进程', group: 'top' },
   { id: 'docker', label: 'Docker', group: 'services' },
   { id: 'nginx', label: 'Nginx', group: 'services' },
   { id: 'k8s', label: 'K8s', group: 'services' },
-  { id: 'proc', label: '进程', group: 'top' },
-  { id: 'route', label: '路由', group: 'top' },
-  { id: 'fw', label: '防火墙', group: 'top' },
+  { id: 'route', label: '路由', group: 'net' },
+  { id: 'fw', label: '防火墙', group: 'net' },
   { id: 'logs', label: '日志', group: 'top' },
 ];
 
 interface ToolLayoutItem {
   id: ViewKey;
-  group: 'top' | 'services';
+  group: TabGroup;
   hidden: boolean;
 }
 
@@ -61,7 +68,8 @@ function loadToolLayout(): ToolLayoutItem[] {
     for (const s of saved) {
       const meta = TOOL_TABS.find((t) => t.id === s.id);
       if (!meta || out.some((x) => x.id === meta.id)) continue;
-      out.push({ id: meta.id, group: s.group === 'services' ? 'services' : 'top', hidden: !!s.hidden });
+      const g: TabGroup = s.group === 'top' || s.group === 'res' || s.group === 'net' || s.group === 'services' ? s.group : meta.group;
+      out.push({ id: meta.id, group: g, hidden: !!s.hidden });
     }
     // 补上后来新增的页签
     for (const d of def) {
@@ -326,72 +334,73 @@ export class ToolsPanel {
 
   /* ---------- 页签布局：显示 / 隐藏 / 拖拽排序 / 二级提升 ---------- */
 
-  private svcHost: HTMLElement | null = null;
-  private svcTabOf: ViewKey = 'docker';
+  private groupHosts: Record<string, HTMLElement> = {};
+  private groupActive: Record<string, ViewKey> = { res: 'cpu', net: 'route', services: 'docker' };
+
+  private isGroup(key: TabId): key is GroupKey {
+    return key === 'res' || key === 'net' || key === 'services';
+  }
 
   private applyLayout(): void {
     for (const p of Object.values(this.panels)) p?.remove();
     this.tabBar.replaceChildren();
     this.viewHost.replaceChildren();
     this.tabButtons = [];
+    this.groupHosts = {};
 
     const visible = this.layout.filter((x) => !x.hidden);
-    const top = visible.filter((x) => x.group === 'top').map((x) => x.id);
-    const subs = visible.filter((x) => x.group === 'services').map((x) => x.id);
-    const hasGroup = subs.length > 0;
-
-    for (const id of top) {
-      this.tabBar.append(this.tabBtn(id, TOOL_TABS.find((t) => t.id === id)?.label ?? id));
-    }
-    if (hasGroup) this.tabBar.append(this.tabBtn('services', '常用服务'));
-
-    if (!top.includes(this.activeTab as ViewKey) && !(hasGroup && this.activeTab === 'services')) {
-      this.activeTab = top[0] ?? 'all';
+    const seq: TabId[] = [];
+    const placed = new Set<string>();
+    for (const item of visible) {
+      if (item.group === 'top') {
+        seq.push(item.id);
+      } else if (!placed.has(item.group)) {
+        placed.add(item.group);
+        seq.push(item.group);
+      }
     }
 
-    for (const id of top) {
-      const panel = this.panels[id];
-      if (panel) this.viewHost.append(panel);
+    for (const key of seq) {
+      const label = this.isGroup(key)
+        ? GROUP_LABEL[key]
+        : TOOL_TABS.find((t) => t.id === key)?.label ?? key;
+      this.tabBar.append(this.tabBtn(key, label));
     }
 
-    if (hasGroup) {
-      const host = h('div', { class: 'tools-view svc-group', 'data-view': 'services' });
-      const bar = h('div', { class: 'svc-tabs' });
-      const cur = subs.includes(this.svcTabOf) ? this.svcTabOf : subs[0];
-      this.svcTabOf = cur;
-      for (const id of subs) {
-        bar.append(
-          h('button', {
+    if (!seq.includes(this.activeTab)) this.activeTab = seq[0] ?? 'all';
+
+    for (const key of seq) {
+      if (this.isGroup(key)) {
+        const subs = visible.filter((x) => x.group === key).map((x) => x.id);
+        if (!subs.length) continue;
+        const cur: ViewKey = subs.includes(this.groupActive[key]) ? this.groupActive[key] : subs[0];
+        this.groupActive[key] = cur;
+
+        const host = h('div', { class: 'tools-view svc-group', 'data-view': key });
+        const bar = h('div', { class: 'svc-tabs' });
+        for (const id of subs) {
+          bar.append(h('button', {
             class: `svc-tab${id === cur ? ' active' : ''}`,
             'data-svc': id,
             onclick: () => {
-              this.svcTabOf = id;
-              this.switchTab('services');
+              this.groupActive[key] = id;
+              this.switchTab(key);
             },
-          }, TOOL_TABS.find((t) => t.id === id)?.label ?? id),
-        );
+          }, TOOL_TABS.find((t) => t.id === id)?.label ?? id));
+        }
+        host.append(bar);
+        this.groupHosts[key] = host;
+        this.viewHost.append(host);
+        const p = this.panels[cur];
+        if (p) host.append(p);
+      } else {
+        const p = this.panels[key as ViewKey];
+        if (p) this.viewHost.append(p);
       }
-      host.append(bar);
-      this.svcHost = host;
-      this.viewHost.append(host);
-      this.mountSvc();
-    } else {
-      this.svcHost = null;
     }
 
     this.highlightTabs();
     this.activatePanels();
-  }
-
-  /** 把当前选中的二级面板挂进「常用服务」容器 */
-  private mountSvc(): void {
-    if (!this.svcHost) return;
-    const p = this.panels[this.svcTabOf];
-    if (!p) return;
-    for (const x of Object.values(this.panels)) {
-      if (x && x !== p && x.parentElement === this.svcHost) x.remove();
-    }
-    if (p.parentElement !== this.svcHost) this.svcHost.append(p);
   }
 
   private tabBtn(id: TabId, label: string): HTMLButtonElement {
@@ -413,25 +422,38 @@ export class ToolsPanel {
   private activatePanels(): void {
     for (const [id, el] of Object.entries(this.panels)) {
       if (!el) continue;
-      const inGroup = this.layout.find((x) => x.id === id)?.group === 'services';
-      const isGroupActive = this.activeTab === 'services' && id === this.svcTabOf && inGroup;
-      const isTopActive = !inGroup && this.activeTab === (id as TabId);
-      el.classList.toggle('active', isTopActive || isGroupActive);
+      const group = this.layout.find((x) => x.id === id)?.group ?? 'top';
+      const on = group === 'top'
+        ? this.activeTab === (id as TabId)
+        : this.activeTab === group && this.groupActive[group] === (id as ViewKey);
+      el.classList.toggle('active', on);
     }
-    this.svcHost?.classList.toggle('active', this.activeTab === 'services');
+    for (const g of GROUP_ORDER) {
+      this.groupHosts[g]?.classList.toggle('active', this.activeTab === g);
+    }
   }
 
   private switchTab(key: TabId): void {
     this.activeTab = key;
     this.highlightTabs();
-    if (key === 'services') this.mountSvc();
-    this.activatePanels();
-    if (key === 'services') {
-      this.svcHost?.querySelectorAll('.svc-tab').forEach((b) => {
-        b.classList.toggle('active', (b as HTMLElement).dataset.svc === this.svcTabOf);
-      });
+    if (this.isGroup(key)) {
+      const host = this.groupHosts[key];
+      const cur = this.groupActive[key];
+      if (host) {
+        host.querySelectorAll('.svc-tab').forEach((b) => {
+          b.classList.toggle('active', (b as HTMLElement).dataset.svc === cur);
+        });
+        const p = this.panels[cur];
+        if (p) {
+          for (const x of Object.values(this.panels)) {
+            if (x && x !== p && x.parentElement === host) x.remove();
+          }
+          if (p.parentElement !== host) host.append(p);
+        }
+      }
     }
-    const id = key === 'services' ? this.svcTabOf : key;
+    this.activatePanels();
+    const id: ViewKey = this.isGroup(key) ? this.groupActive[key] : key;
     if (id === 'docker' && Date.now() - this.dockerAt > 15000) void this.loadDocker();
     if (id === 'nginx' && Date.now() - this.ngxAt > 15000) void this.loadNginx();
     if (id === 'k8s' && Date.now() - this.k8sAt > 15000) void this.loadK8s();
@@ -443,12 +465,19 @@ export class ToolsPanel {
 
   /** 工具显示 / 排序设置 */
   private openToolSettings(): void {
-    const listTop = h('div', { class: 'tl-list', 'data-zone': 'top' });
-    const listSvc = h('div', { class: 'tl-list', 'data-zone': 'services' });
+    const zones: Array<{ key: TabGroup; label: string }> = [
+      { key: 'top', label: '一级页签' },
+      { key: 'res', label: '「资源」分组' },
+      { key: 'net', label: '「网络」分组' },
+      { key: 'services', label: '「服务」分组' },
+    ];
+    const lists: Record<string, HTMLElement> = {};
+    for (const z of zones) lists[z.key] = h('div', { class: 'tl-list', 'data-zone': z.key });
+
+    const groupText: Record<TabGroup, string> = { top: '一级', res: '资源', net: '网络', services: '服务' };
 
     const render = (): void => {
-      listTop.replaceChildren();
-      listSvc.replaceChildren();
+      for (const z of zones) lists[z.key].replaceChildren();
       for (const item of this.layout) {
         const meta = TOOL_TABS.find((t) => t.id === item.id);
         const cb = h('input', { type: 'checkbox' }) as HTMLInputElement;
@@ -465,6 +494,18 @@ export class ToolsPanel {
           this.persistLayout();
           render();
         };
+        const sel = h('select', { class: 'tl-group' }) as HTMLSelectElement;
+        for (const z of zones) {
+          const opt = h('option', { value: z.key }, groupText[z.key]);
+          if (item.group === z.key) opt.selected = true;
+          sel.append(opt);
+        }
+        sel.addEventListener('change', () => {
+          item.group = sel.value as TabGroup;
+          this.persistLayout();
+          render();
+        });
+
         const row = h('div', {
           class: `tl-row${item.hidden ? ' off' : ''}`,
           draggable: 'true',
@@ -473,19 +514,9 @@ export class ToolsPanel {
           h('span', { class: 'tl-grip' }, '⋮⋮'),
           cb,
           h('span', { class: 'tl-name' }, meta?.label ?? item.id),
-          h('span', { class: 'tl-tag' }, item.group === 'services' ? '二级' : '一级'),
+          sel,
           h('button', { class: 'tl-mv', title: '上移', onclick: (e: Event) => { e.stopPropagation(); shift(-1); } }, '↑'),
           h('button', { class: 'tl-mv', title: '下移', onclick: (e: Event) => { e.stopPropagation(); shift(1); } }, '↓'),
-          h('button', {
-            class: 'tl-mv wide',
-            title: item.group === 'services' ? '提升为一级页签' : '收进「常用服务」',
-            onclick: (e: Event) => {
-              e.stopPropagation();
-              item.group = item.group === 'services' ? 'top' : 'services';
-              this.persistLayout();
-              render();
-            },
-          }, item.group === 'services' ? '↑ 一级' : '↓ 二级'),
         ]);
         cb.addEventListener('change', () => {
           item.hidden = !cb.checked;
@@ -497,13 +528,16 @@ export class ToolsPanel {
           row.classList.add('dragging');
         });
         row.addEventListener('dragend', () => row.classList.remove('dragging'));
-        (item.group === 'services' ? listSvc : listTop).append(row);
+        lists[item.group].append(row);
       }
-      if (!listTop.childElementCount) listTop.append(h('div', { class: 'tl-empty' }, '拖到这里＝一级页签'));
-      if (!listSvc.childElementCount) listSvc.append(h('div', { class: 'tl-empty' }, '拖到这里＝收进「常用服务」'));
+      for (const z of zones) {
+        if (!lists[z.key].childElementCount) {
+          lists[z.key].append(h('div', { class: 'tl-empty' }, z.key === 'top' ? '拖到这里＝一级页签' : `拖到这里＝放进「${groupText[z.key]}」`));
+        }
+      }
     };
 
-    const zoneDrop = (zone: HTMLElement, group: 'top' | 'services'): void => {
+    const zoneDrop = (zone: HTMLElement, group: TabGroup): void => {
       zone.addEventListener('dragover', (e) => {
         e.preventDefault();
         zone.classList.add('drag-over');
@@ -531,16 +565,12 @@ export class ToolsPanel {
         render();
       });
     };
-    zoneDrop(listTop, 'top');
-    zoneDrop(listSvc, 'services');
 
     const body = h('div', { class: 'tl' }, [
-      h('div', { class: 'tl-hint' }, '取消勾选＝不显示；拖动整行调整顺序；一行拖到下面那块就变成「常用服务」的二级页签，拖回上面就是一级页签'),
-      h('div', { class: 'tl-zone-title' }, '一级页签'),
-      listTop,
-      h('div', { class: 'tl-zone-title' }, '常用服务（二级）'),
-      listSvc,
+      h('div', { class: 'tl-hint' }, '取消勾选＝不显示；拖动整行或用 ↑↓ 调顺序；右边下拉可以把工具放到一级，或收进「资源 / 网络 / 服务」分组'),
+      ...zones.map((z) => h('div', null, [h('div', { class: 'tl-zone-title' }, z.label), lists[z.key]])),
     ]);
+    for (const z of zones) zoneDrop(lists[z.key], z.key);
     render();
 
     const reset = h('button', {
@@ -562,7 +592,7 @@ export class ToolsPanel {
       title: '工具显示与排序',
       body,
       footer: [reset, done],
-      width: 540,
+      width: 560,
       onClose: () => this.applyLayout(),
     });
   }
@@ -1428,9 +1458,15 @@ export class ToolsPanel {
               it.time ? h('span', { class: 'log-ins-time' }, it.time) : null,
               h('span', { class: 'log-ins-level' }, lvlText[it.level] || it.level),
             ]),
-            it.meaning ? h('div', { class: 'log-ins-mean' }, it.meaning) : null,
-            it.advice ? h('div', { class: 'log-ins-advice' }, ['怎么办：', it.advice]) : null,
-            it.sample ? h('div', { class: 'log-ins-sample' }, it.sample) : null,
+            it.meaning ? h('div', { class: 'log-ins-mean' }, [h('b', null, '原因：'), it.meaning]) : null,
+            it.advice ? h('div', { class: 'log-ins-advice' }, [h('b', null, '怎么办：'), it.advice]) : null,
+            it.sample ? h('div', { class: 'log-ins-sample', title: it.sample }, it.sample) : null,
+            (it.context || []).length
+              ? h('details', { class: 'log-ins-ctx' }, [
+                  h('summary', null, `附近日志（${it.context.length} 条原始记录）`),
+                  ...it.context.map((r) => h('pre', { class: 'fw-pre log-ctx-line' }, r)),
+                ])
+              : null,
           ]),
         ),
       );
@@ -1746,6 +1782,9 @@ export class ToolsPanel {
   private procMsg!: HTMLElement;
   private procData: ProcInfo[] = [];
   private procQuery = '';
+  private procNote = '';
+  private procFilter: 'all' | 'biz' | 'mine' = 'biz';
+  private procLimit = 40;
 
   private buildProc(): HTMLElement {
     this.procMsg = h('div', { class: 'tempty' }, '正在读取进程…');
@@ -1763,6 +1802,18 @@ export class ToolsPanel {
       onclick: () => this.startTask(),
     }, '启动任务');
 
+    const filters = h('div', { class: 'pr-filters' });
+    const mkFilter = (key: 'all' | 'biz' | 'mine', label: string): HTMLElement =>
+      h('button', {
+        class: `pr-filter${this.procFilter === key ? ' active' : ''}`,
+        onclick: () => {
+          this.procFilter = key;
+          this.procLimit = 40;
+          this.renderProcPanel();
+        },
+      }, label);
+    filters.append(mkFilter('biz', '业务进程'), mkFilter('all', '全部进程'), mkFilter('mine', '我的用户'));
+
     return this.makeView('proc', [
       h('section', { class: 'tcard full' }, [
         h('div', { class: 'tcard-head' }, [
@@ -1772,6 +1823,7 @@ export class ToolsPanel {
           startBtn,
           h('button', { class: 'btn sm', onclick: () => void this.loadProc() }, '刷新'),
         ]),
+        filters,
         this.procSearch,
         this.procMsg,
         this.procList,
@@ -1784,7 +1836,9 @@ export class ToolsPanel {
     this.procMsg.style.display = '';
     this.procMsg.append(h('div', { class: 'pr-loading' }, [h('div', { class: 'spinner' }), h('span', null, '正在读取进程…')]));
     try {
-      this.procData = await api.procList(this.termId);
+      const res: ProcResult = await api.procList(this.termId);
+      this.procData = res.items || [];
+      this.procNote = res.note || '';
       this.procMsg.style.display = 'none';
       this.renderProcPanel();
     } catch (e) {
@@ -1795,17 +1849,24 @@ export class ToolsPanel {
 
   private renderProcPanel(): void {
     const q = this.procQuery;
-    const list = this.procData
+    const bizKinds = new Set(['java', 'python', 'node', 'nginx', 'mysql', 'redis', 'postgres', 'mongodb', 'php', 'tomcat', 'elastic']);
+    const me = this.procData.find((p) => p.pid === 1)?.user;
+    const filtered = this.procData
       .filter((p) => {
+        if (this.procFilter === 'biz' && !bizKinds.has(p.kind)) return false;
+        if (this.procFilter === 'mine' && p.user !== me && p.user !== 'root') return false;
         if (!q) return true;
         const hay = `${p.name} ${p.kind} ${p.cmd} ${p.exe} ${p.user} ${p.pid}`.toLowerCase();
         return hay.includes(q);
       })
-      .sort((a, b) => b.cpu - a.cpu || b.mem - a.mem)
-      .slice(0, 200);
+      .sort((a, b) => b.cpu - a.cpu || b.mem - a.mem);
+    const list = filtered.slice(0, this.procLimit);
 
-    this.setText('procCount', String(this.procData.length));
+    this.setText('procCount', String(filtered.length));
     clear(this.procList);
+    if (this.procNote) {
+      this.procList.append(h('div', { class: 'pr-note' }, this.procNote));
+    }
     if (!list.length) {
       this.procList.append(h('div', { class: 'tempty' }, q ? '没有匹配的进程' : '没有读到进程'));
       return;
@@ -1815,25 +1876,25 @@ export class ToolsPanel {
       const up = p.etimes < 60 ? `${p.etimes}秒` : p.etimes < 3600 ? `${Math.round(p.etimes / 60)}分` : p.etimes < 86400 ? `${Math.round(p.etimes / 3600)}小时` : `${Math.round(p.etimes / 86400)}天`;
       const row = h('div', { class: 'pr-row' }, [
         h('div', { class: 'pr-top' }, [
-          h('span', { class: 'pr-name' }, p.name),
+          h('span', { class: 'pr-name', title: p.cmd }, p.name),
           h('span', { class: 'pr-kind' }, p.kind),
           h('div', { class: 'pr-actions' }, [
             h('button', {
               class: 'btn xs',
-              title: '先发 SIGTERM，让它自己收尾',
+              title: '看这个进程的日志',
+              onclick: (e: Event) => {
+                e.stopPropagation();
+                this.openProcLogs(p);
+              },
+            }, '日志'),
+            h('button', {
+              class: 'btn xs',
+              title: '安全结束：先发 SIGTERM，等它自己收尾',
               onclick: (e: Event) => {
                 e.stopPropagation();
                 void this.killProc(p, false);
               },
-            }, '结束'),
-            h('button', {
-              class: 'btn xs danger',
-              title: 'SIGKILL，强制终止',
-              onclick: (e: Event) => {
-                e.stopPropagation();
-                void this.killProc(p, true);
-              },
-            }, '强制'),
+            }, '安全结束'),
           ]),
         ]),
         h('div', { class: 'pr-meta' }, [
@@ -1843,11 +1904,51 @@ export class ToolsPanel {
           h('span', null, `${p.mem.toFixed(1)}% MEM`),
           h('span', null, `已运行 ${up}`),
         ]),
-        h('div', { class: 'pr-cmd', title: p.cmd }, p.cmd),
+        h('div', { class: 'pr-cmd', title: p.cmd }, p.cmd || '（无权限读取完整命令）'),
         p.exe ? h('div', { class: 'pr-exe' }, p.exe) : null,
       ]);
       this.procList.append(row);
     }
+
+    if (filtered.length > list.length) {
+      this.procList.append(
+        h('button', {
+          class: 'btn sm pr-more',
+          onclick: () => {
+            this.procLimit += 60;
+            this.renderProcPanel();
+          },
+        }, `显示更多（还有 ${filtered.length - list.length} 个）`),
+      );
+    }
+  }
+
+  /** 看进程日志：systemd 单元 / journal / 进程自己重定向的文件 */
+  private openProcLogs(p: ProcInfo): void {
+    const head = h('div', { class: 'pr-log-src' }, '正在定位日志来源…');
+    const out = h('pre', { class: 'fw-pre pr-log' }, '');
+    const m = openModal({
+      title: `日志 · ${p.name}（PID ${p.pid}）`,
+      body: h('div', { class: 'ngx-ed' }, [head, out]),
+      footer: [h('button', { class: 'btn primary', onclick: () => m.close() }, '关闭')],
+      width: Math.min(1000, Math.round(window.innerWidth * 0.9)),
+    });
+    void (async () => {
+      try {
+        const text = await api.procLogs(this.termId, p.pid, 200);
+        const lines = (text || '').split('\n');
+        if (lines[0]?.startsWith('__SRC__')) {
+          head.textContent = `日志来源：${lines[0].slice(7)}`;
+          out.textContent = lines.slice(1).join('\n') || '（没有内容）';
+        } else {
+          head.textContent = '';
+          out.textContent = text;
+        }
+      } catch (e) {
+        head.textContent = '';
+        out.textContent = String(e);
+      }
+    })();
   }
 
   private async killProc(p: ProcInfo, force: boolean): Promise<void> {
@@ -1908,7 +2009,6 @@ export class ToolsPanel {
           h('span', { class: 'tcard-title' }, [iconEl('net'), h('span', null, '路由表与策略')]),
           h('div', { class: 'spacer' }),
           h('button', { class: 'btn sm', onclick: () => this.newRoute() }, '新建路由'),
-          h('button', { class: 'btn sm', onclick: () => this.newRule() }, '新建策略'),
           h('button', { class: 'btn sm', onclick: () => void this.loadRoute() }, '刷新'),
         ]),
         this.routeMsg,
@@ -2056,15 +2156,27 @@ export class ToolsPanel {
       }
     }
     this.routeBody.append(sysFold);
+
+    /* 5) 高级：策略路由（ip rule），一般用不到 */
+    this.routeBody.append(
+      h('details', { class: 'rt-fold' }, [
+        h('summary', null, [h('span', null, '高级：路由策略（ip rule）'), h('span', { class: 'rt-count' }, '按来源选路由表')]),
+        h('div', { class: 'rt-adv' }, [
+          h('div', { class: 'rt-adv-text' }, '只有做「多个网卡/多个出口按来源分流」时才需要：让来自某个网段的流量去查另一张路由表。普通加路由不用管这里。'),
+          h('button', { class: 'btn sm', onclick: () => this.newRule() }, '新建策略'),
+        ]),
+      ]),
+    );
   }
 
-  private routeForm(title: string, fields: Array<{ key: string; label: string; placeholder: string; value?: string }>, onOk: (v: Record<string, string>) => Promise<string>): void {
+  private routeForm(title: string, fields: Array<{ key: string; label: string; placeholder: string; value?: string }>, onOk: (v: Record<string, string>) => Promise<string>, extra?: HTMLElement): void {
     const inputs: Record<string, HTMLInputElement> = {};
     const body = h('div', { class: 'ngx-new' }, fields.map((f) => {
       const inp = h('input', { class: 'input', placeholder: f.placeholder, value: f.value || '' }) as HTMLInputElement;
       inputs[f.key] = inp;
       return h('label', { class: 'field' }, [h('span', null, f.label), inp]);
     }));
+    if (extra) body.append(extra);
     const status = h('div', { class: 'ngx-save-status' });
     const cancel = h('button', { class: 'btn', onclick: () => m.close() }, '取消');
     const ok = h('button', { class: 'btn primary' }, '确定');
@@ -2089,12 +2201,18 @@ export class ToolsPanel {
   }
 
   private newRoute(): void {
+    const persistBox = h('input', { type: 'checkbox' }) as HTMLInputElement;
+    persistBox.checked = true;
+    const persistRow = h('label', { class: 'rt-persist' }, [
+      persistBox,
+      h('span', null, '开机自动生效（写进 /etc/rc.local）'),
+    ]);
     this.routeForm('新建路由', [
-      { key: 'dst', label: '目标网段', placeholder: '10.0.0.0/24 或 default' },
-      { key: 'via', label: '网关（下一跳）', placeholder: '10.0.0.1' },
+      { key: 'dst', label: '目标网段', placeholder: '10.0.0.0/24 或 default（默认路由）' },
+      { key: 'via', label: '网关（下一跳）', placeholder: '10.0.0.1；直连路由可留空' },
       { key: 'dev', label: '网卡（可选）', placeholder: 'eth0' },
-      { key: 'table', label: '路由表（可选）', placeholder: 'main 或 100' },
-    ], (v) => api.routeAdd(this.termId, v.dst, v.via, v.dev, v.table));
+      { key: 'table', label: '路由表（可选，一般不用填）', placeholder: 'main 或 100' },
+    ], (v) => api.routeAdd(this.termId, v.dst, v.via, v.dev, v.table, persistBox.checked), persistRow);
   }
 
   private newRule(): void {
@@ -2256,9 +2374,9 @@ export class ToolsPanel {
     this.renderFwRules();
   }
 
-  /** 端口体检：一输就知道「谁在听、防火墙放没放、有没有被拦」 */
+  /** 端口测试：一输就知道「谁在听、防火墙放没放、有没有被拦」 */
   private fwPortCheck(): HTMLElement {
-    this.fwCheckIn = h('input', { class: 'input', placeholder: '体检端口，如 8080' }) as HTMLInputElement;
+    this.fwCheckIn = h('input', { class: 'input', placeholder: '测试端口，如 8080' }) as HTMLInputElement;
     this.fwCheckIn.addEventListener('keydown', (e: Event) => {
       if ((e as KeyboardEvent).key === 'Enter') void this.runPortCheck();
     });
@@ -2266,7 +2384,7 @@ export class ToolsPanel {
     return h('div', { class: 'fw-check' }, [
       h('div', { class: 'fw-form2' }, [
         this.fwCheckIn,
-        h('button', { class: 'btn sm', onclick: () => void this.runPortCheck() }, '体检'),
+        h('button', { class: 'btn sm', onclick: () => void this.runPortCheck() }, '测试'),
       ]),
       this.fwCheckRes,
     ]);

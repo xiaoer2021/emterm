@@ -324,11 +324,12 @@ const MOCK = `
     DockerService: async () => '',
     DockerContainer: async () => 'ok',
     DockerLogs: async () => '2026-12-04T13:18:02Z  [INFO] started\\n2026-12-04T13:18:03Z  [WARN] upstream slow',
-    ProcList: async () => ([
+    ProcList: async () => ({ root: true, note: '', items: [
       { pid: 8123, ppid: 1, user: 'root', cpu: 32.4, mem: 18.2, rss: 1288490188, state: 'S', etimes: 90210, kind: 'java', name: 'dsh-8080.jar', cmd: 'java -jar /opt/apps/dsh/dsh-8080.jar --spring.profiles.active=prod', exe: '/usr/lib/jvm/java-17/bin/java' },
       { pid: 2211, ppid: 1, user: 'www', cpu: 4.1, mem: 2.3, rss: 201326592, state: 'S', etimes: 3600, kind: 'python', name: 'collector.py', cmd: 'python3 /opt/scripts/collector.py', exe: '/usr/bin/python3' },
       { pid: 990, ppid: 1, user: 'root', cpu: 0.2, mem: 0.4, rss: 31457280, state: 'S', etimes: 7200, kind: 'nginx', name: 'nginx', cmd: 'nginx: worker process', exe: '/usr/sbin/nginx' },
-    ]),
+    ] }),
+    ProcLogs: async () => '__SRC__systemd 单元 demo-app.service（journalctl -u）\\n2026-12-04T13:18:02Z demo-app[8123]: started\\n2026-12-04T13:18:05Z demo-app[8123]: listening on 8080',
     ProcKill: async () => '已安全退出（SIGTERM）',
     ProcStart: async () => '已在后台启动，PID 9911',
     RouteInfo: async () => ({
@@ -679,19 +680,28 @@ report.toolRouteCount = await evaluate(`document.querySelectorAll('[data-ref="ro
 await shot('ui-15-tools-overview.png');
 await evaluate(`(() => { const c = document.querySelector('.tools-view.active') || document.querySelector('.tools-content'); if (!c) return; const s = c.querySelector('.tools-scroll') || c; s.scrollTop = 9999; if (c.parentElement) c.parentElement.scrollTop = 9999; })()`);
 await sleep(250);
+// 分组后的页签：先点组，再点子页签
+const openTab = async (group, sub, sel = 'tools-tab') => {
+  await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '${group}')?.click()`);
+  await sleep(250);
+  if (sub) {
+    await evaluate(`[...document.querySelectorAll('.tools-view.active .svc-tab')].find(b => b.textContent === '${sub}')?.click()`);
+    await sleep(350);
+  }
+};
 report.netHiddenNote = await evaluate(
   `[...document.querySelectorAll('.tempty')].map(e => e.textContent).filter(t => t.includes('隐藏')).join(' | ')`,
 );
 await shot('ui-16-tools-bottom.png');
 await shot('ui-04-tools.png');
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '内存').click()`);
+await openTab('资源','内存');
 await sleep(250);
 report.toolView = await evaluate(`document.querySelector('.tools-view.active')?.dataset.view || ''`);
 report.memDonut = await evaluate(`document.querySelectorAll('.mem-donut circle').length`);
 report.memProcs = await evaluate(`document.querySelectorAll('.tools-view.active [data-ref="memprocs"] .proc-row').length`);
 report.memAvail = await evaluate(`document.querySelector('[data-ref="memAvailV"]')?.textContent || ''`);
 await shot('ui-05-tools-mem.png');
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '磁盘').click()`);
+await openTab('资源','磁盘');
 await sleep(250);
 report.toolViewDisk = await evaluate(`document.querySelector('.tools-view.active')?.dataset.view || ''`);
 report.diskCards = await evaluate(`document.querySelectorAll('.tools-view.active .disk-card').length`);
@@ -700,13 +710,13 @@ await evaluate(`[...document.querySelectorAll('.tools-view.active .btn')].find(b
 await sleep(500);
 report.lfItems = await evaluate(`document.querySelectorAll('.lf-item').length`);
 await shot('ui-06-tools-disk.png');
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '网络').click()`);
+await openTab('资源','网络');
 await sleep(300);
 report.netPorts = await evaluate(`document.querySelectorAll('.tools-view.active .lp-row').length`);
 report.netStatVal = await evaluate(`document.querySelector('.tools-view.active .scard-val')?.textContent || ''`);
 report.netChart = await evaluate(`document.querySelectorAll('[data-ref="netchart"] .spark-svg').length`);
 await shot('ui-18-tools-net.png');
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '常用服务').click()`);
+await openTab('服务','Docker');
 await sleep(500);
 report.dockerCards = await evaluate(`document.querySelectorAll('.dc-card').length`);
 report.dockerName = await evaluate(`document.querySelector('.dc-name')?.textContent || ''`);
@@ -717,7 +727,7 @@ await sleep(500);
 report.k8sNodes = await evaluate(`document.querySelectorAll('.tools-view.active .k8s-row').length`);
 report.k8sPods = await evaluate(`document.querySelectorAll('.tools-view.active .k8s-pod-row').length`);
 await shot('ui-21-tools-k8s.png');
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '处理器').click()`);
+await openTab('资源','处理器');
 await sleep(300);
 report.cpuStatCards = await evaluate(`document.querySelectorAll('.tools-view.active .scard').length`);
 report.cpuStatVals = await evaluate(
@@ -729,7 +739,7 @@ report.cpuChart = await evaluate(`document.querySelectorAll('[data-ref="cpuchart
 await shot('ui-17-cpu.png');
 
 // 常用服务：子页签（Docker / Nginx / K8s）
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '常用服务')?.click()`);
+await openTab('服务');
 await sleep(600);
 report.svcTabs = await evaluate(
   `[...document.querySelectorAll('.tools-view.active .svc-tab')].map(e => e.textContent).join(' | ')`,
@@ -776,8 +786,9 @@ report.svcActions = await evaluate(
 await evaluate(`[...document.querySelectorAll('.tools-head .btn.icon')].find(b => b.textContent === '⚙')?.click()`);
 await sleep(400);
 report.toolSettingsRows = await evaluate(
-  `[...document.querySelectorAll('.tl-row')].map(r => r.querySelector('.tl-name')?.textContent + (r.querySelector('.tl-tag')?.textContent ? ':' + r.querySelector('.tl-tag').textContent : '')).join(' | ')`,
+  `[...document.querySelectorAll('.tl-row')].map(r => r.querySelector('.tl-name')?.textContent + ':' + (r.querySelector('.tl-group')?.value || '')).join(' | ')`,
 );
+report.topTabs = await evaluate(`[...document.querySelectorAll('.tools-tab')].map(b => b.textContent).join(' | ')`);
 await shot('ui-33-tool-settings.png');
 // 隐藏「处理器」并验证页签消失
 await evaluate(`(() => { const r = [...document.querySelectorAll('.tl-row')].find(x => x.querySelector('.tl-name')?.textContent === '处理器'); const cb = r?.querySelector('input'); if (cb) { cb.checked = false; cb.dispatchEvent(new Event('change', { bubbles: true })); } })()`);
@@ -796,6 +807,14 @@ await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textCon
 await sleep(700);
 report.procRows = await evaluate(`document.querySelectorAll('.tools-view.active .pr-row').length`);
 report.procFirst = await evaluate(`document.querySelector('.tools-view.active .pr-name')?.textContent || ''`);
+report.procFilters = await evaluate(`[...document.querySelectorAll('.pr-filter')].map(b => b.textContent + (b.classList.contains('active') ? '*' : '')).join(' | ')`);
+report.procBtns = await evaluate(`[...document.querySelectorAll('.pr-row:first-of-type .pr-actions .btn')].map(b => b.textContent).join(' | ')`);
+await evaluate(`document.querySelector('.tools-view.active .pr-row .pr-actions .btn')?.click()`);
+await sleep(500);
+report.procLogSrc = await evaluate(`document.querySelector('.pr-log-src')?.textContent || ''`);
+report.procLogBody = await evaluate(`(document.querySelector('.pr-log')?.textContent || '').slice(0, 60)`);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '关闭')?.click()`);
+await sleep(300);
 report.procOverlap = await evaluate(`(() => {
   const rows = [...document.querySelectorAll('.tools-view.active .pr-row')];
   if (rows.length < 2) return 'few';
@@ -818,7 +837,7 @@ await evaluate(`(() => {
 })()`);
 await sleep(400);
 report.toolsWidthAfter = await evaluate(`Math.round(document.querySelector('.tools-host').getBoundingClientRect().width)`);
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '路由')?.click()`);
+await openTab('网络','路由');
 await sleep(700);
 report.routeRows = await evaluate(`document.querySelectorAll('.tools-view.active .rt-row').length`);
 report.routeHero = await evaluate(`document.querySelector('.tools-view.active .rt-hero-main')?.textContent || ''`);
@@ -828,7 +847,7 @@ report.routePolicyFold = await evaluate(
 );
 await shot('ui-35-route.png');
 // 防火墙的放行端口下拉
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '防火墙')?.click()`);
+await openTab('网络','防火墙');
 await sleep(900);
 report.pfField = await evaluate(`document.querySelector('.pf-trigger')?.textContent || ''`);
 report.pfLabel = await evaluate(`document.querySelector('.pf-label')?.textContent || ''`);
@@ -862,7 +881,7 @@ report.logCounts = await evaluate(
 await shot('ui-31-logs.png');
 
 // 防火墙页签
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.textContent === '防火墙')?.click()`);
+await openTab('网络','防火墙');
 await sleep(600);
 report.fwChips = await evaluate(
   `[...document.querySelectorAll('.tools-view.active .fw-chip')].map(e => e.textContent).join(' | ')`,
