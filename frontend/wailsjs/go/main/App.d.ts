@@ -6,6 +6,12 @@ import {sshx} from '../models';
 
 export function AddForward(arg1:string,arg2:store.Forward):Promise<store.SessionView>;
 
+export function AiChat(arg1:string,arg2:string):Promise<string>;
+
+export function AiModels(arg1:string,arg2:string):Promise<Array<string>>;
+
+export function AiTest():Promise<string>;
+
 export function AllowService(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function ApplyUpdate(arg1:string):Promise<void>;

@@ -6,6 +6,18 @@ export function AddForward(arg1, arg2) {
   return window['go']['main']['App']['AddForward'](arg1, arg2);
 }
 
+export function AiChat(arg1, arg2) {
+  return window['go']['main']['App']['AiChat'](arg1, arg2);
+}
+
+export function AiModels(arg1, arg2) {
+  return window['go']['main']['App']['AiModels'](arg1, arg2);
+}
+
+export function AiTest() {
+  return window['go']['main']['App']['AiTest']();
+}
+
 export function AllowService(arg1, arg2, arg3) {
   return window['go']['main']['App']['AllowService'](arg1, arg2, arg3);
 }

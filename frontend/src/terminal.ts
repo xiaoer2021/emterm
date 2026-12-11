@@ -386,6 +386,19 @@ export class TermView {
     return this.cwdDir;
   }
 
+  /** 最近若干行终端输出（含 scrollback），给 AI 当上下文用 */
+  tailLines(limit = 40): string {
+    if (this.disposed || limit <= 0) return '';
+    const buf = this.term.buffer.active;
+    const from = Math.max(0, buf.length - limit);
+    const out: string[] = [];
+    for (let i = from; i < buf.length; i++) {
+      const text = buf.getLine(i)?.translateToString(true)?.trimEnd() ?? '';
+      if (text) out.push(text);
+    }
+    return out.join('\n');
+  }
+
   size(): { cols: number; rows: number } {
     return { cols: this.term.cols, rows: this.term.rows };
   }

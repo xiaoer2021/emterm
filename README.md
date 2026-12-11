@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.3.9-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.0-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -32,6 +32,7 @@
 - **命令补全带中文注释**：900+ 条运维命令，输入两个字符就在光标下方弹出，`Tab` 补全、回车执行
 - **文件拖进终端就上传**：拖到终端画面上松手，直接传到那台机器的**当前目录**（跟着 `cd` 走）
 - **端口转发像跳板机**：本地 / 远程 / SOCKS5，内置 MySQL、Redis、PG 等预设，点一下就能用，不动服务器防火墙
+- **AI 运维助手**：`Ctrl+Space` 复刻搜索框提问，自动带终端上下文，Markdown 回复里的命令一键送回终端；侧边栏多会话、模型自动识别
 - **单文件 + 加密 + 后台更新**：一个 exe，配置用 DPAPI 加密；有新版本只在版本号后亮红点，下载在后台跑，装不装你说了算
 
 ---
@@ -108,10 +109,15 @@
 - 会话列表宽度、工具面板宽度都能拖，宽度会记住
 
 **效率**
-- `Ctrl+Space` 呼出会话搜索，输入名称/用户/IP 过滤，回车直连
+- `Ctrl+Space` 呼出 AI 助手（原会话搜索改为未连接时的选择流程），输入问题直接问 AI
 - 命令补全面板 + 每台设备独立的历史命令
 - 输出高亮规则（20 条正则，可改可关）
 - 传输进度、上传圆环、通知统一在顶部居中出现
+
+**AI 助手**
+- 兼容 OpenAI `/v1/chat/completions` 的接口，可填地址、Key 和模型；「自动识别」从 `/v1/models` 拉取模型列表
+- `Ctrl+Space` 弹出搜索框式窗口，未连接会话时先选择会话；侧边栏 AI 页签支持多会话、自动命名和快捷问题
+- 可选择附带终端上下文（会话信息、当前目录、选中文本、最近输出）；回复按 Markdown 渲染，代码块可复制或一键填入终端
 
 **运维**
 - 页签按组收拢：**综合 · 资源 · 进程 · 服务 · 网络 · 日志**，⚙ 里能隐藏、排序、把二级提成一级
@@ -144,7 +150,7 @@
 | `Ctrl+Shift+T` | 新建会话 |
 | `Ctrl+Shift+W` | 关闭当前标签 |
 | `Ctrl+Shift+F` | 打开文件传输窗口 |
-| `Ctrl+Space` | 搜索并连接会话 |
+| `Ctrl+Space` / `Ctrl+K` | 打开 AI 助手搜索框 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换标签 |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | 复制 / 粘贴 |
 | `Ctrl+鼠标滚轮` | 缩放字号 |
@@ -210,9 +216,10 @@ app_route.go                       路由表 / 策略、新建与删除、开机
 app_docker.go                      Docker 服务与容器操作、容器日志
 app_nginx.go                       Nginx 状态、启停、配置读写（备份 / nginx -t / reload）
 app_logs.go                        日志采集与归类、具体报错清单
+app_ai.go                          AI 助手：chat completions 调用与模型列表识别
 internal/store                     配置持久化 + DPAPI
 internal/sshx                      SSH 连接、终端、SFTP、端口转发、错误中文化
-frontend/src                       xterm 终端、会话侧栏、传输窗口、拖动上传、对话框、工具面板
+frontend/src                       xterm 终端、会话侧栏、传输窗口、拖动上传、AI 面板、Markdown 渲染、工具面板
 ```
 
 图形桌面（VNC over SSH）后端与 noVNC 视图仍在仓库里（`app_desktop*.go`、`desktop.ts`），但界面没有入口，暂不作为可用功能。

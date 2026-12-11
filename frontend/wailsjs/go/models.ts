@@ -1091,6 +1091,11 @@ export namespace store {
 	    disableAutoDesktop: boolean;
 	    disableUpdateCheck: boolean;
 	    disableAutoColor: boolean;
+	    aiEndpoint: string;
+	    aiModel: string;
+	    aiModels: string;
+	    aiKey: string;
+	    aiContextLines: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -1119,6 +1124,11 @@ export namespace store {
 	        this.disableAutoDesktop = source["disableAutoDesktop"];
 	        this.disableUpdateCheck = source["disableUpdateCheck"];
 	        this.disableAutoColor = source["disableAutoColor"];
+	        this.aiEndpoint = source["aiEndpoint"];
+	        this.aiModel = source["aiModel"];
+	        this.aiModels = source["aiModels"];
+	        this.aiKey = source["aiKey"];
+	        this.aiContextLines = source["aiContextLines"];
 	    }
 	}
 

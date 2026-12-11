@@ -275,6 +275,7 @@ export function settingsDialog(
       class: 'btn primary',
       onclick: () => {
         finish({
+          ...current,
           fontFamily: fontSel.value || current.fontFamily,
           fontSize: clamp(Number(size.value) || current.fontSize, 9, 28),
           fontWeight: Number(weight.value) || 500,

@@ -499,9 +499,10 @@ report.statusBtns = await evaluate(
   `[...document.querySelectorAll('.status-btn')].map(b => b.textContent).join(' | ')`,
 );
 report.tabActions = await evaluate(`document.querySelectorAll('.tab-act').length`);
-report.railBtns = await evaluate(`document.querySelectorAll('.rail-btn').length`);
+report.railBtns = await evaluate(`document.querySelectorAll('.rail-btn:not(.hidden)').length`);
+report.railAIBtnHidden = await evaluate(`!!document.querySelector('.rail-btn.hidden')`);
 report.railRect = await evaluate(
-  `(() => { const b = document.querySelector('.rail-btn'); if (!b) return 'none'; const r = b.getBoundingClientRect(); const cs = getComputedStyle(b); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), cs.display, cs.color, cs.fontSize, cs.visibility].join('|'); })()`,
+  `(() => { const b = document.querySelector('.rail-btn:not(.hidden)'); if (!b) return 'none'; const r = b.getBoundingClientRect(); const cs = getComputedStyle(b); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), cs.display, cs.color, cs.fontSize, cs.visibility].join('|'); })()`,
 );
 report.railText = await evaluate(
   `[...document.querySelectorAll('.rail-btn')].map(b => b.textContent + '/' + b.tagName).join(' | ')`,
@@ -667,15 +668,42 @@ await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter
 await sleep(300);
 report.menuAfterEnter = await evaluate(`document.querySelector('.completion-menu')?.style.display || 'none'`);
 
-// palette
+// Ctrl+Space 现在打开 AI 面板（会话搜索改由未连接时的选择流程承担）
 await evaluate(
   `document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`,
 );
 await sleep(350);
-report.paletteRows = await evaluate(`document.querySelectorAll('.palette-row').length`);
-await shot('ui-11-palette.png');
+report.aiDialogOpen = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
+report.aiDialogInput = await evaluate(`document.querySelectorAll('.ai-dialog .ai-input').length`);
+report.aiDialogControls = await evaluate(`document.querySelectorAll('.ai-dialog .ai-cfg-toggle, .ai-dialog .ai-model-sel, .ai-dialog .ai-ctx-label').length`);
+await shot('ui-11-ai.png');
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(250);
+report.aiDialogClosed = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
 await sleep(200);
+report.aiQuickItems = await evaluate(`document.querySelectorAll('.ai-quick-item').length`);
+report.aiEmptyAboveInput = await evaluate(`(() => { const a = document.querySelector('.ai-empty-title'), b = document.querySelector('.ai-pane:not(.dialog-mode) .ai-input'); if (!a || !b) return 'none'; return a.getBoundingClientRect().top < b.getBoundingClientRect().top; })()`);
+report.aiInputAtBottom = await evaluate(`(() => { const p = document.querySelector('.tools-view[data-view="ai"]'), b = p?.querySelector('.ai-input'); if (!p || !b) return 'none'; return Math.round(p.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom); })()`);
+await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-cfg-toggle')?.click()`);
+await sleep(250);
+report.aiConfigModalFields = await evaluate(`document.querySelectorAll('.modal .ai-field-input').length`);
+report.aiDetectBtn = await evaluate(`[...document.querySelectorAll('.modal .btn')].some(b => b.textContent === '自动识别')`);
+await shot('ui-11b-ai-config.png');
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '取消')?.click()`);
+await sleep(150);
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'all')?.click()`);
+await sleep(150);
+report.aiVisibleOnOtherTab = await evaluate(`[...document.querySelectorAll('.ai-pane')].filter(e => e.getClientRects().length > 0).length`);
+report.aiSessionRows = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
+await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-add')?.click()`);
+await sleep(150);
+report.aiSessionRowsAfterAdd = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
+await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-x')?.click()`);
+await sleep(150);
+report.aiSessionRowsAfterClose = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
+report.aiDuplicateTitle = await evaluate(`document.querySelectorAll('.ai-sess-title-current').length`);
+report.aiModelOptions = await evaluate(`document.querySelectorAll('.ai-model-sel option').length`);
 
 // tools panel (opened by default)
 await sleep(400);

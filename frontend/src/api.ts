@@ -70,6 +70,11 @@ export interface Settings {
   disableRestoreTabs: boolean;
   disableUpdateCheck: boolean;
   disableAutoColor: boolean;
+  aiEndpoint: string;
+  aiModel: string;
+  aiModels: string;
+  aiKey: string;
+  aiContextLines: number;
 }
 
 export interface FileEntry {
@@ -589,7 +594,8 @@ export const api = {
   localRename: (from: string, to: string) => app().LocalRename(from, to) as Promise<void>,
 
   uploadPaths: (termId: string, locals: string[], remoteDir: string) =>
-    app().UploadPaths(termId, locals, remoteDir) as Promise<void>,  downloadPaths: (termId: string, remotes: string[], localDir: string) =>
+    app().UploadPaths(termId, locals, remoteDir) as Promise<void>,
+  downloadPaths: (termId: string, remotes: string[], localDir: string) =>
     app().DownloadPaths(termId, remotes, localDir) as Promise<void>,
   dropUpload: (termId: string, locals: string[], remoteDir: string) =>
     app().DropUpload(termId, locals, remoteDir) as Promise<DropResult>,
@@ -646,6 +652,10 @@ export const api = {
   checkUpdate: () => app().CheckUpdate() as Promise<UpdateInfo>,
   downloadUpdate: () => app().DownloadUpdate() as Promise<string>,
   applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
+
+  aiChat: (prompt: string, context: string) => app().AiChat(prompt, context) as Promise<string>,
+  aiTest: () => app().AiTest() as Promise<string>,
+  aiModels: (endpoint: string, key: string) => app().AiModels(endpoint, key) as Promise<string[]>,
 };
 
 declare global {

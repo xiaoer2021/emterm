@@ -136,6 +136,14 @@ type Settings struct {
 	// 关掉「新建会话自动分配标记颜色」。默认开着：新建的会话会挑一个用得最少的颜色，
 	// 免得所有会话都是同一个点。
 	DisableAutoColor bool `json:"disableAutoColor"`
+
+	// AI 助手：兼容 OpenAI /v1/chat/completions 的接口地址、模型名和 API Key。
+	// Key 跟会话密码一样放在 DPAPI 加密的 config.bin 里，不单独落明文文件。
+	AIEndpoint     string `json:"aiEndpoint"`
+	AIModel        string `json:"aiModel"`
+	AIModels       string `json:"aiModels"`
+	AIKey          string `json:"aiKey"`
+	AIContextLines int    `json:"aiContextLines"`
 }
 
 type WindowState struct {
@@ -162,6 +170,9 @@ func DefaultSettings() Settings {
 		ConnectTimeout:  15,
 		KeepAlive:       45,
 		DisableEnglish:  true,
+		AIModel:         "gpt-4o-mini",
+		AIModels:        "gpt-4o-mini,gpt-4o,deepseek-chat,qwen-plus",
+		AIContextLines:  40,
 	}
 }
 
@@ -338,6 +349,15 @@ func mergeSettings(def, got Settings) Settings {
 	}
 	if got.CursorStyle == "" {
 		got.CursorStyle = def.CursorStyle
+	}
+	if got.AIModel == "" {
+		got.AIModel = def.AIModel
+	}
+	if got.AIModels == "" {
+		got.AIModels = def.AIModels
+	}
+	if got.AIContextLines <= 0 {
+		got.AIContextLines = def.AIContextLines
 	}
 	return got
 }

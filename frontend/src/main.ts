@@ -13,6 +13,14 @@ import {
   type XferItem,
 } from './api';
 import { clear, h } from './dom';
+import {
+  AIStore,
+  isAIDialogOpen,
+  openAIDialog,
+  openAIConfig,
+  AIPanel,
+  type AIPanelOptions,
+} from './ai';
 import { DesktopView } from './desktop';
 import {
   failDropUpload,
@@ -50,6 +58,8 @@ interface Tab {
   pane: HTMLElement;
   alive: boolean;
   tools: ToolsPanel | null;
+  ai: AIPanel | null;
+  aiStore: AIStore | null;
   /** shell 上报的远程当前目录，拖文件进来就传这里；空 = 用主目录 */
   cwd: string;
 }
@@ -341,7 +351,16 @@ function buildLayout(): void {
     onclick: () => openAbout(),
   }, [glyphIcon('M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 7.3v4M8 4.9v.1'), h('span', null, '关于')]);
 
+  railAIBtn = railBtn(
+    'M8 2.2 14 5.2v5.4c0 3.4-2.4 5.9-6 7.2-3.6-1.3-6-3.8-6-7.2V5.2L8 2.2zM8 5.6v5.2M5.4 8.2h5.2',
+    'AI',
+    'AI 助手 (Ctrl+Space)',
+    () => openAI(),
+  );
+  railAIBtn.classList.add('hidden');
+
   const rail = h('div', { class: 'rail' }, [
+    railAIBtn,
     railBtn(
       'M2.5 12.5a5.5 5.5 0 1 1 11 0M8 12.5l2.6-3.4',
       '工具',
@@ -546,6 +565,7 @@ function renderTabs(): void {
     );
     bar.append(el);
   }
+  updateAIAvailability();
 }
 
 function activate(termId: string): void {
@@ -729,6 +749,14 @@ const RAIL_W = 52;
 
 /** 右侧工具图标条：面板打开时隐藏，避免中间多出一条 */
 let railEl: HTMLElement | null = null;
+/** AI 按钮只在有已连接的终端标签时出现 */
+let railAIBtn: HTMLElement | null = null;
+
+function updateAIAvailability(): void {
+  const tab = activeTab();
+  const usable = !!tab && tab.alive && tab.kind === 'term' && !groupOf(state.activeId);
+  railAIBtn?.classList.toggle('hidden', !usable);
+}
 /** 工具面板左边界的拖拽把手 */
 let toolsResizerEl: HTMLElement | null = null;
 
@@ -806,6 +834,7 @@ async function shrinkForPanel(): Promise<void> {
 }
 
 function syncToolsVisibility(): void {
+  updateAIAvailability();
   const tab = activeTab();
   const grouped = !!groupOf(state.activeId);
   const on = !!tab && state.toolsOpen && !grouped && tab.kind !== 'desktop';
@@ -888,6 +917,35 @@ function toggleTools(next?: boolean): void {
   syncToolsVisibility();
 }
 
+/** 每个终端标签一份 AI 会话库：侧边栏和 Ctrl+Space 弹窗共享当前会话。 */
+function aiOptions(tab: Tab): AIPanelOptions {
+  const store = tab.aiStore ?? (tab.aiStore = new AIStore(`emterm.ai.history.${tab.sessionId}`));
+  return {
+    store,
+    getSettings: () => state.settings!,
+    saveSettings: async (next) => {
+      state.settings = next;
+      await api.saveSettings(next);
+    },
+    context: () => collectAIContext(tab),
+    sendToTerminal: (text) => tab.view?.insertText(text),
+    toast,
+    openConfig: () => openAIConfig({
+      getSettings: () => state.settings!,
+      saveSettings: async (next) => {
+        state.settings = next;
+        await api.saveSettings(next);
+      },
+      toast,
+    }),
+  };
+}
+
+function ensureAI(tab: Tab): AIPanel {
+  if (!tab.ai) tab.ai = new AIPanel(aiOptions(tab));
+  return tab.ai;
+}
+
 function showToolsFor(tab: Tab): void {
   ui.toolsHost?.classList.add('open');
   for (const x of state.tabs) {
@@ -897,7 +955,13 @@ function showToolsFor(tab: Tab): void {
   }
   if (!tab.tools) {
     const s = state.sessions.find((x) => x.id === tab.sessionId);
-    tab.tools = new ToolsPanel(tab.termId, s ? s.name : tab.name, () => toggleTools(false));
+    ensureAI(tab);
+    tab.tools = new ToolsPanel(
+      tab.termId,
+      s ? s.name : tab.name,
+      () => toggleTools(false),
+      tab.ai ?? undefined,
+    );
     ui.toolsHost!.append(tab.tools.el);
   }
   tab.tools.el.classList.remove('hidden');
@@ -1079,6 +1143,8 @@ function createTab(termId: string, s: SessionView): void {
     pane: h('div', { class: 'term-pane' }),
     alive: true,
     tools: null,
+    ai: null,
+    aiStore: null,
     cwd: view.currentDir(),
   };
 
@@ -1389,10 +1455,31 @@ async function setTheme(name: string): Promise<void> {
   }
 }
 
-/* ---------------- 会话搜索面板 / 缩放 ---------------- */
+/* ---------------- AI 面板 / 缩放 ---------------- */
 
-function openPalette(): void {
-  openSessionPalette(state.sessions, (s) => openSession(s));
+/** 收集当前会话信息、远程目录、选中文本和最近终端输出，作为 AI 的现场上下文。 */
+function collectAIContext(tab: Tab): string {
+  const s = state.sessions.find((x) => x.id === tab.sessionId);
+  const lines = Math.max(0, Math.min(500, state.settings?.aiContextLines ?? 40));
+  const tail = lines > 0 ? tab.view?.tailLines(lines) ?? '' : '';
+  const selected = tab.view?.selection()?.trim() ?? '';
+  const cwd = tab.cwd || tab.view?.currentDir() || '';
+  return [
+    `会话名称：${tab.name}`,
+    `连接地址：${s ? `${s.user}@${s.host}:${s.port}` : tab.subtitle}`,
+    `远程当前目录：${cwd || '未知'}`,
+    selected ? `当前选中的终端文本：\n${selected}` : '',
+    tail ? `最近终端输出：\n${tail}` : '',
+  ].filter(Boolean).join('\n\n');
+}
+
+/** Ctrl+Space / 侧边栏 AI 入口：必须有已连接的终端标签。 */
+function openAI(): void {
+  if (isAIDialogOpen()) return;
+  ensureSession((tab) => {
+    ensureAI(tab);
+    openAIDialog(aiOptions(tab));
+  }, '选择要咨询 AI 的会话，连接后自动打开 AI 窗口');
 }
 
 let saveTimer = 0;
@@ -1458,9 +1545,26 @@ function openAbout(): void {
 
 /* ---------------- shortcuts ---------------- */
 
+let lastAIShortcutAt = 0;
+
+/** Ctrl+Space 在中文输入法/WebView2 下可能被吞掉：keydown、keyup 双通道 + 节流兜底。 */
+function tryAIShortcut(e: KeyboardEvent): boolean {
+  const key = e.key || '';
+  const isSpace = e.code === 'Space' || key === ' ' || e.keyCode === 32;
+  const isK = key.toLowerCase() === 'k';
+  if (!e.ctrlKey || (!isSpace && !isK)) return false;
+  if (e.type === 'keydown' && e.repeat) return true;
+  if (document.querySelector('.overlay, .palette-overlay, .ai-dialog-overlay')) return true;
+  const now = Date.now();
+  if (now - lastAIShortcutAt < 250) return true;
+  lastAIShortcutAt = now;
+  openAI();
+  return true;
+}
+
 function bindShortcuts(): void {
-  // 用捕获阶段，保证终端（xterm 会吃掉按键）不会先拦截快捷键
-  document.addEventListener(
+  // 绑在 window 的捕获阶段：xterm 的隐藏 textarea 拿到焦点时也能抢到按键
+  window.addEventListener(
     'keydown',
     (e) => {
       const run = (fn: () => void): void => {
@@ -1468,6 +1572,12 @@ function bindShortcuts(): void {
         e.stopPropagation();
         fn();
       };
+
+      if (tryAIShortcut(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
 
       // 沉浸式：Esc 直接退出（捕获阶段，终端拿到焦点也能退出）
       if (e.key === 'Escape' && immersiveOn && !modalOpen()) {
@@ -1487,14 +1597,6 @@ function bindShortcuts(): void {
       }
       if (e.ctrlKey && e.key === ',' && !modalOpen()) {
         return run(() => void openSettings());
-      }
-      // Ctrl+Space / Ctrl+K 搜会话；中文输入法常把 Ctrl+Space 抢走，所以再加 Ctrl+Shift+Space 作为备选
-      if (
-        e.ctrlKey &&
-        !modalOpen() &&
-        (e.code === 'Space' || e.key === ' ' || e.key.toLowerCase() === 'k')
-      ) {
-        return run(() => openPalette());
       }
       if (e.ctrlKey && e.key === 'Tab' && !modalOpen()) {
         const idx = state.tabs.findIndex((x) => x.termId === state.activeId);
@@ -1528,6 +1630,20 @@ function bindShortcuts(): void {
     },
     true,
   );
+
+  // 终端 / 输入法可能吞掉 window 上的 keydown，再用 keyup 和 document 捕获兜底
+  window.addEventListener('keyup', (e) => {
+    if (tryAIShortcut(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (tryAIShortcut(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
 }
 
 /* ---------------- bootstrap ---------------- */

@@ -14,10 +14,11 @@ import {
   type SysInfo,
 } from './api';
 import { clear, h } from './dom';
+import type { AIPanel } from './ai';
 import { confirmDialog, openModal, promptText, toast } from './modal';
 import { openNginxEditor, TEMPLATES } from './nginx-editor';
 
-type ViewKey = 'all' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'proc' | 'route' | 'fw' | 'logs';
+type ViewKey = 'all' | 'ai' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'proc' | 'route' | 'fw' | 'logs';
 type GroupKey = 'res' | 'net' | 'services';
 type TabId = ViewKey | GroupKey;
 type TabGroup = 'top' | GroupKey;
@@ -33,6 +34,7 @@ const GROUP_LABEL: Record<GroupKey, string> = { res: '资源', net: '网络', se
 const GROUP_ORDER: GroupKey[] = ['res', 'net', 'services'];
 
 const TOOL_TABS: ToolTabMeta[] = [
+  { id: 'ai', label: 'AI', group: 'top' },
   { id: 'all', label: '综合', group: 'top' },
   { id: 'cpu', label: '处理器', group: 'res' },
   { id: 'mem', label: '内存', group: 'res' },
@@ -161,6 +163,7 @@ interface SparkPoint {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
+  ai: '#a78bfa',
   cpu: '#5b9dff',
   mem: '#e08ad8',
   disk: '#e6c07b',
@@ -267,7 +270,7 @@ export class ToolsPanel {
   private tabBar!: HTMLElement;
   private viewHost!: HTMLElement;
   private layout: ToolLayoutItem[] = loadToolLayout();
-  private activeTab: TabId = 'all';
+  private activeTab: TabId = 'ai';
   private ngxStatus!: HTMLElement;
   private ngxConfigs!: HTMLElement;
   private ngxListen!: HTMLElement;
@@ -303,16 +306,21 @@ export class ToolsPanel {
   private fwSummary!: HTMLButtonElement;
   private fwHistory: string[] = [];
 
+  private aiPanel?: AIPanel;
+
   constructor(
     termId: string,
     label: string,
     onClose: () => void,
+    ai?: AIPanel,
   ) {
     this.termId = termId;
     this.label = label;
+    this.aiPanel = ai;
     this.message = h('div', { class: 'tunsupported' }, '正在采集…');
 
     this.panels = {
+      ai: this.aiPanel ? this.makeView('ai', [this.aiPanel.el]) : undefined,
       all: this.buildAll(label),
       cpu: this.buildCPU(),
       mem: this.buildMem(),
@@ -486,6 +494,24 @@ export class ToolsPanel {
     if (id === 'proc') void this.loadProc();
     if (id === 'route') void this.loadRoute();
     if (id === 'logs' && Date.now() - this.logAt > 5000) void this.loadLogs();
+  }
+
+  /** Ctrl+Space / 侧边栏入口：切到 AI 页并聚焦输入框 */
+  focusAI(): void {
+    if (!this.aiPanel) return;
+    let item = this.layout.find((x) => x.id === 'ai');
+    if (!item) {
+      item = { id: 'ai', group: 'top', hidden: false };
+      this.layout.unshift(item);
+      this.persistLayout();
+      this.applyLayout();
+    } else if (item.hidden) {
+      item.hidden = false;
+      this.persistLayout();
+      this.applyLayout();
+    }
+    this.switchTab('ai');
+    this.aiPanel.focus();
   }
 
   /** 工具显示 / 排序设置 */
