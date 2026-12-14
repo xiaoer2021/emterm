@@ -380,11 +380,16 @@ func fetchReleaseFallback(repo string, px proxyFunc) (UpdateInfo, error) {
 	}
 
 	e := feed.Entries[0]
-	tag := strings.TrimSpace(e.Title)
+	// atom 条目的 title 是 Release 名称（可能写成「v0.4.7 · 一句话说明」），
+	// 真正的 tag 在 link 里；只信 title 会把说明文字当成版本号。
+	tag := tagFromReleaseLink(e.Link.Href)
+	if tag == "" {
+		tag = strings.TrimSpace(e.Title)
+	}
 	if tag == "" {
 		return info, errors.New("atom 条目没有标题")
 	}
-	info.Latest = strings.TrimPrefix(tag, "v")
+	info.Latest = strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
 	info.Notes = htmlToText(e.Content)
 	info.PageURL = e.Link.Href
 	if t, perr := time.Parse(time.RFC3339, strings.TrimSpace(e.Updated)); perr == nil {
@@ -451,6 +456,21 @@ func infoFromTag(repo, tag string) UpdateInfo {
 	return info
 }
 
+// tagFromReleaseLink 从 atom 条目的链接里取 tag：
+// https://github.com/o/r/releases/tag/v0.4.7 -> v0.4.7。
+func tagFromReleaseLink(href string) string {
+	const marker = "/releases/tag/"
+	i := strings.LastIndex(href, marker)
+	if i < 0 {
+		return ""
+	}
+	tag := href[i+len(marker):]
+	if j := strings.IndexAny(tag, "?#"); j >= 0 {
+		tag = tag[:j]
+	}
+	return strings.TrimSpace(tag)
+}
+
 // semverNewer 判断 latest 是否比 current 新。都按 v1.2.3 这种数字段比较。
 func semverNewer(latest, current string) bool {
 	a, b := parseVer(latest), parseVer(current)
@@ -469,6 +489,9 @@ func semverNewer(latest, current string) bool {
 	return false
 }
 
+// parseVer 取出 v1.2.3 的数字段。每段只认开头的数字：
+// 「0.4.7 · 一句话说明」这种带标题的写法也能解析成 [0,4,7]，
+// 否则 Atoi 失败会被静默当成 0，新版就会被判成「已是最新」。
 func parseVer(v string) []int {
 	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V"))
 	if i := strings.IndexAny(v, "-+"); i >= 0 {
@@ -476,8 +499,22 @@ func parseVer(v string) []int {
 	}
 	var out []int
 	for _, seg := range strings.Split(v, ".") {
-		n, _ := strconv.Atoi(strings.TrimSpace(seg))
-		out = append(out, n)
+		seg = strings.TrimSpace(seg)
+		n := 0
+		for n < len(seg) && seg[n] >= '0' && seg[n] <= '9' {
+			n++
+		}
+		if n == 0 {
+			break
+		}
+		x, err := strconv.Atoi(seg[:n])
+		if err != nil {
+			break
+		}
+		out = append(out, x)
+		if n < len(seg) {
+			break // 「7 · 说明」这种，说明文字不再参与比较
+		}
 	}
 	return out
 }

@@ -331,7 +331,9 @@ export function openUpdateDialog(): void {
             ahead
               ? `本地 v${info.current}，GitHub 上最新的发布还是 v${info.latest}`
               : info.latest
-                ? `当前 v${info.latest}`
+                ? cmpVersion(info.current, info.latest) === 0
+                  ? `当前 v${info.latest}`
+                  : `线上最新 v${info.latest}（本地 v${info.current}，这一版没有找到可用的安装包）`
                 : '',
           ),
         ]),

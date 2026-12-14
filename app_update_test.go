@@ -32,6 +32,10 @@ func TestSemverNewer(t *testing.T) {
 		{"1.0", "1.0.0", false},
 		{"1.0.0-beta", "1.0.0", false},
 		{"", "0.1.0", false},
+		// Release 标题被误当成版本号时（atom 兜底），别把 7 解析成 0
+		{"0.4.7 · AI 写操作先授权再执行", "0.4.6", true},
+		{"v0.4.7 · AI 写操作先授权再执行", "0.4.7", false},
+		{"0.4.6 · 旧版说明", "0.4.7", false},
 	}
 	for _, c := range cases {
 		if got := semverNewer(c.latest, c.current); got != c.want {
@@ -63,6 +67,31 @@ func TestParseVer(t *testing.T) {
 	got := parseVer("v1.2.3")
 	if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
 		t.Fatalf("parseVer = %v", got)
+	}
+	// 带说明文字的版本号只认数字部分
+	if got := parseVer("0.4.7 · AI 写操作先授权再执行"); len(got) != 3 || got[2] != 7 {
+		t.Errorf("parseVer(带说明) = %v, want [0 4 7]", got)
+	}
+	if got := parseVer("V0.5.0"); len(got) != 3 || got[0] != 0 || got[1] != 5 || got[2] != 0 {
+		t.Errorf("parseVer(V0.5.0) = %v", got)
+	}
+	if got := parseVer(""); len(got) != 0 {
+		t.Errorf("parseVer(空) = %v, want empty", got)
+	}
+}
+
+func TestTagFromReleaseLink(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/o/r/releases/tag/v0.4.7":       "v0.4.7",
+		"https://github.com/o/r/releases/tag/v0.4.7?x=1":   "v0.4.7",
+		"https://github.com/o/r/releases/tag/v1.0.0#notes": "v1.0.0",
+		"https://github.com/o/r/releases":                  "",
+		"":                                                 "",
+	}
+	for href, want := range cases {
+		if got := tagFromReleaseLink(href); got != want {
+			t.Errorf("tagFromReleaseLink(%q) = %q, want %q", href, got, want)
+		}
 	}
 }
 
