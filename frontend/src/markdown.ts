@@ -127,6 +127,22 @@ function looksLikeCommands(lines: string[]): boolean {
     && !real.some((l) => /^[[{<]/.test(l) || /^[\w.-]+\s*[:=]\s/.test(l) || /^<\/?[A-Za-z]/.test(l));
 }
 
+/**
+ * 判断这段是一个「脚本文件」而不是一串独立命令：
+ * shebang、函数定义、if/for/while/case、set -e 这类整体语义的东西，
+ * 拆开逐行执行会直接报错，只能整段复制或存成文件再跑。
+ */
+function looksLikeScript(lines: string[]): boolean {
+  const trimmed = lines.map((l) => l.trimStart()).filter((l) => l.trim());
+  if (!trimmed.length) return false;
+  if (/^#!/.test(trimmed[0] ?? '')) return true;
+  const text = trimmed.join('\n');
+  if (/(^|\n)\s*(function\s+)?[A-Za-z_][\w.-]*\s*\(\s*\)\s*\{/.test(text)) return true;
+  if (/(^|\n)\s*(if|then|elif|else|fi|for|while|until|case|esac|do|done)\b/.test(text)) return true;
+  if (/(^|\n)\s*set\s+-[euxo]/.test(text)) return true;
+  return false;
+}
+
 interface CodeRow {
   /** 源码里的起始行号 */
   no: number;
@@ -207,6 +223,8 @@ function codeBlock(code: string, lang: string, opts: MarkdownOptions): HTMLEleme
   }
 
   if (SHELL_LANGS.has(language) || (!language && looksLikeCommands(lines))) {
+    // 整段脚本（shebang / 函数 / 控制流）不能拆成单条命令跑，只给整段操作
+    if (looksLikeScript(lines)) return scriptBlock(code, lines, lang, opts);
     return commandBlock(code, lines, lang, opts);
   }
 
@@ -226,6 +244,33 @@ function codeBlock(code: string, lang: string, opts: MarkdownOptions): HTMLEleme
   return h('div', { class: 'ai-code' }, [
     h('div', { class: 'ai-code-bar' }, [
       h('span', { class: 'ai-code-lang' }, lang || '代码'),
+      h('div', { class: 'ai-code-actions' }, actions),
+    ]),
+    h('pre', { class: 'ai-code-pre' }, [body]),
+  ]);
+}
+
+/** 整段脚本：不拆行拆命令，只给「复制全部 / 填入终端」，避免误跑半截。 */
+function scriptBlock(code: string, lines: string[], lang: string, opts: MarkdownOptions): HTMLElement {
+  const body = h('code', { class: 'ai-code-body' });
+  body.innerHTML = lines.map(highlightShell).join('\n');
+  const actions: HTMLElement[] = [
+    actionButton('复制全部', '复制整段脚本', '✓ 已复制', () => {
+      void copyText(code);
+      opts.onAction?.();
+    }),
+  ];
+  if (opts.onSend) {
+    actions.push(actionButton('填入终端', '只把整段脚本填进终端，不执行；建议先用编辑器存成文件', '✓ 已填入', () => {
+      opts.onSend?.(code);
+      opts.onAction?.();
+    }));
+  }
+  const count = lines.filter((l) => l.trim()).length;
+  return h('div', { class: 'ai-code' }, [
+    h('div', { class: 'ai-code-bar' }, [
+      h('span', { class: 'ai-code-lang' }, lang || 'shell'),
+      h('span', { class: 'ai-code-count', title: '整段脚本，拆成单条执行会报错，请整段复制或存成文件' }, `${count} 行 · 脚本`),
       h('div', { class: 'ai-code-actions' }, actions),
     ]),
     h('pre', { class: 'ai-code-pre' }, [body]),

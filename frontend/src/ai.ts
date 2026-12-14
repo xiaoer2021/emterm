@@ -1,7 +1,17 @@
 import { api, type AIExec, type Settings } from './api';
+import { askRunPermission } from './cmd-run';
 import { clear, h } from './dom';
 import { openModal } from './modal';
 import { renderMarkdown } from './markdown';
+
+/** 后端发来的写操作授权请求（ai:confirm）。 */
+interface AIConfirmRequest {
+  id: string;
+  termId: string;
+  title: string;
+  summary: string;
+  cmds: string[];
+}
 
 export interface AIMessage {
   role: 'user' | 'ai';
@@ -206,13 +216,13 @@ export interface AIPanelOptions {
   dialogMode?: boolean;
 }
 
-/** 允许 AI 执行只读命令的偏好：默认关闭，用户勾选后才记下来。 */
+/** 允许 AI 执行命令的偏好：默认开启；查看类命令直接执行，写操作每次都弹框确认。 */
 const ALLOW_EXEC_KEY = 'emterm.ai.allowExec';
 function loadAllowExec(): boolean {
   try {
-    return localStorage.getItem(ALLOW_EXEC_KEY) === '1';
+    return localStorage.getItem(ALLOW_EXEC_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }
 function saveAllowExec(on: boolean): void {
@@ -243,7 +253,7 @@ function renderExecs(execs: AIExec[]): HTMLElement {
   ]);
 }
 
-/** 所有存活的 AI 面板共享一个 ai:exec 监听，避免多个标签互相覆盖。 */
+/** 所有存活的 AI 面板共享事件监听，避免多个标签互相覆盖。 */
 const livePanels = new Set<AIPanel>();
 let execBusBound = false;
 
@@ -254,6 +264,18 @@ function bindExecBus(panel: AIPanel): void {
     window.runtime?.EventsOn?.('ai:exec', (...args) => {
       const cmd = String(args[0] ?? '').trim();
       for (const p of livePanels) p.hintExec(cmd);
+    });
+    // AI 请求执行写操作：只有对应终端的那个面板出来弹授权框
+    window.runtime?.EventsOn?.('ai:confirm', (...args) => {
+      const req = (args[0] ?? null) as AIConfirmRequest | null;
+      if (!req?.id || !Array.isArray(req.cmds) || !req.cmds.length) return;
+      const owner = [...livePanels].find((p) => p.ownsTerm(req.termId));
+      if (!owner) {
+        // 没有面板能确认，直接拒绝，别让后端白等
+        void api.aiConfirm(req.id, false).catch(() => undefined);
+        return;
+      }
+      void owner.handleConfirm(req);
     });
     execBusBound = true;
   } catch {
@@ -298,12 +320,12 @@ export class AIPanel {
       title: '附带会话信息、远程当前目录、选中文本和最近终端输出',
     }) as HTMLInputElement;
 
-    // 勾上之后 AI 才可以在当前会话里跑只读命令（cat/df/systemctl status/openssl x509 等），
-    // 用来把「证书到期没、端口在不在听」这类问题查出真实结论；写操作一律拒绝。
+    // 勾上之后 AI 才能在会话里执行命令：查看类直接跑，写操作每次弹框征得同意
     this.allowExec = h('input', {
       type: 'checkbox',
       checked: loadAllowExec(),
-      title: '允许 AI 在当前会话执行只读命令；删除、修改、重启、安装等操作永远不会自动执行',
+      title: '允许 AI 在当前会话执行命令：查看类（cat/df/systemctl status/openssl x509）直接执行，'
+        + '新建/写入/删除/安装/启停服务会先弹授权框，你点「允许运行」才执行',
     }) as HTMLInputElement;
     this.allowExec.addEventListener('change', () => saveAllowExec(this.allowExec.checked));
 
@@ -332,8 +354,8 @@ export class AIPanel {
     // Ctrl+Space 弹窗复刻旧搜索框：只有输入框和右侧发送，没有配置/模型/上下文开关
     const execLabel = h('label', {
       class: 'ai-ctx-label ai-exec-label',
-      title: '允许 AI 在当前会话执行查看类命令（只看不改）；删除、修改、重启等操作不会自动执行',
-    }, [this.allowExec, h('span', null, opts.dialogMode ? '允许只读执行' : '允许 AI 执行只读命令')]);
+      title: '允许 AI 在当前会话执行命令：查看类直接执行，写入/删除/重启/安装会先弹授权框',
+    }, [this.allowExec, h('span', null, opts.dialogMode ? '允许 AI 执行' : '允许 AI 执行命令')]);
 
     const bar: HTMLElement[] = opts.dialogMode
       ? [execLabel, h('div', { class: 'spacer' }), this.sendBtn]
@@ -380,6 +402,42 @@ export class AIPanel {
   /** 后端每执行一条只读命令就发 ai:exec，把「正在思考」改成「正在执行 xxx」。 */
   private bindExecEvents(): void {
     bindExecBus(this);
+  }
+
+  /** 这个面板是不是在管某个终端（ai:confirm 用来找该谁弹框）。 */
+  ownsTerm(termId: string): boolean {
+    return !!termId && this.opts.termId === termId;
+  }
+
+  /** AI 想执行写操作：弹权限框，把用户的选择回给后端。 */
+  async handleConfirm(req: AIConfirmRequest): Promise<void> {
+    const state = this.opts.store.active;
+    const setWait = (text: string): void => {
+      if (!state.busy) return;
+      const last = state.messages[state.messages.length - 1];
+      if (last?.role !== 'ai') return;
+      last.text = text;
+      state.notify();
+    };
+    setWait(`AI 想执行 ${req.cmds.length} 条命令，等你授权…`);
+
+    const info = this.opts.session?.();
+    const host = info
+      ? (info.addr ? `${info.name}（${info.addr}）` : info.name)
+      : undefined;
+    const allow = await askRunPermission({
+      commands: req.cmds,
+      title: req.title || state.title,
+      summary: req.summary,
+      host,
+    });
+
+    setWait('AI 正在思考…');
+    try {
+      await api.aiConfirm(req.id, allow);
+    } catch {
+      /* 后端已经超时放弃，忽略 */
+    }
   }
 
   /** 供 ai:exec 事件调用：只在等回答时改写最后一条气泡。 */

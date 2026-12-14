@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -75,14 +76,13 @@ func aiSystemPrompt(allowExec bool) string {
 6. 你无法执行命令。不要假设任何命令的输出，也不要声称自己检查过；结论不确定时要说明「需要执行 xxx 才能确认」。`
 	}
 	return base + `
-6. 需要知道服务器真实状态时（例如证书是否过期、服务是否在运行、端口是否在监听、磁盘占用多大），不要猜，
-   单独写一行标记请求执行只读命令：
+6. 需要看服务器真实状态，或者需要直接动手改（新建/写入文件、改配置、安装软件、启停服务、删除文件……）时，
+   不要只把命令丢给用户，而是单独写一行标记请求执行：
    ` + execMarkerHint + `
-   一次最多两条。只允许查看类命令（cat/ls/df/free/ps/ss/ip/systemctl status/journalctl/openssl x509/docker ps 等），
-   禁止任何写操作（删除、移动、覆盖、安装、启停服务、改配置、重定向、管道到 sh/bash）。
-   系统会把真实输出回给你，你再据此作答。
-7. 拿到输出后要给出明确结论，例如「证书 2026-03-01 到期，还剩 76 天」，不要只说「你可以执行 xxx 查看」。
-   如果这条命令被系统拒绝执行，就改成手动步骤让用户自己跑。`
+   一次最多两条。查看类命令（cat/ls/df/ss/systemctl status/journalctl/openssl x509/docker ps 等）会直接执行；
+   写操作会弹授权框让用户确认，用户同意后自动执行，拒绝就不执行——所以直接请求即可，不用写「请你手动执行」。
+7. 拿到输出后给出明确结论或确认结果，例如「已写入 /opt/test.txt，内容 ABC」；失败就说明真实报错。
+   如果命令被用户拒绝或超时未执行，再给手动步骤。`
 }
 
 // chatEndpoint 容错处理各种写法：完整 chat/completions 地址、/v1 结尾或裸域名。
@@ -272,11 +272,11 @@ func (a *App) AiChat(termID, prompt, context string, allowExec bool) (AIReply, e
 			run = client.ExecTimeout
 		}
 	}
-	return a.aiChatRun(endpoint, model, key, run, prompt, context)
+	return a.aiChatRun(termID, endpoint, model, key, run, prompt, context)
 }
 
 // aiChatRun 是 AiChat 的主体：run 为 nil 表示本次不允许执行任何命令。
-func (a *App) aiChatRun(endpoint, model, key string, run aiExecFunc, prompt, context string) (AIReply, error) {
+func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, prompt, context string) (AIReply, error) {
 	allowExec := run != nil
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -306,6 +306,9 @@ func (a *App) aiChatRun(endpoint, model, key string, run aiExecFunc, prompt, con
 		if len(cmds) == 0 {
 			return AIReply{Content: stripExecMarkers(reply), Execs: execs}, nil
 		}
+		if len(cmds) > 2 {
+			cmds = cmds[:2]
+		}
 
 		// 最后一轮不再允许执行，逼它给结论
 		last := round == maxRounds-1
@@ -317,19 +320,37 @@ func (a *App) aiChatRun(endpoint, model, key string, run aiExecFunc, prompt, con
 			continue
 		}
 
-		var results []string
-		for i, cmd := range cmds {
-			if i >= 2 {
-				break
+		// 写操作（删除/新建/改配置/装包/启停服务）先弹授权框，用户同意才执行
+		var writes []string
+		for _, cmd := range cmds {
+			if checkReadOnly(cmd) != "" {
+				writes = append(writes, cmd)
 			}
-			if reason := checkReadOnly(cmd); reason != "" {
-				execs = append(execs, AIExec{Cmd: cmd, Denied: reason})
-				results = append(results, fmt.Sprintf("$ %s\n[未执行] %s", cmd, reason))
+		}
+		allowWrite, denyReason := false, ""
+		switch {
+		case len(writes) == 0:
+			// 全是只读命令，直接跑
+		case run == nil:
+			denyReason = "未开启「允许 AI 执行命令」"
+		default:
+			allowWrite, denyReason = a.askAIExec(termID, aiTitle(prompt), stripExecMarkers(reply), writes)
+		}
+
+		var results []string
+		for _, cmd := range cmds {
+			if run == nil {
+				execs = append(execs, AIExec{Cmd: cmd, Denied: "未开启「允许 AI 执行命令」"})
+				results = append(results, fmt.Sprintf("$ %s\n[未执行] 未开启命令执行", cmd))
 				continue
 			}
-			if run == nil {
-				execs = append(execs, AIExec{Cmd: cmd, Denied: "未开启「允许 AI 执行只读命令」"})
-				results = append(results, fmt.Sprintf("$ %s\n[未执行] 未开启命令执行", cmd))
+			if checkReadOnly(cmd) != "" && !allowWrite {
+				reason := denyReason
+				if reason == "" {
+					reason = "你拒绝了这条操作"
+				}
+				execs = append(execs, AIExec{Cmd: cmd, Denied: reason})
+				results = append(results, fmt.Sprintf("$ %s\n[未执行] %s", cmd, reason))
 				continue
 			}
 			a.emitAIExec(cmd)
@@ -344,9 +365,9 @@ func (a *App) aiChatRun(endpoint, model, key string, run aiExecFunc, prompt, con
 		}
 
 		msgs = append(msgs, aiMessage{Role: "user",
-			Content: "这些只读命令已经在本机执行，真实输出如下：\n\n" +
+			Content: "这些命令的执行结果如下（没执行的原因也写在里面）：\n\n" +
 				strings.Join(results, "\n\n") +
-				"\n\n请根据真实输出给出结论；需要更多信息时最多再请求 2 条只读命令。"})
+				"\n\n请根据真实结果给出结论；还缺信息时最多再请求 2 条命令，写操作会再由用户确认。"})
 	}
 
 	// 理论上到不了这里（最后一轮一定会返回），兜底再要一次结论
@@ -614,4 +635,93 @@ func (a *App) emitAIExec(cmd string) {
 		return
 	}
 	runtime.EventsEmit(a.ctx, "ai:exec", cmd)
+}
+
+/* ---------------- 写操作授权 ---------------- */
+
+// aiConfirmRequest 是发给前端的授权请求：AI 想执行写操作时，前端弹框让用户点头。
+type aiConfirmRequest struct {
+	ID      string   `json:"id"`
+	TermID  string   `json:"termId"`
+	Title   string   `json:"title"`
+	Summary string   `json:"summary"`
+	Cmds    []string `json:"cmds"`
+}
+
+var (
+	aiConfirmMu      sync.Mutex
+	aiConfirmSeq     int
+	aiConfirmWaiters = map[string]chan bool{}
+)
+
+const aiConfirmTimeout = 3 * time.Minute
+
+func aiConfirmNew() (string, chan bool) {
+	aiConfirmMu.Lock()
+	defer aiConfirmMu.Unlock()
+	aiConfirmSeq++
+	id := fmt.Sprintf("ai-confirm-%d-%d", time.Now().UnixNano(), aiConfirmSeq)
+	ch := make(chan bool, 1)
+	aiConfirmWaiters[id] = ch
+	return id, ch
+}
+
+func aiConfirmForget(id string) {
+	aiConfirmMu.Lock()
+	delete(aiConfirmWaiters, id)
+	aiConfirmMu.Unlock()
+}
+
+// AiConfirm 前端在授权框里点了「允许运行 / 取消」后回调这里。
+func (a *App) AiConfirm(id string, allow bool) error {
+	aiConfirmMu.Lock()
+	ch := aiConfirmWaiters[id]
+	delete(aiConfirmWaiters, id)
+	aiConfirmMu.Unlock()
+	if ch == nil {
+		return fmt.Errorf("这条授权请求已经失效")
+	}
+	ch <- allow
+	return nil
+}
+
+// aiAskExecHook 只给测试用：替换掉「弹框等用户点同意」这一步。
+var aiAskExecHook func(a *App, termID, title, summary string, cmds []string) (bool, string)
+
+// askAIExec 弹前端授权框并等用户决定；没有界面、超时都按拒绝处理。
+func (a *App) askAIExec(termID, title, summary string, cmds []string) (bool, string) {
+	if aiAskExecHook != nil {
+		return aiAskExecHook(a, termID, title, summary, cmds)
+	}
+	if a.ctx == nil {
+		return false, "没有可用的界面来确认这条写操作"
+	}
+	id, ch := aiConfirmNew()
+	defer aiConfirmForget(id)
+	runtime.EventsEmit(a.ctx, "ai:confirm", aiConfirmRequest{
+		ID:      id,
+		TermID:  termID,
+		Title:   title,
+		Summary: summary,
+		Cmds:    cmds,
+	})
+	select {
+	case allow := <-ch:
+		if allow {
+			return true, ""
+		}
+		return false, "你拒绝了这条操作"
+	case <-time.After(aiConfirmTimeout):
+		return false, "等你确认超时了，命令没有执行"
+	}
+}
+
+// aiTitle 取用户事项的第一行当授权框标题。
+func aiTitle(prompt string) string {
+	line := strings.TrimSpace(strings.SplitN(prompt, "\n", 2)[0])
+	r := []rune(line)
+	if len(r) > 40 {
+		return string(r[:40]) + "…"
+	}
+	return line
 }

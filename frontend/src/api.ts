@@ -668,9 +668,11 @@ export const api = {
     app().DownloadUpdate(assetUrl, size) as Promise<string>,
   applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
 
-  /** allowExec 为真时 AI 可以请求执行只读命令，后端会拒绝一切写操作。 */
+  /** allowExec 为真时 AI 可以请求执行命令；写操作会先弹授权框。 */
   aiChat: (termId: string, prompt: string, context: string, allowExec: boolean) =>
     app().AiChat(termId, prompt, context, allowExec) as Promise<AIReply>,
+  /** 回给后端：AI 请求的写操作是否放行 */
+  aiConfirm: (id: string, allow: boolean) => app().AiConfirm(id, allow) as Promise<void>,
   aiTest: () => app().AiTest() as Promise<string>,
   aiModels: (endpoint: string, key: string) => app().AiModels(endpoint, key) as Promise<string[]>,
 };

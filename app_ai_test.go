@@ -129,7 +129,7 @@ func TestAiChatExecutesReadOnlyAndFeedsBack(t *testing.T) {
 		return "notAfter=Mar  1 00:00:00 2026 GMT\n", nil
 	}
 	app := &App{store: st}
-	reply, err := app.aiChatRun(chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "看下证书是否到期", "")
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "看下证书是否到期", "")
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -171,8 +171,8 @@ func TestAiChatExecutesReadOnlyAndFeedsBack(t *testing.T) {
 	}
 }
 
-// 写操作即使被模型请求也绝不执行，只记一条 Denied。
-func TestAiChatRefusesWriteCommands(t *testing.T) {
+// 写操作必须经过授权：没有界面可确认时一律不执行。
+func TestAiChatWriteNeedsApproval(t *testing.T) {
 	srv := aiFakeServer(t, []string{
 		"[[exec: systemctl restart nginx]]",
 		"好的，请你手动执行 systemctl restart nginx。",
@@ -185,7 +185,7 @@ func TestAiChatRefusesWriteCommands(t *testing.T) {
 		return "", nil
 	}
 	app := &App{store: st}
-	reply, err := app.aiChatRun(chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "重启 nginx", "")
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "重启 nginx", "")
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -194,6 +194,105 @@ func TestAiChatRefusesWriteCommands(t *testing.T) {
 	}
 	if len(reply.Execs) != 1 || reply.Execs[0].Denied == "" {
 		t.Fatalf("写操作应记为拒绝: %+v", reply.Execs)
+	}
+}
+
+// 用户在授权框里点了同意，写操作就真的执行，输出回灌给模型。
+func TestAiChatApprovedWriteExecutes(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"[[exec: touch /opt/test.txt]]",
+		"已经创建好 /opt/test.txt 了。",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran, asked []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "", nil
+	}
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		asked = append(asked, cmds...)
+		return true, ""
+	}
+	defer func() { aiAskExecHook = nil }()
+
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "帮我建个测试文件", "")
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(asked) != 1 || asked[0] != "touch /opt/test.txt" {
+		t.Fatalf("授权框里的命令不对: %v", asked)
+	}
+	if len(ran) != 1 || ran[0] != "touch /opt/test.txt" {
+		t.Fatalf("授权后没有执行: %v", ran)
+	}
+	if len(reply.Execs) != 1 || reply.Execs[0].Denied != "" {
+		t.Fatalf("应记一条执行成功: %+v", reply.Execs)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("expect 2 requests, got %d", len(seen))
+	}
+	// 第二轮请求里要带上「已执行」的结果，模型才能据此给结论
+	var fed string
+	for _, m := range seen[1].Messages {
+		if strings.Contains(m.Content, "touch /opt/test.txt") {
+			fed = m.Content
+		}
+	}
+	if fed == "" || strings.Contains(fed, "[未执行]") {
+		t.Fatalf("执行结果没有正确回灌: %q", fed)
+	}
+}
+
+// 用户拒绝时写操作不执行，并告诉模型原因。
+func TestAiChatDeniedWriteSkips(t *testing.T) {
+	srv := aiFakeServer(t, []string{
+		"[[exec: rm -f /opt/test.txt]]",
+		"好，那先留着。",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "", nil
+	}
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		return false, "你拒绝了这条操作"
+	}
+	defer func() { aiAskExecHook = nil }()
+
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "删掉测试文件", "")
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != 0 {
+		t.Fatalf("拒绝后仍然执行了: %v", ran)
+	}
+	if len(reply.Execs) != 1 || !strings.Contains(reply.Execs[0].Denied, "拒绝") {
+		t.Fatalf("拒绝原因不对: %+v", reply.Execs)
+	}
+}
+
+func TestAiConfirmResolvesPending(t *testing.T) {
+	id, ch := aiConfirmNew()
+	defer aiConfirmForget(id)
+	if err := (&App{}).AiConfirm(id, true); err != nil {
+		t.Fatalf("AiConfirm: %v", err)
+	}
+	select {
+	case allow := <-ch:
+		if !allow {
+			t.Fatal("应收到允许")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("等待授权结果超时")
+	}
+	if err := (&App{}).AiConfirm(id, true); err == nil {
+		t.Fatal("重复确认应当报错")
 	}
 }
 

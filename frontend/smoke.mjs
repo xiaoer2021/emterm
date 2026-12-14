@@ -209,6 +209,7 @@ const MOCK = `
     EventsOn: (name, cb) => { (handlers[name] = handlers[name] || []).push(cb); },
     EventsOff: () => {},
   };
+  window.__emit = emit;
   const runXfer = (dir, paths) => {
     const items = paths.map((p) => {
       const name = p.split(/[\\\\/]/).pop();
@@ -230,8 +231,8 @@ const MOCK = `
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
     DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
     GetSettings: async () => SETTINGS, SaveSettings: async () => {},
-    // AI 回复：一个多命令 shell 块（应拆成逐条可发送）+ 一个 yaml 块（整段发送），
-    // 外加两条「实际查看过」的命令记录（一条执行成功、一条被拒绝）
+    // AI 回复：一个多命令 shell 块（应拆成逐条可运行）+ 一个 yaml 块（整段填入）
+    // + 一个带 shebang/函数的脚本块（不能拆行），外加两条只读执行记录
     AiChat: async () => ({
       content: [
         '安装 Docker 分三步，逐条执行：',
@@ -253,6 +254,18 @@ const MOCK = `
         '  web:',
         '    image: nginx:alpine',
         '\`\`\`',
+        '',
+        '再给你一份巡检脚本，建议存成文件复用：',
+        '',
+        '\`\`\`bash',
+        '#!/usr/bin/env bash',
+        'set -u',
+        'line() { echo; echo "===== $* ====="; }',
+        'line "1. 主机信息"',
+        'hostname; cat /etc/os-release 2>/dev/null | head -3',
+        'line "2. 磁盘"',
+        'df -h',
+        '\`\`\`',
       ].join('\\n'),
       execs: [
         { cmd: 'openssl x509 -enddate -noout -in /etc/nginx/ssl/a.crt',
@@ -262,6 +275,7 @@ const MOCK = `
     }),
     AiTest: async () => '连接正常',
     AiModels: async () => ['gpt-4o-mini', 'deepseek-chat'],
+    AiConfirm: async (id, allow) => { (window.__aiConfirmCalls = window.__aiConfirmCalls || []).push(id + ':' + allow); },
     Connect: async (id) => {
       if (id === 'fail') return { ok: false, termId: '', needTrust: false, host: '', fingerprint: '',
         message: '认证失败：服务器拒绝了登录凭据。请依次检查：① 密码是否输错或已过期；② 这个账号是否只允许密钥登录；③ 服务器是否限制了登录的 IP。\\n技术细节：ssh: unable to authenticate, attempted methods [none password], no supported methods remain' };
@@ -765,6 +779,14 @@ report.aiCmdRunAll = await evaluate(
   `[...document.querySelectorAll('.ai-dialog .ai-code-bar .btn')].filter(b => b.textContent === '运行全部').length`,
 );
 report.aiCmdCommentRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line.plain .tk-cmt').length`);
+// 脚本块（shebang / 函数）：不拆行、不给单条运行
+report.aiScriptBlock = await evaluate(`(() => {
+  const b = [...document.querySelectorAll('.ai-dialog .ai-code')].find(c => (c.textContent || '').includes('#!/usr/bin/env bash'));
+  if (!b) return 'none';
+  return 'rows=' + b.querySelectorAll('.ai-code-line').length
+    + ' btns=' + [...b.querySelectorAll('.ai-code-bar .btn')].map(x => x.textContent).join(',')
+    + ' tag=' + (b.querySelector('.ai-code-count')?.textContent || '');
+})()`);
 // AI 实际执行过的只读命令：默认收起、一条已执行、一条被拒绝
 report.aiExecRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec').length`);
 report.aiExecBadges = await evaluate(
@@ -889,6 +911,32 @@ await evaluate(
 );
 await sleep(300);
 report.aiDialogAfterCopy = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
+
+// AI 主动请求写操作（ai:confirm）：弹同一个授权框，把用户的选择回给后端
+const confirmTerm = await evaluate(`document.querySelector('[data-term]')?.dataset.term || ''`);
+await evaluate(
+  `window.__emit('ai:confirm', { id: 'c1', termId: '${confirmTerm}', title: '帮我建个测试文件',`
+  + ` summary: '在 /opt 下创建 test.txt，写入 ABC', cmds: ['touch /opt/test.txt'] })`,
+);
+await sleep(400);
+report.aiConfirmModal = await evaluate(`document.querySelectorAll('.overlay .cmd-perm').length`);
+report.aiConfirmGoal = await evaluate(`document.querySelector('.overlay .cmd-perm-goal-text')?.textContent || ''`);
+report.aiConfirmCmds = await evaluate(`document.querySelectorAll('.overlay .cmd-perm-cmd').length`);
+await shot('ui-11g-ai-confirm.png');
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('允许运行'))?.click()`);
+await sleep(450);
+report.aiConfirmAllowed = await evaluate(
+  `'modal=' + document.querySelectorAll('.overlay .cmd-perm').length`
+  + ` + ' calls=' + (window.__aiConfirmCalls || []).join(',')`,
+);
+await evaluate(
+  `window.__emit('ai:confirm', { id: 'c2', termId: '${confirmTerm}', title: '删掉测试文件',`
+  + ` summary: '', cmds: ['rm -f /opt/test.txt'] })`,
+);
+await sleep(350);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent === '取消')?.click()`);
+await sleep(350);
+report.aiConfirmDenied = await evaluate(`(window.__aiConfirmCalls || []).join(',')`);
 
 // tools panel (opened by default)
 await sleep(400);

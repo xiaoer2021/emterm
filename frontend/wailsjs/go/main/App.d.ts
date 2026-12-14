@@ -8,6 +8,8 @@ export function AddForward(arg1:string,arg2:store.Forward):Promise<store.Session
 
 export function AiChat(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<main.AIReply>;
 
+export function AiConfirm(arg1:string,arg2:boolean):Promise<void>;
+
 export function AiModels(arg1:string,arg2:string):Promise<Array<string>>;
 
 export function AiTest():Promise<string>;
