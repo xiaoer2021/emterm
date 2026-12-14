@@ -1,4 +1,4 @@
-import { api, type Settings } from './api';
+import { api, type AIExec, type Settings } from './api';
 import { clear, h } from './dom';
 import { openModal } from './modal';
 import { renderMarkdown } from './markdown';
@@ -6,6 +6,8 @@ import { renderMarkdown } from './markdown';
 export interface AIMessage {
   role: 'user' | 'ai';
   text: string;
+  /** AI 这一轮实际执行过的只读命令（含被拒绝的），用来展示「它到底看了什么」。 */
+  execs?: AIExec[];
 }
 
 interface ChatSnapshot {
@@ -41,17 +43,19 @@ export class AIChatState {
     for (const fn of this.listeners) fn();
   }
 
-  add(role: AIMessage['role'], text: string): void {
+  add(role: AIMessage['role'], text: string, execs?: AIExec[]): void {
     if (role === 'user' && this.title === '新对话') {
       this.title = text.replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
     }
-    this.messages.push({ role, text });
+    this.messages.push({ role, text, execs });
     this.notify();
   }
 
-  setLast(text: string): void {
+  setLast(text: string, execs?: AIExec[]): void {
     if (!this.messages.length) return;
-    this.messages[this.messages.length - 1].text = text;
+    const last = this.messages[this.messages.length - 1];
+    last.text = text;
+    last.execs = execs?.length ? execs : undefined;
     this.notify();
   }
 
@@ -60,7 +64,18 @@ export class AIChatState {
   }
 
   toJSON(): ChatSnapshot {
-    return { id: this.id, title: this.title, messages: this.messages, promptHistory: this.promptHistory };
+    // 命令输出可能很长，存历史时裁一下，别把 localStorage 撑爆
+    const messages = this.messages.map((m) => {
+      if (!m.execs?.length) return m;
+      return {
+        ...m,
+        execs: m.execs.map((e) => ({
+          ...e,
+          output: e.output.length > 2000 ? `${e.output.slice(0, 2000)}\n…` : e.output,
+        })),
+      };
+    });
+    return { id: this.id, title: this.title, messages, promptHistory: this.promptHistory };
   }
 
   static fromJSON(data: ChatSnapshot): AIChatState {
@@ -173,6 +188,8 @@ export interface AISessionInfo {
 
 export interface AIPanelOptions {
   store: AIStore;
+  /** 当前终端 ID，AI 要在这个会话里执行只读命令 */
+  termId: string;
   getSettings: () => Settings;
   saveSettings: (next: Settings) => Promise<void>;
   /** 当前终端的会话信息、目录和最近输出 */
@@ -181,10 +198,67 @@ export interface AIPanelOptions {
   session?: () => AISessionInfo;
   /** 把代码块内容填进当前终端，不自动回车 */
   sendToTerminal: (text: string) => void;
+  /** 运行命令：先弹权限确认，同意后逐条写进终端执行；返回是否真的开始运行 */
+  runCommands: (cmds: string[], meta: { title: string; summary: string }) => Promise<boolean>;
   toast: (message: string, kind?: 'info' | 'ok' | 'error') => void;
   openConfig: () => void;
   onClose?: () => void;
   dialogMode?: boolean;
+}
+
+/** 允许 AI 执行只读命令的偏好：默认关闭，用户勾选后才记下来。 */
+const ALLOW_EXEC_KEY = 'emterm.ai.allowExec';
+function loadAllowExec(): boolean {
+  try {
+    return localStorage.getItem(ALLOW_EXEC_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function saveAllowExec(on: boolean): void {
+  try {
+    localStorage.setItem(ALLOW_EXEC_KEY, on ? '1' : '0');
+  } catch {
+    /* ignore quota */
+  }
+}
+
+/** AI 这一轮看过的命令：默认收起，点开能看到真实输出。 */
+function renderExecs(execs: AIExec[]): HTMLElement {
+  const rows = execs.map((e) => {
+    const ran = !e.denied;
+    const head = h('summary', { class: 'ai-exec-head' }, [
+      h('span', { class: `ai-exec-badge${ran ? ' ok' : ' deny'}` }, ran ? '已执行' : '未执行'),
+      h('code', { class: 'ai-exec-cmd' }, e.cmd),
+    ]);
+    const body: HTMLElement[] = [];
+    if (e.denied) body.push(h('div', { class: 'ai-exec-note' }, `没有执行：${e.denied}`));
+    if (e.output) body.push(h('pre', { class: 'ai-exec-out' }, e.output.trimEnd()));
+    if (e.err) body.push(h('div', { class: 'ai-exec-note' }, e.err));
+    return h('details', { class: 'ai-exec' }, [head, ...body]);
+  });
+  return h('div', { class: 'ai-exec-list' }, [
+    h('div', { class: 'ai-exec-title' }, `AI 实际查看了 ${execs.length} 条命令`),
+    ...rows,
+  ]);
+}
+
+/** 所有存活的 AI 面板共享一个 ai:exec 监听，避免多个标签互相覆盖。 */
+const livePanels = new Set<AIPanel>();
+let execBusBound = false;
+
+function bindExecBus(panel: AIPanel): void {
+  livePanels.add(panel);
+  if (execBusBound) return;
+  try {
+    window.runtime?.EventsOn?.('ai:exec', (...args) => {
+      const cmd = String(args[0] ?? '').trim();
+      for (const p of livePanels) p.hintExec(cmd);
+    });
+    execBusBound = true;
+  } catch {
+    /* 非 Wails 环境（smoke 测试）忽略 */
+  }
 }
 
 /** AI 对话视图：侧边栏有会话管理，弹窗只有搜索栏和结果卡片。 */
@@ -197,6 +271,7 @@ export class AIPanel {
   private sendBtn: HTMLButtonElement;
   private modelSel: HTMLSelectElement;
   private withContext: HTMLInputElement;
+  private allowExec: HTMLInputElement;
   private targetEl: HTMLElement;
   private targetName: HTMLElement;
   private targetHost: HTMLElement;
@@ -223,6 +298,15 @@ export class AIPanel {
       title: '附带会话信息、远程当前目录、选中文本和最近终端输出',
     }) as HTMLInputElement;
 
+    // 勾上之后 AI 才可以在当前会话里跑只读命令（cat/df/systemctl status/openssl x509 等），
+    // 用来把「证书到期没、端口在不在听」这类问题查出真实结论；写操作一律拒绝。
+    this.allowExec = h('input', {
+      type: 'checkbox',
+      checked: loadAllowExec(),
+      title: '允许 AI 在当前会话执行只读命令；删除、修改、重启、安装等操作永远不会自动执行',
+    }) as HTMLInputElement;
+    this.allowExec.addEventListener('change', () => saveAllowExec(this.allowExec.checked));
+
     this.modelSel = h('select', { class: 'ai-model-sel', title: '切换模型' }) as HTMLSelectElement;
     this.modelSel.addEventListener('change', () => {
       const next = { ...this.opts.getSettings(), aiModel: this.modelSel.value };
@@ -246,10 +330,16 @@ export class AIPanel {
     ]);
 
     // Ctrl+Space 弹窗复刻旧搜索框：只有输入框和右侧发送，没有配置/模型/上下文开关
+    const execLabel = h('label', {
+      class: 'ai-ctx-label ai-exec-label',
+      title: '允许 AI 在当前会话执行查看类命令（只看不改）；删除、修改、重启等操作不会自动执行',
+    }, [this.allowExec, h('span', null, opts.dialogMode ? '允许只读执行' : '允许 AI 执行只读命令')]);
+
     const bar: HTMLElement[] = opts.dialogMode
-      ? [h('div', { class: 'spacer' }), this.sendBtn]
+      ? [execLabel, h('div', { class: 'spacer' }), this.sendBtn]
       : [
           h('label', { class: 'ai-ctx-label' }, [this.withContext, h('span', null, '附带终端上下文')]),
+          execLabel,
           h('div', { class: 'spacer' }),
           this.modelSel,
           h('button', {
@@ -282,8 +372,24 @@ export class AIPanel {
     this.unsubChat = opts.store.active.subscribe(() => this.render());
     this.activeChatID = opts.store.active.id;
     this.historyAt = opts.store.active.promptHistory.length;
+    this.bindExecEvents();
     this.refreshModels();
     this.render();
+  }
+
+  /** 后端每执行一条只读命令就发 ai:exec，把「正在思考」改成「正在执行 xxx」。 */
+  private bindExecEvents(): void {
+    bindExecBus(this);
+  }
+
+  /** 供 ai:exec 事件调用：只在等回答时改写最后一条气泡。 */
+  hintExec(cmd: string): void {
+    const state = this.opts.store.active;
+    if (!state.busy || !cmd) return;
+    const last = state.messages[state.messages.length - 1];
+    if (last?.role !== 'ai') return;
+    last.text = `AI 正在思考…（执行 ${cmd}）`;
+    state.notify();
   }
 
   focus(): void {
@@ -295,6 +401,7 @@ export class AIPanel {
   dispose(): void {
     this.unsubStore();
     this.unsubChat();
+    livePanels.delete(this);
   }
 
   private buildHeader(): HTMLElement {
@@ -429,13 +536,26 @@ export class AIPanel {
         // 弹窗里复制 / 发送后立刻收起，别挡着终端；侧边栏保持打开
         content = renderMarkdown(msg.text, {
           onSend: (code) => this.opts.sendToTerminal(code),
+          onRun: (cmds) => {
+            const busy = this.opts.runCommands(cmds, { title: state.title, summary: msg.text });
+            if (this.opts.dialogMode) {
+              // 用户同意并开始运行后收起弹窗，好让终端露出来；取消就留在原地
+              void busy.then((started) => {
+                if (started) this.opts.onClose?.();
+              });
+            }
+          },
           onAction: this.opts.dialogMode ? () => this.opts.onClose?.() : undefined,
         });
       }
       const bubble = h('div', { class: `ai-bubble ${msg.role}` }, [content]);
+      const children: HTMLElement[] = [bubble];
+      if (msg.role === 'ai' && msg.execs?.length && !msg.text.startsWith('调用失败：')) {
+        children.push(renderExecs(msg.execs));
+      }
       this.log.append(h('div', { class: `ai-msg ${msg.role}` }, [
         h('div', { class: 'ai-role' }, msg.role === 'user' ? '我' : 'AI'),
-        bubble,
+        ...children,
       ]));
     }
     window.requestAnimationFrame(() => {
@@ -470,8 +590,8 @@ export class AIPanel {
     state.notify();
 
     try {
-      const reply = await api.aiChat(prompt, context);
-      state.setLast(reply);
+      const reply = await api.aiChat(this.opts.termId, prompt, context, this.allowExec.checked);
+      state.setLast(reply.content, reply.execs);
     } catch (e) {
       state.setLast(`调用失败：${String(e)}`);
     } finally {

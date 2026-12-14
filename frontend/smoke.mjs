@@ -230,28 +230,36 @@ const MOCK = `
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
     DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
     GetSettings: async () => SETTINGS, SaveSettings: async () => {},
-    // AI 回复：一个多命令 shell 块（应拆成逐条可发送）+ 一个 yaml 块（整段发送）
-    AiChat: async () => [
-      '安装 Docker 分三步，逐条执行：',
-      '',
-      '\`\`\`bash',
-      '# 1. 更新软件源（Debian / Ubuntu）',
-      'sudo apt-get update',
-      'sudo apt-get install -y ca-certificates curl',
-      'sudo systemctl enable --now docker',
-      'cat > /etc/docker/daemon.json <<\\'EOF\\'',
-      '{"log-driver": "json-file"}',
-      'EOF',
-      '\`\`\`',
-      '',
-      '装好后用 \`docker --version\` 验证。测试配一个 compose 文件：',
-      '',
-      '\`\`\`yaml',
-      'services:',
-      '  web:',
-      '    image: nginx:alpine',
-      '\`\`\`',
-    ].join('\\n'),
+    // AI 回复：一个多命令 shell 块（应拆成逐条可发送）+ 一个 yaml 块（整段发送），
+    // 外加两条「实际查看过」的命令记录（一条执行成功、一条被拒绝）
+    AiChat: async () => ({
+      content: [
+        '安装 Docker 分三步，逐条执行：',
+        '',
+        '\`\`\`bash',
+        '# 1. 更新软件源（Debian / Ubuntu）',
+        'sudo apt-get update',
+        'sudo apt-get install -y ca-certificates curl',
+        'sudo systemctl enable --now docker',
+        'cat > /etc/docker/daemon.json <<\\'EOF\\'',
+        '{"log-driver": "json-file"}',
+        'EOF',
+        '\`\`\`',
+        '',
+        '装好后用 \`docker --version\` 验证。测试配一个 compose 文件：',
+        '',
+        '\`\`\`yaml',
+        'services:',
+        '  web:',
+        '    image: nginx:alpine',
+        '\`\`\`',
+      ].join('\\n'),
+      execs: [
+        { cmd: 'openssl x509 -enddate -noout -in /etc/nginx/ssl/a.crt',
+          output: 'notAfter=Mar  1 00:00:00 2026 GMT', err: '', denied: '' },
+        { cmd: 'systemctl restart nginx', output: '', err: '', denied: 'systemctl 只允许查看状态（重启/停止/启用等请手动执行）' },
+      ],
+    }),
     AiTest: async () => '连接正常',
     AiModels: async () => ['gpt-4o-mini', 'deepseek-chat'],
     Connect: async (id) => {
@@ -751,9 +759,25 @@ await evaluate(`(() => {
 await sleep(700);
 report.aiCmdRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line').length`);
 report.aiCmdSendBtns = await evaluate(
-  `[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.title.startsWith('只把')).length`,
+  `[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.textContent === '运行命令').length`,
+);
+report.aiCmdRunAll = await evaluate(
+  `[...document.querySelectorAll('.ai-dialog .ai-code-bar .btn')].filter(b => b.textContent === '运行全部').length`,
 );
 report.aiCmdCommentRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line.plain .tk-cmt').length`);
+// AI 实际执行过的只读命令：默认收起、一条已执行、一条被拒绝
+report.aiExecRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec').length`);
+report.aiExecBadges = await evaluate(
+  `[...document.querySelectorAll('.ai-dialog .ai-exec .ai-exec-badge')].map(b => b.textContent).join('|')`,
+);
+report.aiExecOutput = await evaluate(
+  `[...document.querySelectorAll('.ai-dialog .ai-exec-out')].map(p => p.textContent.trim()).join('|')`,
+);
+report.aiExecDeniedNote = await evaluate(
+  `[...document.querySelectorAll('.ai-dialog .ai-exec-note')].map(p => p.textContent.trim()).join('|')`,
+);
+report.aiExecCollapsed = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec[open]').length`);
+report.aiExecToggle = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec-label input[type=checkbox]').length`);
 report.aiHeredocRow = await evaluate(`(() => {
   const row = [...document.querySelectorAll('.ai-dialog .ai-code-line')].find(x => (x.textContent || '').includes('daemon.json'));
   if (!row) return 'none';
@@ -781,12 +805,67 @@ report.aiCodeBtnLayout = await evaluate(`(() => {
   return 'btns=' + btns.length + ' overlap=' + over + ' clipped=' + clipped;
 })()`);
 await shot('ui-11c-ai-commands.png');
-// 点第 2 条命令的「发送」：只发这一条，弹窗自动关掉
-await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.title.startsWith('只把'))[1]?.click()`);
-await sleep(450);
-report.aiDialogAfterSend = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
-report.aiSentOneOnly = await evaluate(`(() => {
-  const w = window.__writes || [];
+
+// 运行全部 → 权限确认弹窗：事项、命令清单、影响、按钮
+const writesBeforeBatch = await evaluate(`(window.__writes || []).length`);
+await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-code-bar .btn')].find(b => b.textContent === '运行全部')?.click()`);
+await sleep(350);
+report.aiPermOpen = await evaluate(`document.querySelectorAll('.overlay .cmd-perm').length`);
+report.aiPermTitle = await evaluate(`document.querySelector('.overlay .modal-title')?.textContent || ''`);
+report.aiPermGoal = await evaluate(`document.querySelector('.overlay .cmd-perm-goal-text')?.textContent || ''`);
+report.aiPermHost = await evaluate(`document.querySelector('.overlay .cmd-perm-host')?.textContent || ''`);
+report.aiPermCmds = await evaluate(`document.querySelectorAll('.overlay .cmd-perm-cmd').length`);
+report.aiPermRisks = await evaluate(
+  `[...document.querySelectorAll('.overlay .cmd-perm-risk')].map(e => (e.className.split(' ').pop() || '') + ':' + e.textContent).join(' | ')`,
+);
+report.aiPermFoot = await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].map(b => b.textContent).join(' | ')`);
+report.aiPermNote = await evaluate(`document.querySelector('.overlay .cmd-perm-note')?.textContent || ''`);
+await shot('ui-11e-ai-permission.png');
+
+// 取消：一条都不执行，AI 弹窗留在原地
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent === '取消')?.click()`);
+await sleep(300);
+report.aiPermCancel = await evaluate(
+  `'perm=' + document.querySelectorAll('.overlay .cmd-perm').length`
+  + ` + ' dialog=' + document.querySelectorAll('.ai-dialog-overlay').length`
+  + ` + ' extraWrites=' + ((window.__writes || []).length - ${writesBeforeBatch})`,
+);
+
+// 允许运行：弹窗收起，命令开始逐条进终端，右下角出现运行状态条
+await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-code-bar .btn')].find(b => b.textContent === '运行全部')?.click()`);
+await sleep(300);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('允许运行'))?.click()`);
+await sleep(500);
+report.aiRunStarted = await evaluate(`(() => {
+  const w = (window.__writes || []).slice(${writesBeforeBatch});
+  return 'writes=' + w.length
+    + ' first=' + JSON.stringify((w[0]?.data || '').replace(/\\u0015/g, ''))
+    + ' dialog=' + document.querySelectorAll('.ai-dialog-overlay').length
+    + ' bar=' + document.querySelectorAll('.run-bar').length
+    + ' text=' + (document.querySelector('.run-bar-text')?.textContent || '');
+})()`);
+await shot('ui-11f-ai-running.png');
+
+// 停止：后面没发的命令不再执行
+await evaluate(`document.querySelector('.run-bar-stop')?.click()`);
+await sleep(300);
+const writesAtStop = await evaluate(`(window.__writes || []).length`);
+report.aiRunStopped = await evaluate(`document.querySelector('.run-bar-text')?.textContent || ''`);
+await sleep(1600);
+report.aiRunStopWrites = await evaluate(`(window.__writes || []).length - ${writesAtStop}`);
+
+// 单条「运行命令」：只跑这一条
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
+await sleep(400);
+const writesBeforeOne = await evaluate(`(window.__writes || []).length`);
+await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.textContent === '运行命令')[1]?.click()`);
+await sleep(350);
+report.aiPermOneCmd = await evaluate(`document.querySelectorAll('.overlay .cmd-perm-cmd').length`);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('允许运行'))?.click()`);
+await sleep(600);
+report.aiDialogAfterRun = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
+report.aiRunOneOnly = await evaluate(`(() => {
+  const w = (window.__writes || []).slice(${writesBeforeOne});
   const hit = ['apt-get update', 'apt-get install', 'systemctl', 'image: nginx']
     .map(k => k + ':' + (w.some(x => x.data.includes(k)) ? 1 : 0)).join(' ');
   const panes = [...document.querySelectorAll('.term-pane')];
@@ -795,8 +874,8 @@ report.aiSentOneOnly = await evaluate(`(() => {
 })()`);
 report.aiSidebarRows = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line').length`);
 report.aiSidebarBtns = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line-actions .btn').length`);
-// 侧边栏发送不关面板
-await evaluate(`[...document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line-actions .btn')].filter(b => b.title.startsWith('只把'))[0]?.click()`);
+// 侧边栏点「复制」不关面板
+await evaluate(`[...document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line-actions .btn')].filter(b => b.title.startsWith('复制'))[0]?.click()`);
 await sleep(350);
 report.aiSidebarKept = await evaluate(
   `document.querySelectorAll('.ai-pane:not(.dialog-mode)').length + '|' + document.querySelectorAll('.ai-dialog-overlay').length`,

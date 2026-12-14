@@ -40,6 +40,25 @@ export function parseOsc7(payload: string): string {
   }
 }
 
+/** 输出末尾像不像在等用户输入（sudo 密码、[Y/n] 确认）。 */
+function promptHint(tail: string): string {
+  const t = tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').slice(-240).trimEnd();
+  if (/\[sudo\]\s*password|password for [^\n:]*:|(^|\n)\s*password\s*:\s*$/i.test(t)) {
+    return '看起来在等密码输入，请手动输入';
+  }
+  if (/(\[y\/n\]|\(y\/n\)|\(yes\/no\)|continue\?|are you sure)[^\n]{0,20}$/i.test(t)) {
+    return '看起来在等确认（Y/n），请手动回答';
+  }
+  return '';
+}
+
+/** runScript 的进度回调：第几条、共几条、卡住原因。 */
+export interface RunScriptHooks {
+  onProgress?: (index: number, total: number, cmd: string) => void;
+  onStuck?: (index: number, total: number, cmd: string, reason: string) => void;
+  onDone?: (ran: number, stuck: boolean) => void;
+}
+
 export interface TermViewOptions {
   termId: string;
   sessionId: string;
@@ -71,6 +90,10 @@ export class TermView {
   private lineNumbersOn = true;
   private gutterRaf = 0;
   private cwdDir = '';
+  /** 最近一次收到远端输出的时间，runScript 用它判断命令是否跑完 */
+  private dataAt = 0;
+  /** 最近收到的输出片段，用来识别密码 / 确认提示 */
+  private recent = '';
 
   constructor(o: TermViewOptions) {
     this.termId = o.termId;
@@ -361,6 +384,8 @@ export class TermView {
     if (this.disposed) return;
     const text = this.decoder.decode(bytes, { stream: true });
     if (!text) return;
+    this.dataAt = Date.now();
+    this.recent = (this.recent + text).slice(-800);
     this.term.write(this.settings.disableHighlight ? text : colorize(text));
     this.updateGutter();
   }
@@ -370,6 +395,74 @@ export class TermView {
     if (this.disposed) return;
     void apiWrite(this.termId, text);
     this.term.focus();
+  }
+
+  disposedNow(): boolean {
+    return this.disposed;
+  }
+
+  /**
+   * 按顺序把命令写进终端并回车，上一条输出安静下来再发下一条。
+   * 返回一个取消函数：调用后不再发送剩余命令。
+   */
+  runScript(cmds: string[], hooks: RunScriptHooks = {}): () => void {
+    const list = cmds.map((c) => c.replace(/\s+$/, '')).filter((c) => c.trim());
+    let cancelled = false;
+    const cancel = (): void => {
+      cancelled = true;
+    };
+    if (!list.length || this.disposed) {
+      window.setTimeout(() => hooks.onDone?.(0, this.disposed), 0);
+      return cancel;
+    }
+
+    const IDLE_MS = 500;
+    const STUCK_MS = 90_000;
+
+    // 等这一条的输出安静下来：至少等 IDLE_MS 没有新数据，且距离发送也有 IDLE_MS
+    const waitQuiet = (sentAt: number): Promise<'ok' | 'stuck' | 'cancel'> => new Promise((resolve) => {
+      const tick = (): void => {
+        if (cancelled || this.disposed) return resolve('cancel');
+        const now = Date.now();
+        if (now - Math.max(this.dataAt, sentAt) >= IDLE_MS) return resolve('ok');
+        if (now - sentAt >= STUCK_MS) return resolve('stuck');
+        window.setTimeout(tick, 120);
+      };
+      window.setTimeout(tick, IDLE_MS);
+    });
+
+    void (async () => {
+      for (let i = 0; i < list.length; i++) {
+        if (cancelled || this.disposed) {
+          hooks.onDone?.(i, true);
+          return;
+        }
+        const cmd = list[i] ?? '';
+        hooks.onProgress?.(i, list.length, cmd);
+        const sentAt = Date.now();
+        this.term.focus();
+        // 第一条先清掉可能残留的输入（Ctrl+U），免得命令和已有字符粘在一起
+        void apiWrite(this.termId, `${i === 0 ? '\x15' : ''}${cmd}\r`);
+        const state = await waitQuiet(sentAt);
+        if (state === 'cancel') {
+          hooks.onDone?.(i, true);
+          return;
+        }
+        if (state === 'stuck') {
+          hooks.onStuck?.(i, list.length, cmd, '90 秒没有新的输出，可能在等输入或已经卡住');
+          hooks.onDone?.(i, true);
+          return;
+        }
+        const hint = promptHint(this.recent);
+        if (hint) {
+          hooks.onStuck?.(i, list.length, cmd, hint);
+          hooks.onDone?.(i, true);
+          return;
+        }
+      }
+      hooks.onDone?.(list.length, false);
+    })();
+    return cancel;
   }
 
   writeText(text: string): void {

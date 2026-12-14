@@ -6,8 +6,8 @@ export function AddForward(arg1, arg2) {
   return window['go']['main']['App']['AddForward'](arg1, arg2);
 }
 
-export function AiChat(arg1, arg2) {
-  return window['go']['main']['App']['AiChat'](arg1, arg2);
+export function AiChat(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['AiChat'](arg1, arg2, arg3, arg4);
 }
 
 export function AiModels(arg1, arg2) {

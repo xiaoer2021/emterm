@@ -6,15 +6,32 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"emterm/internal/store"
 )
 
-func TestAiChatWithOpenAICompatibleServer(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("APPDATA", dir)
+func aiTestStore(t *testing.T, endpoint string) *store.Store {
+	t.Helper()
+	t.Setenv("APPDATA", t.TempDir())
+	st, err := store.Open()
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	s := st.Settings()
+	s.AIEndpoint = endpoint
+	s.AIModel = "test-model"
+	s.AIKey = "secret"
+	if err := st.SaveSettings(s); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+	return st
+}
 
-	var gotAuth, gotModel, gotUser string
+// aiFakeServer 起一个会按顺序返回固定内容的 chat completions 服务，并记录每次请求。
+func aiFakeServer(t *testing.T, replies []string, seen *[]aiChatRequest, headers *[]http.Header) *httptest.Server {
+	t.Helper()
+	var n int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/v1/models") {
 			w.Header().Set("Content-Type", "application/json")
@@ -27,52 +44,64 @@ func TestAiChatWithOpenAICompatibleServer(t *testing.T) {
 		if !strings.HasSuffix(r.URL.Path, "/v1/chat/completions") {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		gotAuth = r.Header.Get("Authorization")
 		var req aiChatRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode request: %v", err)
 		}
-		gotModel = req.Model
-		if len(req.Messages) == 2 {
-			gotUser = req.Messages[1].Content
+		if seen != nil {
+			*seen = append(*seen, req)
 		}
+		if headers != nil {
+			*headers = append(*headers, r.Header.Clone())
+		}
+		content := "done"
+		if n < len(replies) {
+			content = replies[n]
+		}
+		n++
 		w.Header().Set("Content-Type", "application/json")
-		body := map[string]any{"choices": []any{map[string]any{
-			"message": map[string]string{"role": "assistant", "content": "```bash\ndf -h\n```"},
-		}}}
-		_ = json.NewEncoder(w).Encode(body)
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
+			"message": map[string]string{"role": "assistant", "content": content},
+		}}})
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	st, err := store.Open()
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	s := st.Settings()
-	s.AIEndpoint = srv.URL + "/v1"
-	s.AIModel = "test-model"
-	s.AIKey = "secret"
-	if err := st.SaveSettings(s); err != nil {
-		t.Fatalf("save settings: %v", err)
-	}
+func TestAiChatWithOpenAICompatibleServer(t *testing.T) {
+	var seen []aiChatRequest
+	var headers []http.Header
+	srv := aiFakeServer(t, []string{"```bash\ndf -h\n```"}, &seen, &headers)
+	st := aiTestStore(t, srv.URL+"/v1")
 
 	app := &App{store: st}
-	reply, err := app.AiChat("看下磁盘", "远程当前目录：/opt")
+	reply, err := app.AiChat("term-1", "看下磁盘", "远程当前目录：/opt", false)
 	if err != nil {
 		t.Fatalf("AiChat: %v", err)
 	}
-	if !strings.Contains(reply, "df -h") {
-		t.Fatalf("unexpected reply: %q", reply)
+	if !strings.Contains(reply.Content, "df -h") {
+		t.Fatalf("unexpected reply: %q", reply.Content)
 	}
-	if gotAuth != "Bearer secret" {
-		t.Fatalf("unexpected Authorization: %q", gotAuth)
+	if len(reply.Execs) != 0 {
+		t.Fatalf("allowExec=false 不应执行任何命令: %+v", reply.Execs)
 	}
-	if gotModel != "test-model" {
-		t.Fatalf("unexpected model: %q", gotModel)
+	if len(seen) != 1 {
+		t.Fatalf("expect 1 request, got %d", len(seen))
 	}
-	if !strings.Contains(gotUser, "远程当前目录：/opt") || !strings.Contains(gotUser, "看下磁盘") {
-		t.Fatalf("context/prompt missing: %q", gotUser)
+	if got := headers[0].Get("Authorization"); got != "Bearer secret" {
+		t.Fatalf("unexpected Authorization: %q", got)
 	}
+	if seen[0].Model != "test-model" {
+		t.Fatalf("unexpected model: %q", seen[0].Model)
+	}
+	if len(seen[0].Messages) != 2 {
+		t.Fatalf("unexpected messages: %+v", seen[0].Messages)
+	}
+	user := seen[0].Messages[1].Content
+	if !strings.Contains(user, "远程当前目录：/opt") || !strings.Contains(user, "看下磁盘") {
+		t.Fatalf("context/prompt missing: %q", user)
+	}
+
 	if _, err := app.AiTest(); err != nil {
 		t.Fatalf("AiTest: %v", err)
 	}
@@ -82,6 +111,177 @@ func TestAiChatWithOpenAICompatibleServer(t *testing.T) {
 	}
 	if len(models) != 2 || models[0] != "test-model" {
 		t.Fatalf("unexpected models: %v", models)
+	}
+}
+
+// 两轮：模型先请求执行只读命令，后端把真实输出喂回去，模型再给结论。
+func TestAiChatExecutesReadOnlyAndFeedsBack(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"我先看一下证书。\n[[exec: openssl x509 -enddate -noout -in /etc/nginx/ssl/a.crt]]",
+		"证书 2026-03-01 到期，还剩 76 天。",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "notAfter=Mar  1 00:00:00 2026 GMT\n", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun(chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "看下证书是否到期", "")
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+
+	if len(ran) != 1 || !strings.Contains(ran[0], "openssl x509") {
+		t.Fatalf("命令没有被执行: %v", ran)
+	}
+	if len(reply.Execs) != 1 {
+		t.Fatalf("unexpected execs: %+v", reply.Execs)
+	}
+	if e := reply.Execs[0]; e.Denied != "" || !strings.Contains(e.Output, "notAfter=") {
+		t.Fatalf("unexpected exec record: %+v", e)
+	}
+	if !strings.Contains(reply.Content, "2026-03-01") && !strings.Contains(reply.Content, "76 天") {
+		t.Fatalf("结论丢失: %q", reply.Content)
+	}
+	if strings.Contains(reply.Content, "[[exec:") {
+		t.Fatalf("标记应被清掉: %q", reply.Content)
+	}
+
+	// 第二轮请求必须带上真实输出
+	if len(seen) != 2 {
+		t.Fatalf("expect 2 requests, got %d", len(seen))
+	}
+	var fed string
+	for _, m := range seen[1].Messages {
+		if strings.Contains(m.Content, "notAfter=") {
+			fed = m.Content
+		}
+	}
+	if fed == "" {
+		t.Fatalf("真实输出没有回灌给模型: %+v", seen[1].Messages)
+	}
+	if !strings.Contains(fed, "openssl x509") {
+		t.Fatalf("回灌内容缺少命令: %q", fed)
+	}
+	if !strings.Contains(seen[0].Messages[0].Content, "[[exec: 命令]]") {
+		t.Fatalf("开启执行时应提示可用标记: %q", seen[0].Messages[0].Content)
+	}
+}
+
+// 写操作即使被模型请求也绝不执行，只记一条 Denied。
+func TestAiChatRefusesWriteCommands(t *testing.T) {
+	srv := aiFakeServer(t, []string{
+		"[[exec: systemctl restart nginx]]",
+		"好的，请你手动执行 systemctl restart nginx。",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun(chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "重启 nginx", "")
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != 0 {
+		t.Fatalf("写操作被真的执行了: %v", ran)
+	}
+	if len(reply.Execs) != 1 || reply.Execs[0].Denied == "" {
+		t.Fatalf("写操作应记为拒绝: %+v", reply.Execs)
+	}
+}
+
+func TestCheckReadOnly(t *testing.T) {
+	allow := []string{
+		"openssl x509 -enddate -noout -in /etc/nginx/ssl/a.crt",
+		"systemctl status nginx",
+		"systemctl is-active docker",
+		"ss -ltnp",
+		"df -h",
+		"docker ps -a",
+		"docker compose ps",
+		"journalctl -u nginx -n 50",
+		"nginx -t",
+		"certbot certificates",
+		"cat /etc/os-release",
+		"ps aux | grep nginx",
+		"ls -l /etc/nginx/conf.d && df -h",
+		"ip addr show",
+		"crontab -l",
+	}
+	for _, c := range allow {
+		if reason := checkReadOnly(c); reason != "" {
+			t.Errorf("应放行 %q，却被拒: %s", c, reason)
+		}
+	}
+
+	deny := []string{
+		"",
+		"rm -rf /",
+		"sudo cat /etc/passwd",
+		"systemctl restart nginx",
+		"systemctl stop docker",
+		"echo x > /etc/y",
+		"cat /etc/shadow",
+		"cat ~/.ssh/id_rsa",
+		"curl -X POST http://a/b",
+		"curl -o /tmp/a http://a/b",
+		"wget http://a/b",
+		"find / -delete",
+		"find / -exec rm {} ;",
+		"docker rm -f web",
+		"bash -c 'rm -rf /'",
+		"cat a | sh",
+		"ls & rm -rf /",
+		"cat $(rm -rf /)",
+		"cat `rm -rf /`",
+		"rm -rf / # `x`",
+		"journalctl --vacuum-time=1d",
+		"openssl x509 -out /tmp/x.pem",
+		"vim /etc/nginx/nginx.conf",
+		"kill -9 1",
+		"chmod 777 /",
+		"apt install nginx",
+		"cat /root/.env",
+	}
+	for _, c := range deny {
+		if reason := checkReadOnly(c); reason == "" {
+			t.Errorf("应拒绝 %q，却放行了", c)
+		}
+	}
+}
+
+func TestExecMarkerParsing(t *testing.T) {
+	s := "先看下：\n[[exec: df -h]]\n再看\n[[exec: systemctl status nginx]]\n完成"
+	cmds := parseExecMarkers(s)
+	if len(cmds) != 2 || cmds[0] != "df -h" || cmds[1] != "systemctl status nginx" {
+		t.Fatalf("unexpected cmds: %v", cmds)
+	}
+	if got := stripExecMarkers(s); strings.Contains(got, "[[exec:") {
+		t.Fatalf("标记未清除: %q", got)
+	}
+	if got := parseExecMarkers("没有任何标记"); len(got) != 0 {
+		t.Fatalf("unexpected cmds: %v", got)
+	}
+}
+
+func TestTrimExecOutput(t *testing.T) {
+	if got := trimExecOutput("a\r\nb\x00c"); got != "a\nbc" {
+		t.Fatalf("unexpected trim: %q", got)
+	}
+	big := strings.Repeat("x", 20<<10)
+	got := trimExecOutput(big)
+	if len(got) >= len(big) {
+		t.Fatalf("超长输出没有被截断: %d", len(got))
+	}
+	if !strings.Contains(got, "省略") {
+		t.Fatalf("缺少省略提示: %q", got[:80])
 	}
 }
 

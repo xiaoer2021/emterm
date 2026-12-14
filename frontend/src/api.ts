@@ -77,6 +77,20 @@ export interface Settings {
   aiContextLines: number;
 }
 
+/** AI 请求执行过的一条命令及结果；denied 非空表示没有执行。 */
+export interface AIExec {
+  cmd: string;
+  output: string;
+  err: string;
+  denied: string;
+}
+
+/** AI 的最终回答 + 它实际看过的命令输出。 */
+export interface AIReply {
+  content: string;
+  execs: AIExec[];
+}
+
 export interface FileEntry {
   name: string;
   path: string;
@@ -654,7 +668,9 @@ export const api = {
     app().DownloadUpdate(assetUrl, size) as Promise<string>,
   applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
 
-  aiChat: (prompt: string, context: string) => app().AiChat(prompt, context) as Promise<string>,
+  /** allowExec 为真时 AI 可以请求执行只读命令，后端会拒绝一切写操作。 */
+  aiChat: (termId: string, prompt: string, context: string, allowExec: boolean) =>
+    app().AiChat(termId, prompt, context, allowExec) as Promise<AIReply>,
   aiTest: () => app().AiTest() as Promise<string>,
   aiModels: (endpoint: string, key: string) => app().AiModels(endpoint, key) as Promise<string[]>,
 };

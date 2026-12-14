@@ -23,6 +23,7 @@ import {
   type AISessionInfo,
 } from './ai';
 import { DesktopView } from './desktop';
+import { confirmAndRun } from './cmd-run';
 import {
   failDropUpload,
   finishDropUpload,
@@ -923,6 +924,7 @@ function aiOptions(tab: Tab): AIPanelOptions {
   const store = tab.aiStore ?? (tab.aiStore = new AIStore(`emterm.ai.history.${tab.sessionId}`));
   return {
     store,
+    termId: tab.termId,
     getSettings: () => state.settings!,
     saveSettings: async (next) => {
       state.settings = next;
@@ -931,6 +933,19 @@ function aiOptions(tab: Tab): AIPanelOptions {
     context: () => collectAIContext(tab),
     session: () => aiSessionInfo(tab),
     sendToTerminal: (text) => tab.view?.insertText(text),
+    runCommands: async (cmds, meta) => {
+      if (!tab.view || !tab.alive) {
+        toast('这个会话没有连上，命令不能运行', 'error');
+        return false;
+      }
+      const info = aiSessionInfo(tab);
+      return confirmAndRun(tab.view, {
+        commands: cmds,
+        title: meta.title,
+        summary: meta.summary,
+        host: info.addr ? `${info.name}（${info.addr}）` : info.name,
+      });
+    },
     toast,
     openConfig: () => openAIConfig({
       getSettings: () => state.settings!,

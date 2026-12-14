@@ -1,8 +1,10 @@
 import { h } from './dom';
 
 export interface MarkdownOptions {
-  /** 代码块上的「发送到终端」按钮；不传就不显示。传入的是单条命令 */
+  /** 非命令代码块上的「填入终端」按钮（不执行）；不传就不显示 */
   onSend?: (code: string) => void;
+  /** 命令块上的「运行」按钮：直接把命令送进终端执行（会先弹权限确认） */
+  onRun?: (cmds: string[]) => void;
   /** 复制 / 发送之后调用；Ctrl+Space 弹窗用它自动关掉弹窗 */
   onAction?: () => void;
 }
@@ -172,7 +174,7 @@ function actionButton(label: string, title: string, done: string, run: () => voi
     e.preventDefault();
     e.stopPropagation();
     run();
-    if (!btn.isConnected) return;
+    if (!done || !btn.isConnected) return;
     btn.textContent = done;
     btn.classList.add('done');
     window.setTimeout(() => {
@@ -215,7 +217,7 @@ function codeBlock(code: string, lang: string, opts: MarkdownOptions): HTMLEleme
     }),
   ];
   if (opts.onSend) {
-    actions.push(actionButton('发送到终端', '把整段内容填进当前终端（不自动执行）', '✓ 已填入', () => {
+    actions.push(actionButton('填入终端', '只把整段内容填进当前终端，不执行（适合 yaml/配置片段）', '✓ 已填入', () => {
       opts.onSend?.(code);
       opts.onAction?.();
     }));
@@ -230,7 +232,7 @@ function codeBlock(code: string, lang: string, opts: MarkdownOptions): HTMLEleme
   ]);
 }
 
-/** 命令块：一条命令一行，每行都能单独复制 / 发送，不会一次把整段塞进终端。 */
+/** 命令块：一条命令一行，可单条运行，也可以整块「运行全部」。 */
 function commandBlock(code: string, lines: string[], lang: string, opts: MarkdownOptions): HTMLElement {
   const rows = splitCodeRows(lines);
   const count = rows.filter((r) => r.cmd).length;
@@ -239,18 +241,25 @@ function commandBlock(code: string, lines: string[], lang: string, opts: Markdow
     const text = h('code', { class: 'ai-code-text' });
     text.innerHTML = row.text.split('\n').map(highlightShell).join('\n');
     const cell: (Node | null)[] = [h('span', { class: 'ai-code-no' }, String(row.no)), text];
-    if (row.cmd && opts.onSend) {
-      cell.push(h('div', { class: 'ai-code-line-actions' }, [
-        actionButton('复制', '复制这一条命令', '✓ 已复制', () => {
-          void copyText(row.cmd ?? '');
-          opts.onAction?.();
-        }),
-        actionButton('发送', '只把这一条填进终端（不自动执行）', '✓ 已填入', () => {
+    const actions: HTMLElement[] = [];
+    if (row.cmd) {
+      actions.push(actionButton('复制', '复制这一条命令', '✓ 已复制', () => {
+        void copyText(row.cmd ?? '');
+        opts.onAction?.();
+      }));
+      if (opts.onRun) {
+        const cmd = row.cmd;
+        actions.push(actionButton('运行命令', '运行这一条命令（会先弹出权限确认）', '', () => {
+          opts.onRun?.([cmd]);
+        }));
+      } else if (opts.onSend) {
+        actions.push(actionButton('发送', '只把这一条填进终端（不自动执行）', '✓ 已填入', () => {
           opts.onSend?.(row.cmd ?? '');
           opts.onAction?.();
-        }),
-      ]));
+        }));
+      }
     }
+    if (actions.length) cell.push(h('div', { class: 'ai-code-line-actions' }, actions));
     return h('div', { class: `ai-code-line${row.cmd ? '' : ' plain'}` }, cell);
   });
   if (!body.length) {
@@ -259,16 +268,23 @@ function commandBlock(code: string, lines: string[], lang: string, opts: Markdow
     ]));
   }
 
+  const barActions: HTMLElement[] = [
+    actionButton('复制全部', '复制整段命令', '✓ 已复制', () => {
+      void copyText(code);
+      opts.onAction?.();
+    }),
+  ];
+  if (opts.onRun && count > 0) {
+    barActions.push(actionButton('运行全部', `按顺序运行这 ${count} 条命令（会先弹出权限确认）`, '', () => {
+      opts.onRun?.(rows.map((r) => r.cmd).filter((c): c is string => !!c));
+    }));
+  }
+
   return h('div', { class: 'ai-code' }, [
     h('div', { class: 'ai-code-bar' }, [
       h('span', { class: 'ai-code-lang' }, lang || 'shell'),
       count > 1 ? h('span', { class: 'ai-code-count' }, `${count} 条命令`) : null,
-      h('div', { class: 'ai-code-actions' }, [
-        actionButton('复制全部', '复制整段命令', '✓ 已复制', () => {
-          void copyText(code);
-          opts.onAction?.();
-        }),
-      ]),
+      h('div', { class: 'ai-code-actions' }, barActions),
     ]),
     h('div', { class: 'ai-code-lines' }, body),
   ]);
