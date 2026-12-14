@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.4.4-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.5-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -211,6 +211,8 @@ go run ./cmd/devsshd -addr 127.0.0.1:2222 -user test -pass secret -root .\tmp
   网络抖动时不会因为「检查」失败而下载不了。
 - 速度：单个连接常被限到几十 KB/s，所以按 `Range` 切成多段并发拉（4~8 段，实测 3~4 倍），
   每段独立连接才能真并行；代理扛不住并发会自动降档，最后退回单连接 + 断点续传。
+- 重启升级：新 exe 先复制到程序同目录（不从 `%TEMP%` 直接跑，避免被安全软件拦），
+  再由它等旧进程退出后覆盖；覆盖失败会弹系统提示并说明手动替换路径，不再「点了没反应」。
 
 ---
 

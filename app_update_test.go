@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -338,5 +339,49 @@ func TestDownloadFallsBackToDirect(t *testing.T) {
 	}
 	if _, err := os.Stat(part); !os.IsNotExist(err) {
 		t.Fatal("成功后续传文件应该已被 rename 掉")
+	}
+}
+
+// 更新收尾：把自己（这里的测试二进制）写到 target，覆盖旧文件。
+func TestReplaceSelfOverwritesTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "emterm.exe")
+	if err := os.WriteFile(target, []byte("old-version"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := replaceSelf(target); err != nil {
+		t.Fatalf("replaceSelf: %v", err)
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("读回被替换的文件: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("覆盖后内容不对：got %d 字节，want %d", len(got), len(want))
+	}
+	if _, err := os.Stat(target + ".new"); !os.IsNotExist(err) {
+		t.Fatal("临时 .new 文件应该已经 rename 掉")
+	}
+}
+
+// 程序所在目录写不进去时要给出明确错误，而不是静默失败。
+func TestReplaceSelfReportsUnwritableTarget(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows 专属路径行为")
+	}
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "no-such-dir", "emterm.exe")
+	if err := replaceSelf(missing); err == nil {
+		t.Fatal("目录不存在时应该报错")
 	}
 }

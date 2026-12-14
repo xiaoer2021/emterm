@@ -141,8 +141,18 @@ export function beginDownload(info: UpdateInfo): void {
 
 /** 用户点「立即重启」才会替换程序 */
 export function restartToApply(): void {
-  if (!dl.path) return;
-  void api.applyUpdate(dl.path);
+  if (!dl.path) {
+    // 以前这里静默 return，用户只看到「点了没反应」
+    toast('没有可用的更新文件，请重新下载', 'error', 8000);
+    setDl({ stage: 'error', message: '更新文件路径丢了，请重新下载' });
+    return;
+  }
+  toast('正在退出并替换程序，稍等几秒会自动打开新版本…', 'info', 6000);
+  api.applyUpdate(dl.path).catch((e) => {
+    const msg = String(e instanceof Error ? e.message : e);
+    toast(`重启失败：${msg}`, 'error', 12000);
+    setDl({ stage: 'error', message: `重启失败：${msg}` });
+  });
 }
 
 /* ---------- 面板 ---------- */
@@ -246,13 +256,28 @@ export function openUpdateDialog(): void {
       );
       setFooter([
         closeBtn('稍后重启'),
-        h('button', { class: 'btn primary', onclick: () => restartToApply() }, '立即重启'),
+        h('button', {
+          class: 'btn primary',
+          onclick: (e) => {
+            // 点完立刻给反馈并禁掉，避免「点半天」触发一堆收尾进程
+            const btn = e.currentTarget as HTMLButtonElement;
+            btn.disabled = true;
+            btn.textContent = '正在重启…';
+            restartToApply();
+            window.setTimeout(() => {
+              if (!btn.isConnected) return;
+              btn.disabled = false;
+              btn.textContent = '立即重启';
+            }, 8000);
+          },
+        }, '立即重启'),
       ]);
       return;
     }
     if (dl.stage === 'error') {
       stage.append(
-        h('div', { class: 'upd-error' }, `下载失败：${dl.message}`),
+        h('div', { class: 'upd-error' },
+          dl.message.startsWith('重启失败') ? dl.message : `下载失败：${dl.message}`),
         h('div', { class: 'upd-progress-label' }, '已自动重试过（断点续传 + HTTP/1.1）。公司网络/代理经常掐断大文件，也可以直接用浏览器下载。'),
       );
       if (info) {

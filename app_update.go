@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows/registry"
@@ -917,10 +918,14 @@ func (a *App) downloadOnce(px proxyFunc, url, part string, wantSize int64, force
 // move 永远失败、程序关了也不回来，所以改成 exe 自己干。
 func (a *App) ApplyUpdate(newPath string) error {
 	if strings.TrimSpace(newPath) == "" {
-		return errors.New("没有可用的更新文件")
+		return errors.New("没有可用的更新文件，请重新下载")
 	}
-	if _, err := os.Stat(newPath); err != nil {
-		return fmt.Errorf("更新文件不存在: %w", err)
+	st, err := os.Stat(newPath)
+	if err != nil || st.IsDir() {
+		return errors.New("更新文件不存在（可能已被清理），请重新下载")
+	}
+	if st.Size() < 1<<20 {
+		return errors.New("更新文件不完整，请重新下载")
 	}
 
 	cur, err := os.Executable()
@@ -931,10 +936,22 @@ func (a *App) ApplyUpdate(newPath string) error {
 		return errors.New("更新文件和当前程序是同一个文件")
 	}
 
-	cmd := exec.Command(newPath, "--apply-update", cur, strconv.Itoa(os.Getpid()))
+	// 直接从 %TEMP% 执行刚下好的 exe 很容易被安全软件拦掉（拦了就是「点了没反应」），
+	// 先复制到程序同目录再启动；那边不可写（比如装在 Program Files）就退回原路径。
+	staged := cur + ".new.exe"
+	_ = os.Remove(staged)
+	if cerr := copyFile(newPath, staged); cerr != nil {
+		staged = newPath
+	}
+
+	cmd := exec.Command(staged, "--apply-update", cur, strconv.Itoa(os.Getpid()))
+	cmd.Dir = filepath.Dir(cur)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x00000008} // DETACHED_PROCESS
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("无法启动更新程序: %w", err)
+		if staged != newPath {
+			_ = os.Remove(staged)
+		}
+		return fmt.Errorf("无法启动更新程序（可能被安全软件拦截）: %w", err)
 	}
 	_ = cmd.Process.Release()
 
@@ -947,38 +964,67 @@ func (a *App) ApplyUpdate(newPath string) error {
 }
 
 // runSelfUpdate 是更新收尾进程的入口（由 ApplyUpdate 以 --apply-update 唤起）。
+// 它没有窗口，失败只能弹系统消息框——否则就是「点了没反应」。
 func runSelfUpdate(target, pidStr string) {
 	pid, _ := strconv.Atoi(strings.TrimSpace(pidStr))
 	waitProcessExit(pid, 40*time.Second)
 
-	self, err := os.Executable()
-	if err != nil {
-		return
-	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		return
-	}
-
-	done := false
-	for i := 0; i < 80; i++ {
-		tmp := target + ".new"
-		if err := os.WriteFile(tmp, data, 0o755); err == nil {
-			if err := os.Rename(tmp, target); err == nil {
-				done = true
-				break
-			}
-			_ = os.Remove(tmp)
-		}
-		time.Sleep(400 * time.Millisecond)
-	}
-	if !done {
+	if err := replaceSelf(target); err != nil {
+		self, _ := os.Executable()
+		nativeAlert("更新失败：" + err.Error() + "\n可以手动把下载好的程序复制过去覆盖：" + self)
+		// 至少把旧版本拉起来，别让用户以为软件没了
+		relaunch := exec.Command(target)
+		relaunch.Dir = filepath.Dir(target)
+		_ = relaunch.Start()
 		return
 	}
 
 	relaunch := exec.Command(target)
 	relaunch.Dir = filepath.Dir(target)
-	_ = relaunch.Start()
+	if err := relaunch.Start(); err != nil {
+		nativeAlert("新版本已经替换好了，但自动启动失败：" + err.Error() + "\n双击程序即可。")
+	}
+}
+
+// replaceSelf 把自己（新下载的 exe）写到 target，覆盖旧程序。
+// 旧进程可能还没完全放开文件句柄，所以失败要重试。
+func replaceSelf(target string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return errors.New("找不到更新程序自己的路径")
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		return errors.New("读不到刚下载的程序文件（可能被安全软件拦了），请重新下载")
+	}
+	tmp := target + ".new"
+	if werr := os.WriteFile(tmp, data, 0o755); werr != nil {
+		return fmt.Errorf("写不进程序所在目录（%v）", werr)
+	}
+	var last error
+	for i := 0; i < 80; i++ {
+		if rerr := os.Rename(tmp, target); rerr == nil {
+			return nil
+		} else {
+			last = rerr
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	if last == nil {
+		last = errors.New("覆盖失败")
+	}
+	return fmt.Errorf("旧程序文件一直被占用（%v）", last)
+}
+
+var procMessageBoxW = wvUser32.NewProc("MessageBoxW")
+
+// nativeAlert 弹一个系统消息框：更新收尾进程没有界面，出错只能这样告诉用户。
+func nativeAlert(msg string) {
+	const mbIconWarning = 0x30
+	title, _ := syscall.UTF16PtrFromString("EmTerm 更新")
+	text, _ := syscall.UTF16PtrFromString(msg)
+	_, _, _ = procMessageBoxW.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), mbIconWarning)
 }
 
 // waitProcessExit 等给定 pid 退出，最多等 timeout。
@@ -1003,6 +1049,28 @@ func cleanupUpdateLeftovers() {
 	}
 	dir := filepath.Dir(cur)
 	_ = os.Remove(cur + ".old")
+	_ = os.Remove(cur + ".new")
+	// 更新时复制到程序目录的新版：可能正被更新进程占着，删不掉就算了，下次再删
+	_ = os.Remove(cur + ".new.exe")
 	_ = os.Remove(filepath.Join(dir, "emterm-update.bat"))
 	_ = os.RemoveAll(filepath.Join(os.TempDir(), "emterm-update"))
+}
+
+// copyFile 复制文件（保留可执行权限）。
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
 }
