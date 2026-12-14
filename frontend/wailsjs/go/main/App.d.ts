@@ -40,7 +40,7 @@ export function DockerService(arg1:string,arg2:string):Promise<string>;
 
 export function DownloadPaths(arg1:string,arg2:Array<string>,arg3:string):Promise<void>;
 
-export function DownloadUpdate():Promise<string>;
+export function DownloadUpdate(arg1:string,arg2:number):Promise<string>;
 
 export function DropUpload(arg1:string,arg2:Array<string>,arg3:string):Promise<main.DropResult>;
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -82,7 +83,7 @@ func TestFetchReleaseFallbackLive(t *testing.T) {
 	if os.Getenv("EMTERM_LIVE_UPDATE") != "1" {
 		t.Skip("设置 EMTERM_LIVE_UPDATE=1 才跑真实请求")
 	}
-	info, err := fetchReleaseFallback(updateRepo)
+	info, err := fetchReleaseFallback(updateRepo, nil)
 	if err != nil {
 		t.Fatalf("atom 兜底失败：%v", err)
 	}
@@ -173,14 +174,14 @@ func TestDownloadParallelMergesSegments(t *testing.T) {
 		ranges = append(ranges, r.Header.Get("Range"))
 		mu.Unlock()
 		w.Header().Set("Accept-Ranges", "bytes")
-		http.ServeContent(w, r, "emterm.exe", time.Time{}, bytes.NewReader(payload))
+		http.ServeContent(w, r, "update-test.exe", time.Time{}, bytes.NewReader(payload))
 	}))
 	defer srv.Close()
 
 	dir := t.TempDir()
 	part := filepath.Join(dir, "emterm.exe.part")
 	app := &App{}
-	if err := app.downloadParallel(srv.URL, part, int64(len(payload)), 4); err != nil {
+	if err := app.downloadParallel(nil, srv.URL, part, int64(len(payload)), 4); err != nil {
 		t.Fatalf("downloadParallel: %v", err)
 	}
 
@@ -212,7 +213,7 @@ func TestDownloadParallelNoRangeFallback(t *testing.T) {
 
 	part := filepath.Join(t.TempDir(), "x.part")
 	app := &App{}
-	err := app.downloadParallel(srv.URL, part, 8<<20, 4)
+	err := app.downloadParallel(nil, srv.URL, part, 8<<20, 4)
 	if !errors.Is(err, errRangeUnsupported) {
 		t.Fatalf("downloadParallel = %v, want errRangeUnsupported", err)
 	}
@@ -245,7 +246,7 @@ func TestDownloadParallelResumesDroppedSegment(t *testing.T) {
 
 	part := filepath.Join(t.TempDir(), "resume.part")
 	app := &App{}
-	if err := app.downloadParallel(srv.URL, part, int64(len(payload)), 4); err != nil {
+	if err := app.downloadParallel(nil, srv.URL, part, int64(len(payload)), 4); err != nil {
 		t.Fatalf("downloadParallel: %v", err)
 	}
 	got, err := os.ReadFile(part)
@@ -254,5 +255,88 @@ func TestDownloadParallelResumesDroppedSegment(t *testing.T) {
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("断点续传后内容不一致：got %d 字节", len(got))
+	}
+}
+
+// 不管环境里配了什么代理，最后一条路必须是直连：
+// 否则「代理软件关了、IE 代理设置还留着」时更新就彻底不可用。
+func TestUpdateProxiesEndsWithDirect(t *testing.T) {
+	paths := updateProxies()
+	if len(paths) == 0 {
+		t.Fatal("至少要有一条路径")
+	}
+	if paths[len(paths)-1] != nil {
+		t.Fatal("最后一条路径必须是直连（nil）")
+	}
+}
+
+// 面板里已经拿到资源地址时，下载不该再去查一遍 Release：
+// 网络抖动时那一查最容易超时，用户看到的就是「下载失败」。
+func TestDownloadUpdateUsesGivenAsset(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x5a}, 2500<<10) // 超过分段阈值
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeContent(w, r, "update-test.exe", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	old := updateRepo
+	updateRepo = "" // 置空后一旦再去 CheckUpdate 就会失败，正好证明没去查
+	defer func() { updateRepo = old }()
+
+	app := &App{}
+	// 用不冲突的文件名：tmp\emterm-update\emterm.exe 可能正被运行中的旧版本占着
+	path, err := app.DownloadUpdate(srv.URL+"/download/update-test.exe", int64(len(payload)))
+	if err != nil {
+		t.Fatalf("DownloadUpdate: %v", err)
+	}
+	defer os.Remove(path)
+
+	if base := filepath.Base(path); base != "update-test.exe" {
+		t.Fatalf("保存文件名 = %q", base)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读回下载文件: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("下载内容不一致：got %d 字节，want %d", len(got), len(payload))
+	}
+}
+
+// 代理连不通时必须自动改用直连，不能整个下载失败。
+func TestDownloadFallsBackToDirect(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x33}, 1500<<10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeContent(w, r, "asset.exe", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	deadProxy, err := url.Parse("http://127.0.0.1:1") // 没有任何东西在监听
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	part, dest := filepath.Join(dir, "a.part"), filepath.Join(dir, "a.exe")
+	app := &App{}
+	got, err := app.downloadAlong(srv.URL, part, dest, int64(len(payload)),
+		[]proxyFunc{http.ProxyURL(deadProxy), nil})
+	if err != nil {
+		t.Fatalf("代理挂了应该回退直连：%v", err)
+	}
+	if got != dest {
+		t.Fatalf("返回路径 = %q", got)
+	}
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("读回文件: %v", err)
+	}
+	if !bytes.Equal(data, payload) {
+		t.Fatalf("内容不一致：got %d 字节，want %d", len(data), len(payload))
+	}
+	if _, err := os.Stat(part); !os.IsNotExist(err) {
+		t.Fatal("成功后续传文件应该已被 rename 掉")
 	}
 }

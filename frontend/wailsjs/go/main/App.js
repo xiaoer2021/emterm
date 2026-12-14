@@ -74,8 +74,8 @@ export function DownloadPaths(arg1, arg2, arg3) {
   return window['go']['main']['App']['DownloadPaths'](arg1, arg2, arg3);
 }
 
-export function DownloadUpdate() {
-  return window['go']['main']['App']['DownloadUpdate']();
+export function DownloadUpdate(arg1, arg2) {
+  return window['go']['main']['App']['DownloadUpdate'](arg1, arg2);
 }
 
 export function DropUpload(arg1, arg2, arg3) {

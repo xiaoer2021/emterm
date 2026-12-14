@@ -103,22 +103,27 @@ func systemProxyURL() *url.URL {
 	return parseProxyServer(server)
 }
 
-// updateProxy 决定更新请求走哪条路：环境变量优先，其次 Windows 系统代理，最后直连。
-// 桌面双击启动的 exe 没有 *_PROXY 环境变量，只看环境变量会白白绕过系统代理。
-func updateProxy() func(*http.Request) (*url.URL, error) {
+// proxyFunc 是 http.Transport.Proxy 的类型；nil 表示直连。
+type proxyFunc = func(*http.Request) (*url.URL, error)
+
+// updateProxies 返回更新请求依次尝试的网络路径：环境变量代理 → 系统代理 → 直连。
+// 桌面双击启动的 exe 没有 *_PROXY 环境变量，所以系统代理这一档很关键；
+// 但「代理软件关了、IE 代理设置还留着」也很常见，最后一定要留直连兜底，
+// 否则一次换网就能把更新卡死在代理上。
+func updateProxies() []proxyFunc {
+	var out []proxyFunc
 	if hasEnvProxy() {
-		return http.ProxyFromEnvironment
+		out = append(out, http.ProxyFromEnvironment)
+	} else if u := systemProxyURL(); u != nil {
+		out = append(out, http.ProxyURL(u))
 	}
-	if u := systemProxyURL(); u != nil {
-		return http.ProxyURL(u)
-	}
-	return nil
+	return append(out, nil)
 }
 
-// updateTransport 是所有检查/下载请求共用的 Transport。
-func updateTransport(forceH1 bool) *http.Transport {
+// updateTransport 是检查/下载请求用的 Transport；px 为 nil 时直连。
+func updateTransport(px proxyFunc, forceH1 bool) *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = updateProxy()
+	tr.Proxy = px
 	tr.TLSHandshakeTimeout = 15 * time.Second
 	tr.IdleConnTimeout = 30 * time.Second
 	tr.MaxIdleConns = 8
@@ -168,6 +173,8 @@ type ghRelease struct {
 func (a *App) Version() string { return appVersion }
 
 // CheckUpdate 查询 GitHub 上最新的 Release，和当前版本比较。
+// 代理这条走不通就自动改直连再试一次：只认一条路时，一次网络变化
+// （代理软件关了、IE 代理设置还留着）就会让更新彻底不可用。
 func (a *App) CheckUpdate() UpdateInfo {
 	info := UpdateInfo{Current: appVersion}
 
@@ -177,53 +184,76 @@ func (a *App) CheckUpdate() UpdateInfo {
 		return info
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	paths := updateProxies()
+	var lastErr string
+	for i, px := range paths {
+		res, err := checkLatest(repo, px, i == len(paths)-1)
+		if err == nil {
+			return res
+		}
+		lastErr = err.Error()
+	}
+	if lastErr == "" {
+		lastErr = "检查更新失败"
+	}
+	if len(paths) > 1 {
+		lastErr += "（代理和直连都试过了）"
+	}
+	info.Error = lastErr
+	return info
+}
+
+// checkLatest 用一条网络路径查最新版本；px 为 nil 表示直连。
+// allowFallback 表示后面没有别的路可试了：这时才用 atom / 302 兜底，
+// 否则连接层失败直接返回，让调用方尽快换路（代理挂了时要立刻改直连）。
+func checkLatest(repo string, px proxyFunc, allowFallback bool) (UpdateInfo, error) {
+	info := UpdateInfo{Current: appVersion}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		info.Error = "检查更新失败：" + err.Error()
-		return info
+		return info, errors.New("检查更新失败：" + err.Error())
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
 
-	resp, err := (&http.Client{Transport: updateTransport(false), Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: updateTransport(px, false), Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
+		if !allowFallback {
+			return info, errors.New("连不上 GitHub（网络或代理问题）：" + err.Error())
+		}
 		// 网络问题先别放弃：releases.atom 和 releases/latest 跳转都不需要 API 配额
-		if fb, ferr := fetchReleaseFallback(repo); ferr == nil {
-			return fb
+		if fb, ferr := fetchReleaseFallback(repo, px); ferr == nil {
+			return fb, nil
 		}
-		if tag, rerr := latestTagByRedirect(repo); rerr == nil {
-			return infoFromTag(repo, tag)
+		if tag, rerr := latestTagByRedirect(repo, px); rerr == nil {
+			return infoFromTag(repo, tag), nil
 		}
-		info.Error = "连不上 GitHub（网络或代理问题）：" + err.Error()
-		return info
+		return info, errors.New("连不上 GitHub（网络或代理问题）：" + err.Error())
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		info.Error = "仓库里还没有发布过版本"
-		return info
+		return info, errors.New("仓库里还没有发布过版本")
 	default:
 		// 403 / 429 多半是未登录请求被限流（每小时 60 次）：改走不需要配额的两条路
-		if fb, ferr := fetchReleaseFallback(repo); ferr == nil {
-			return fb
+		if fb, ferr := fetchReleaseFallback(repo, px); ferr == nil {
+			return fb, nil
 		}
-		if tag, rerr := latestTagByRedirect(repo); rerr == nil {
-			return infoFromTag(repo, tag)
+		if tag, rerr := latestTagByRedirect(repo, px); rerr == nil {
+			return infoFromTag(repo, tag), nil
 		}
-		info.Error = fmt.Sprintf("GitHub 返回 %d", resp.StatusCode)
-		return info
+		return info, fmt.Errorf("GitHub 返回 %d", resp.StatusCode)
 	}
 
 	var rel ghRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
-		info.Error = "解析更新信息失败：" + err.Error()
-		return info
+		return info, errors.New("解析更新信息失败：" + err.Error())
 	}
 
 	info.Latest = strings.TrimPrefix(rel.TagName, "v")
@@ -250,7 +280,7 @@ func (a *App) CheckUpdate() UpdateInfo {
 	}
 
 	info.HasUpdate = semverNewer(info.Latest, appVersion) && info.AssetURL != ""
-	return info
+	return info, nil
 }
 
 // atomFeed 是 releases.atom 的最小结构：只取最新一条的标题、时间、正文。
@@ -294,14 +324,14 @@ func htmlToText(src string) string {
 }
 
 // findAssetURL 从发布页的资源列表里找 exe 下载地址（不需要 API 配额）。
-func findAssetURL(repo, tag string) string {
+func findAssetURL(repo, tag string, px proxyFunc) string {
 	url := fmt.Sprintf("https://github.com/%s/releases/expanded_assets/%s", repo, tag)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return ""
 	}
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
-	resp, err := (&http.Client{Transport: updateTransport(false), Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: updateTransport(px, false), Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return ""
 	}
@@ -323,7 +353,7 @@ func findAssetURL(repo, tag string) string {
 
 // fetchReleaseFallback 走 releases.atom：这条路径不消耗 API 配额，
 // 既能拿到最新版本号，也能拿到完整更新说明。
-func fetchReleaseFallback(repo string) (UpdateInfo, error) {
+func fetchReleaseFallback(repo string, px proxyFunc) (UpdateInfo, error) {
 	info := UpdateInfo{Current: appVersion}
 
 	req, err := http.NewRequest(http.MethodGet, "https://github.com/"+repo+"/releases.atom", nil)
@@ -331,7 +361,7 @@ func fetchReleaseFallback(repo string) (UpdateInfo, error) {
 		return info, err
 	}
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
-	resp, err := (&http.Client{Transport: updateTransport(false), Timeout: 12 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: updateTransport(px, false), Timeout: 12 * time.Second}).Do(req)
 	if err != nil {
 		return info, err
 	}
@@ -359,7 +389,7 @@ func fetchReleaseFallback(repo string) (UpdateInfo, error) {
 	if t, perr := time.Parse(time.RFC3339, strings.TrimSpace(e.Updated)); perr == nil {
 		info.PublishedAt = t.Local().Format("2006-01-02 15:04")
 	}
-	if u := findAssetURL(repo, tag); u != "" {
+	if u := findAssetURL(repo, tag, px); u != "" {
 		info.AssetURL = u
 		info.AssetName = filepath.Base(strings.SplitN(u, "?", 2)[0])
 	}
@@ -369,9 +399,9 @@ func fetchReleaseFallback(repo string) (UpdateInfo, error) {
 
 // latestTagByRedirect 用 releases/latest 的 302 跳转拿最新 tag。
 // 这条路径不消耗 API 配额，用来兜住「未登录请求被限流」的情况。
-func latestTagByRedirect(repo string) (string, error) {
+func latestTagByRedirect(repo string, px proxyFunc) (string, error) {
 	client := &http.Client{
-		Transport: updateTransport(false),
+		Transport: updateTransport(px, false),
 		Timeout:   12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse // 只看第一跳的 Location
@@ -453,52 +483,93 @@ func parseVer(v string) []int {
 
 // DownloadUpdate 把最新版 exe 下到临时目录，过程中发 update:progress 事件。
 //
+// assetURL/size 由调用方传入（面板里已经检查过一次），这样网络抖动时
+// 不必重新查一遍 Release 才能下载；传空则自己再检查一次。
+//
 // GitHub 的 release 资产是一串带签名的长 URL，走代理/公司网络时经常中途 EOF，
 // 而且单个连接常被限到几十 KB/s。所以这里做四件事：可能的话分段并发下载、
 // 断点续传（Range）、失败重试、必要时退回 HTTP/1.1。
-func (a *App) DownloadUpdate() (string, error) {
-	info := a.CheckUpdate()
-	if info.Error != "" {
-		return "", errors.New(info.Error)
+func (a *App) DownloadUpdate(assetURL string, size int64) (string, error) {
+	var name string
+	if assetURL = strings.TrimSpace(assetURL); assetURL == "" {
+		info := a.CheckUpdate()
+		if info.Error != "" {
+			return "", errors.New(info.Error)
+		}
+		if !info.HasUpdate || info.AssetURL == "" {
+			return "", errors.New("已经是最新版本")
+		}
+		assetURL, size, name = info.AssetURL, info.Size, info.AssetName
 	}
-	if !info.HasUpdate || info.AssetURL == "" {
-		return "", errors.New("已经是最新版本")
+	if size < 0 {
+		size = 0 // 0 表示长度未知：不分段、也不校验大小
+	}
+	if name == "" {
+		name = filepath.Base(strings.SplitN(assetURL, "?", 2)[0])
+	}
+	if name == "" || strings.ContainsAny(name, `/\:`) {
+		name = "emterm.exe"
 	}
 
 	dir := filepath.Join(os.TempDir(), "emterm-update")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("无法创建临时目录: %w", err)
 	}
-	name := info.AssetName
-	if name == "" {
-		name = "emterm.exe"
-	}
 	dest := filepath.Join(dir, name)
 	part := dest + ".part"
-	_ = os.Remove(part)
 
-	// 先试分段并发：单个连接被限速时，几段一起拉通常能快好几倍。
-	// 高并发失败就按 segPlan 降档，仍不行再退回下面的单连接逻辑。
-	if info.Size >= segMinSize*2 {
-		for _, want := range segPlan {
-			err := a.downloadParallel(info.AssetURL, part, info.Size, want)
-			if err == nil {
-				if st, serr := os.Stat(part); serr != nil || st.Size() != info.Size {
+	return a.downloadAlong(assetURL, part, dest, size, updateProxies())
+}
+
+// downloadAlong 按给定顺序尝试网络路径（代理先，直连兜底），成功就落到 dest。
+// 代理软件关了但 IE 代理设置还在时，只走代理会一直超时，用户看到的就是「下载失败」。
+func (a *App) downloadAlong(rawURL, part, dest string, size int64, paths []proxyFunc) (string, error) {
+	var lastErr error
+	for i, px := range paths {
+		_ = os.Remove(part)
+		err := a.downloadVia(px, rawURL, part, size, i < len(paths)-1)
+		if err == nil {
+			if size > 0 {
+				if st, serr := os.Stat(part); serr != nil || st.Size() != size {
 					_ = os.Remove(part)
 					return "", errors.New("下载文件大小不符，请重试")
 				}
-				if rerr := os.Rename(part, dest); rerr != nil {
-					return "", fmt.Errorf("保存更新文件失败: %w", rerr)
-				}
-				return dest, nil
 			}
-			// 分段留下的半成品是补零的，不能拿给单连接当续传起点
+			// Windows 上 rename 不会覆盖已有文件：上次下过就先删掉
+			_ = os.Remove(dest)
+			if rerr := os.Rename(part, dest); rerr != nil {
+				return "", fmt.Errorf("保存更新文件失败: %w", rerr)
+			}
+			return dest, nil
+		}
+		_ = os.Remove(part)
+		lastErr = err
+		if !isTransient(err) {
+			break
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("下载失败")
+	}
+	return "", lastErr
+}
+
+// downloadVia 在一条网络路径上把文件拉全：先按 segPlan 分段并发降档，
+// 再退回单连接重试。segments 留下的补零文件不能当续传起点，失败时会删掉。
+// hasOtherPath 为真时，连一个字节都没拿到的失败不再原地重试——换条路更划算。
+func (a *App) downloadVia(px proxyFunc, rawURL, part string, total int64, hasOtherPath bool) error {
+	if total >= segMinSize*2 {
+		for _, want := range segPlan {
+			err := a.downloadParallel(px, rawURL, part, total, want)
+			if err == nil {
+				return nil
+			}
 			_ = os.Remove(part)
 			if errors.Is(err, errRangeUnsupported) {
 				break // 服务器不支持 Range，直接走单连接
 			}
 			if !isTransient(err) {
-				return "", err
+				return err
 			}
 		}
 	}
@@ -507,24 +578,22 @@ func (a *App) DownloadUpdate() (string, error) {
 	for attempt := 1; attempt <= 4; attempt++ {
 		// 前两次用默认（可能 HTTP/2），后两次强制 HTTP/1.1——有些代理会把 h2 大文件截断
 		forceH1 := attempt >= 3
-		err := a.downloadOnce(info.AssetURL, part, info.Size, forceH1)
+		err := a.downloadOnce(px, rawURL, part, total, forceH1)
 		if err == nil {
-			if rerr := os.Rename(part, dest); rerr != nil {
-				return "", fmt.Errorf("保存更新文件失败: %w", rerr)
-			}
-			return dest, nil
+			return nil
 		}
 		lastErr = err
 		if !isTransient(err) {
 			break
 		}
+		if hasOtherPath {
+			if st, serr := os.Stat(part); serr != nil || st.Size() == 0 {
+				break // 一个字节都没落盘：这条路多半根本连不上，让调用方换路
+			}
+		}
 		time.Sleep(time.Duration(attempt) * time.Second)
 	}
-	_ = os.Remove(part)
-	if lastErr == nil {
-		lastErr = errors.New("下载失败")
-	}
-	return "", lastErr
+	return lastErr
 }
 
 // isTransient 判断是不是"网络抖动/被截断"这类值得重试的错误。
@@ -534,8 +603,9 @@ func isTransient(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, k := range []string{"eof", "reset", "timeout", "connection", "broken pipe", "incomplete",
-		"不完整", "中断", "502", "503", "504", "429", "bad gateway", "too many"} {
+	for _, k := range []string{"eof", "reset", "timeout", "deadline", "connection", "refused", "unreachable",
+		"no route", "broken pipe", "incomplete", "不完整", "中断", "502", "503", "504", "429",
+		"bad gateway", "too many", "handshake"} {
 		if strings.Contains(msg, k) {
 			return true
 		}
@@ -568,7 +638,7 @@ func (a *App) emitUpdateProgress(done, total int64) {
 // downloadParallel 用 Range 把文件切成几段并发拉，各段直接 WriteAt 到同一个 part 文件。
 // 任一段出错就取消其他段并返回错误；服务器忽略 Range（回 200）时返回 errRangeUnsupported，
 // 由调用方退回单连接下载。
-func (a *App) downloadParallel(rawURL, part string, total int64, maxParts int) error {
+func (a *App) downloadParallel(px proxyFunc, rawURL, part string, total int64, maxParts int) error {
 	if maxParts < 1 {
 		maxParts = 1
 	}
@@ -638,7 +708,7 @@ func (a *App) downloadParallel(rawURL, part string, total int64, maxParts int) e
 		wg.Add(1)
 		go func(start, end int64) {
 			defer wg.Done()
-			tr := updateTransport(false)
+			tr := updateTransport(px, false)
 			defer tr.CloseIdleConnections()
 			if err := a.fetchSegment(ctx, &http.Client{Transport: tr}, rawURL, f, start, end, &done); err != nil {
 				fail(err)
@@ -744,12 +814,12 @@ func (a *App) fetchSegment(ctx context.Context, client *http.Client, rawURL stri
 }
 
 // downloadOnce 下一次（或续传一次）到 part 文件。
-func (a *App) downloadOnce(url, part string, wantSize int64, forceH1 bool) error {
+func (a *App) downloadOnce(px proxyFunc, url, part string, wantSize int64, forceH1 bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
 	// 代理选择等都在 updateTransport 里：环境变量 → Windows 系统代理 → 直连
-	tr := updateTransport(forceH1)
+	tr := updateTransport(px, forceH1)
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Minute}
 
 	var have int64

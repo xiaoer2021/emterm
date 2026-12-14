@@ -650,7 +650,8 @@ export const api = {
     app().LogTail(termId, target, lines) as Promise<string>,
 
   checkUpdate: () => app().CheckUpdate() as Promise<UpdateInfo>,
-  downloadUpdate: () => app().DownloadUpdate() as Promise<string>,
+  downloadUpdate: (assetUrl: string, size: number) =>
+    app().DownloadUpdate(assetUrl, size) as Promise<string>,
   applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
 
   aiChat: (prompt: string, context: string) => app().AiChat(prompt, context) as Promise<string>,

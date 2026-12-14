@@ -125,7 +125,7 @@ export function beginDownload(info: UpdateInfo): void {
   });
 
   void api
-    .downloadUpdate()
+    .downloadUpdate(info.assetUrl, info.size)
     .then((path) => {
       off();
       setDl({ stage: 'ready', pct: 100, path, message: '' });
