@@ -10,21 +10,126 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows/registry"
 )
 
 // updateRepo 是发布版本的 GitHub 仓库（owner/name）。
 // 发布时可以用 -ldflags "-X main.updateRepo=someone/emterm" 覆盖。
 var updateRepo = "xiaoer2021/emterm"
+
+// ---------- 网络：代理选择 ----------
+
+// hasEnvProxy 判断有没有标准的代理环境变量。
+func hasEnvProxy() bool {
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// parseProxyServer 把系统代理字符串解析成 URL。
+// 支持两种写法："127.0.0.1:7890" 和 "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=..."。
+func parseProxyServer(raw string) *url.URL {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	pick := raw
+	if strings.Contains(raw, "=") {
+		byScheme := map[string]string{}
+		for _, seg := range strings.Split(raw, ";") {
+			k, v, ok := strings.Cut(seg, "=")
+			if !ok {
+				continue
+			}
+			byScheme[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+		}
+		pick = byScheme["https"]
+		if pick == "" {
+			pick = byScheme["http"]
+		}
+		if pick == "" {
+			pick = byScheme["socks"]
+			if pick != "" && !strings.Contains(pick, "://") {
+				pick = "socks5://" + pick
+			}
+		}
+	}
+	if pick == "" {
+		return nil
+	}
+	if !strings.Contains(pick, "://") {
+		pick = "http://" + pick
+	}
+	u, err := url.Parse(pick)
+	if err != nil || u.Host == "" {
+		return nil
+	}
+	return u
+}
+
+// systemProxyURL 读 Windows「Internet 选项」里的手动代理。
+// 只认 ProxyEnable=1 + ProxyServer；只配了 PAC（AutoConfigURL）时不解析，按直连处理。
+func systemProxyURL() *url.URL {
+	key, err := registry.OpenKey(registry.CURRENT_USER,
+		`Software\Microsoft\Windows\CurrentVersion\Internet Settings`, registry.QUERY_VALUE)
+	if err != nil {
+		return nil
+	}
+	defer key.Close()
+	enable, _, err := key.GetIntegerValue("ProxyEnable")
+	if err != nil || enable == 0 {
+		return nil
+	}
+	server, _, err := key.GetStringValue("ProxyServer")
+	if err != nil {
+		return nil
+	}
+	return parseProxyServer(server)
+}
+
+// updateProxy 决定更新请求走哪条路：环境变量优先，其次 Windows 系统代理，最后直连。
+// 桌面双击启动的 exe 没有 *_PROXY 环境变量，只看环境变量会白白绕过系统代理。
+func updateProxy() func(*http.Request) (*url.URL, error) {
+	if hasEnvProxy() {
+		return http.ProxyFromEnvironment
+	}
+	if u := systemProxyURL(); u != nil {
+		return http.ProxyURL(u)
+	}
+	return nil
+}
+
+// updateTransport 是所有检查/下载请求共用的 Transport。
+func updateTransport(forceH1 bool) *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = updateProxy()
+	tr.TLSHandshakeTimeout = 15 * time.Second
+	tr.IdleConnTimeout = 30 * time.Second
+	tr.MaxIdleConns = 8
+	tr.MaxIdleConnsPerHost = 8
+	if forceH1 {
+		// 关掉 h2 自动升级：有些代理会把大文件的 h2 流截断
+		tr.ForceAttemptHTTP2 = false
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	}
+	return tr
+}
 
 // UpdateInfo 是检查更新的结果。
 type UpdateInfo struct {
@@ -84,7 +189,7 @@ func (a *App) CheckUpdate() UpdateInfo {
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
 
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: updateTransport(false), Timeout: 8 * time.Second}).Do(req)
 	if err != nil {
 		// 网络问题先别放弃：releases.atom 和 releases/latest 跳转都不需要 API 配额
 		if fb, ferr := fetchReleaseFallback(repo); ferr == nil {
@@ -196,7 +301,7 @@ func findAssetURL(repo, tag string) string {
 		return ""
 	}
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: updateTransport(false), Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
 		return ""
 	}
@@ -226,7 +331,7 @@ func fetchReleaseFallback(repo string) (UpdateInfo, error) {
 		return info, err
 	}
 	req.Header.Set("User-Agent", "EmTerm/"+appVersion)
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: updateTransport(false), Timeout: 12 * time.Second}).Do(req)
 	if err != nil {
 		return info, err
 	}
@@ -266,7 +371,8 @@ func fetchReleaseFallback(repo string) (UpdateInfo, error) {
 // 这条路径不消耗 API 配额，用来兜住「未登录请求被限流」的情况。
 func latestTagByRedirect(repo string) (string, error) {
 	client := &http.Client{
-		Timeout: 12 * time.Second,
+		Transport: updateTransport(false),
+		Timeout:   12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse // 只看第一跳的 Location
 		},
@@ -347,8 +453,9 @@ func parseVer(v string) []int {
 
 // DownloadUpdate 把最新版 exe 下到临时目录，过程中发 update:progress 事件。
 //
-// GitHub 的 release 资产是一串带签名的长 URL，走代理/公司网络时经常中途 EOF。
-// 所以这里做三件事：断点续传（Range）、失败重试、必要时退回 HTTP/1.1。
+// GitHub 的 release 资产是一串带签名的长 URL，走代理/公司网络时经常中途 EOF，
+// 而且单个连接常被限到几十 KB/s。所以这里做四件事：可能的话分段并发下载、
+// 断点续传（Range）、失败重试、必要时退回 HTTP/1.1。
 func (a *App) DownloadUpdate() (string, error) {
 	info := a.CheckUpdate()
 	if info.Error != "" {
@@ -369,6 +476,32 @@ func (a *App) DownloadUpdate() (string, error) {
 	dest := filepath.Join(dir, name)
 	part := dest + ".part"
 	_ = os.Remove(part)
+
+	// 先试分段并发：单个连接被限速时，几段一起拉通常能快好几倍。
+	// 高并发失败就按 segPlan 降档，仍不行再退回下面的单连接逻辑。
+	if info.Size >= segMinSize*2 {
+		for _, want := range segPlan {
+			err := a.downloadParallel(info.AssetURL, part, info.Size, want)
+			if err == nil {
+				if st, serr := os.Stat(part); serr != nil || st.Size() != info.Size {
+					_ = os.Remove(part)
+					return "", errors.New("下载文件大小不符，请重试")
+				}
+				if rerr := os.Rename(part, dest); rerr != nil {
+					return "", fmt.Errorf("保存更新文件失败: %w", rerr)
+				}
+				return dest, nil
+			}
+			// 分段留下的半成品是补零的，不能拿给单连接当续传起点
+			_ = os.Remove(part)
+			if errors.Is(err, errRangeUnsupported) {
+				break // 服务器不支持 Range，直接走单连接
+			}
+			if !isTransient(err) {
+				return "", err
+			}
+		}
+	}
 
 	var lastErr error
 	for attempt := 1; attempt <= 4; attempt++ {
@@ -395,12 +528,14 @@ func (a *App) DownloadUpdate() (string, error) {
 }
 
 // isTransient 判断是不是"网络抖动/被截断"这类值得重试的错误。
+// 502/503/504/429 也算：代理扛不住并发时会回这些，降档或重试就能过。
 func isTransient(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	for _, k := range []string{"eof", "reset", "timeout", "connection", "broken pipe", "incomplete", "不完整", "中断"} {
+	for _, k := range []string{"eof", "reset", "timeout", "connection", "broken pipe", "incomplete",
+		"不完整", "中断", "502", "503", "504", "429", "bad gateway", "too many"} {
 		if strings.Contains(msg, k) {
 			return true
 		}
@@ -408,22 +543,213 @@ func isTransient(err error) bool {
 	return false
 }
 
+// 分段下载参数。实测同一条链路上并发越多越快（限速按连接算）：
+// 4 段约 271 KB/s、5 段约 301 KB/s、8 段约 355 KB/s、12 段有过 840 KB/s。
+// 但 12 段经常被代理挡掉（CONNECT 502 / 中途 EOF），所以最高只从 8 段起试。
+const (
+	segMinSize int64 = 1 << 20
+	segBufSize       = 128 << 10
+)
+
+// segPlan 是并发档位：从高到低试。有些代理限制并发隧道数，
+// 高并发失败就降档，最差退回单连接，不会因为贪快而彻底下不动。
+var segPlan = []int{8, 4, 2}
+
+var errRangeUnsupported = errors.New("服务器不支持分段下载")
+
+// emitUpdateProgress 发下载进度；ctx 为空（例如单元测试里）就跳过。
+func (a *App) emitUpdateProgress(done, total int64) {
+	if a.ctx == nil {
+		return
+	}
+	wailsRuntime.EventsEmit(a.ctx, "update:progress", UpdateProgress{Done: done, Total: total})
+}
+
+// downloadParallel 用 Range 把文件切成几段并发拉，各段直接 WriteAt 到同一个 part 文件。
+// 任一段出错就取消其他段并返回错误；服务器忽略 Range（回 200）时返回 errRangeUnsupported，
+// 由调用方退回单连接下载。
+func (a *App) downloadParallel(rawURL, part string, total int64, maxParts int) error {
+	if maxParts < 1 {
+		maxParts = 1
+	}
+	parts := int(total / segMinSize)
+	if parts < 2 {
+		parts = 2
+	}
+	if parts > maxParts {
+		parts = maxParts
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fmt.Errorf("无法写入临时文件: %w", err)
+	}
+	defer f.Close()
+	if err := f.Truncate(total); err != nil {
+		return fmt.Errorf("无法写入临时文件: %w", err)
+	}
+
+	// 每段一个独立 Transport：共用 Transport 时 h2 会把各段复用到同一条 TCP 连接，
+	// 而限速是按连接算的，复用等于没分段。各用一套连接池才能真正并行。
+	var done atomic.Int64
+	var mu sync.Mutex
+	var failure error
+	fail := func(err error) {
+		mu.Lock()
+		if failure == nil {
+			failure = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+
+	// 进度节流上报：多段并发时不至于每读一块就发一次事件
+	var tickWG sync.WaitGroup
+	stop := make(chan struct{})
+	tickWG.Add(1)
+	go func() {
+		defer tickWG.Done()
+		t := time.NewTicker(120 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				a.emitUpdateProgress(done.Load(), total)
+			}
+		}
+	}()
+
+	chunk := (total + int64(parts) - 1) / int64(parts)
+	var wg sync.WaitGroup
+	for i := 0; i < parts; i++ {
+		start := int64(i) * chunk
+		if start >= total {
+			break
+		}
+		end := start + chunk - 1
+		if end >= total {
+			end = total - 1
+		}
+		wg.Add(1)
+		go func(start, end int64) {
+			defer wg.Done()
+			tr := updateTransport(false)
+			defer tr.CloseIdleConnections()
+			if err := a.fetchSegment(ctx, &http.Client{Transport: tr}, rawURL, f, start, end, &done); err != nil {
+				fail(err)
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	close(stop)
+	tickWG.Wait()
+
+	if failure != nil {
+		return failure
+	}
+	a.emitUpdateProgress(total, total)
+	return nil
+}
+
+// fetchSegment 拉 [start,end] 这一段；中途断了就从断点续传，最多试 4 次。
+// 一个字节都没拿到就失败时不重试：这通常是并发隧道被代理挡了，
+// 重开同一条路只是白等，直接返回让调用方降档更快。
+func (a *App) fetchSegment(ctx context.Context, client *http.Client, rawURL string, f *os.File, start, end int64, done *atomic.Int64) error {
+	cur := start
+	var lastErr error
+	for try := 0; try < 4; try++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		before := cur
+		err := func() error {
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+			if rerr != nil {
+				return rerr
+			}
+			req.Header.Set("User-Agent", "EmTerm/"+appVersion)
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", cur, end))
+
+			resp, rerr := client.Do(req)
+			if rerr != nil {
+				return fmt.Errorf("下载失败（网络或代理问题）：%w", rerr)
+			}
+			defer resp.Body.Close()
+
+			switch resp.StatusCode {
+			case http.StatusPartialContent:
+			case http.StatusOK:
+				// 服务器无视 Range 直接回全量：分段没法用
+				return errRangeUnsupported
+			case http.StatusRequestedRangeNotSatisfiable:
+				if cur > end {
+					return nil
+				}
+				return fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+			default:
+				return fmt.Errorf("下载失败：HTTP %d", resp.StatusCode)
+			}
+
+			buf := make([]byte, segBufSize)
+			for cur <= end {
+				want := end - cur + 1
+				if int64(len(buf)) > want {
+					buf = buf[:want]
+				}
+				n, rerr := resp.Body.Read(buf)
+				if n > 0 {
+					if _, werr := f.WriteAt(buf[:n], cur); werr != nil {
+						return fmt.Errorf("写入失败: %w", werr)
+					}
+					cur += int64(n)
+					done.Add(int64(n))
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					return fmt.Errorf("下载中断: %w", rerr)
+				}
+			}
+			if cur <= end {
+				return fmt.Errorf("下载不完整：还差 %d 字节", end-cur+1)
+			}
+			return nil
+		}()
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, errRangeUnsupported) {
+			return err
+		}
+		lastErr = err
+		if cur == before {
+			return err
+		}
+		if !isTransient(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(try+1) * 500 * time.Millisecond):
+		}
+	}
+	return lastErr
+}
+
 // downloadOnce 下一次（或续传一次）到 part 文件。
 func (a *App) downloadOnce(url, part string, wantSize int64, forceH1 bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		ForceAttemptHTTP2:   !forceH1,
-		MaxIdleConns:        4,
-		IdleConnTimeout:     30 * time.Second,
-		TLSHandshakeTimeout: 15 * time.Second,
-	}
-	if forceH1 {
-		// 明确关掉 h2（TLSNextProto 置空即禁用自动升级）
-		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-	}
+	// 代理选择等都在 updateTransport 里：环境变量 → Windows 系统代理 → 直连
+	tr := updateTransport(forceH1)
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Minute}
 
 	var have int64
@@ -495,7 +821,7 @@ func (a *App) downloadOnce(url, part string, wantSize int64, forceH1 bool) error
 			done += int64(n)
 			if time.Since(lastEmit) > 120*time.Millisecond {
 				lastEmit = time.Now()
-				wailsRuntime.EventsEmit(a.ctx, "update:progress", UpdateProgress{Done: done, Total: total})
+				a.emitUpdateProgress(done, total)
 			}
 		}
 		if rerr == io.EOF {
@@ -505,7 +831,7 @@ func (a *App) downloadOnce(url, part string, wantSize int64, forceH1 bool) error
 			return fmt.Errorf("下载中断: %w", rerr)
 		}
 	}
-	wailsRuntime.EventsEmit(a.ctx, "update:progress", UpdateProgress{Done: done, Total: total})
+	a.emitUpdateProgress(done, total)
 
 	if wantSize > 0 && done < wantSize {
 		return fmt.Errorf("下载不完整：收到 %d / %d 字节", done, wantSize)

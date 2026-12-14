@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.4.1-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.2-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -198,6 +198,14 @@ go run ./cmd/devsshd -addr 127.0.0.1:2222 -user test -pass secret -root .\tmp
 
 客户端的更新源在 `app_update.go` 的 `updateRepo`；fork 后可以改这一行，或构建时覆盖：
 `wails build -ldflags "-X main.updateRepo=你的用户名/emterm"`
+
+### 更新下载走哪条网络
+
+- 代理：优先 `HTTPS_PROXY`/`HTTP_PROXY` 环境变量，没有就读 Windows「Internet 选项」里的手动代理
+  （`ProxyEnable` + `ProxyServer`），都没有再直连。桌面双击启动的 exe 没有代理环境变量，
+  以前会白白绕开系统代理。
+- 速度：单个连接常被限到几十 KB/s，所以按 `Range` 切成多段并发拉（4~8 段，实测 3~4 倍），
+  每段独立连接才能真并行；代理扛不住并发会自动降档，最后退回单连接 + 断点续传。
 
 ---
 

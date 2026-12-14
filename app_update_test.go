@@ -1,8 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSemverNewer(t *testing.T) {
@@ -92,5 +103,156 @@ func TestHTMLToText(t *testing.T) {
 	want := "## 界面\n- 第一项\n- A & B"
 	if got != want {
 		t.Fatalf("htmlToText =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestParseProxyServer(t *testing.T) {
+	cases := []struct{ raw, want string }{
+		{"127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"http://127.0.0.1:3128", "http://127.0.0.1:3128"},
+		{"http=127.0.0.1:7890;https=127.0.0.1:7891", "http://127.0.0.1:7891"},
+		{"https=proxy.corp:8080;http=other:1", "http://proxy.corp:8080"},
+		{"ftp=x:1;http=127.0.0.1:9", "http://127.0.0.1:9"},
+		{"socks=127.0.0.1:1080", "socks5://127.0.0.1:1080"},
+		{"  ", ""},
+		{"", ""},
+	}
+	for _, c := range cases {
+		got := parseProxyServer(c.raw)
+		if c.want == "" {
+			if got != nil {
+				t.Errorf("parseProxyServer(%q) = %v, want nil", c.raw, got)
+			}
+			continue
+		}
+		if got == nil || got.String() != c.want {
+			t.Errorf("parseProxyServer(%q) = %v, want %s", c.raw, got, c.want)
+		}
+	}
+}
+
+// parseRangeHeader 解析 "bytes=start-end"，end 缺省表示到文件末尾。
+func parseRangeHeader(header string, size int64) (int64, int64, bool) {
+	if !strings.HasPrefix(header, "bytes=") {
+		return 0, 0, false
+	}
+	spec := strings.TrimPrefix(header, "bytes=")
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	start, err := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 64)
+	if err != nil || start < 0 || start >= size {
+		return 0, 0, false
+	}
+	end := size - 1
+	if v, err := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64); err == nil && v < end {
+		end = v
+	}
+	if end < start {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func rangePayload(n int64) []byte {
+	buf := make([]byte, n)
+	for i := range buf {
+		buf[i] = byte(i % 251)
+	}
+	return buf
+}
+
+func TestDownloadParallelMergesSegments(t *testing.T) {
+	payload := rangePayload(8 << 20) // 8MB → 2 段
+
+	var mu sync.Mutex
+	var ranges []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		ranges = append(ranges, r.Header.Get("Range"))
+		mu.Unlock()
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeContent(w, r, "emterm.exe", time.Time{}, bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	part := filepath.Join(dir, "emterm.exe.part")
+	app := &App{}
+	if err := app.downloadParallel(srv.URL, part, int64(len(payload)), 4); err != nil {
+		t.Fatalf("downloadParallel: %v", err)
+	}
+
+	got, err := os.ReadFile(part)
+	if err != nil {
+		t.Fatalf("读回下载文件: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("分段合并后内容不一致：got %d 字节, want %d", len(got), len(payload))
+	}
+	if len(ranges) < 2 {
+		t.Fatalf("只发了 %d 个 Range 请求，没有分段", len(ranges))
+	}
+	for _, rg := range ranges {
+		if !strings.HasPrefix(rg, "bytes=") {
+			t.Fatalf("请求没带 Range：%q", rg)
+		}
+	}
+}
+
+func TestDownloadParallelNoRangeFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 故意无视 Range，回 200 全量
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 4096))
+	}))
+	defer srv.Close()
+
+	part := filepath.Join(t.TempDir(), "x.part")
+	app := &App{}
+	err := app.downloadParallel(srv.URL, part, 8<<20, 4)
+	if !errors.Is(err, errRangeUnsupported) {
+		t.Fatalf("downloadParallel = %v, want errRangeUnsupported", err)
+	}
+}
+
+func TestDownloadParallelResumesDroppedSegment(t *testing.T) {
+	payload := rangePayload(8 << 20)
+
+	var firstRequest atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, end, ok := parseRangeHeader(r.Header.Get("Range"), int64(len(payload)))
+		if !ok {
+			http.Error(w, "range required", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		if firstRequest.CompareAndSwap(false, true) {
+			// 第一次：只给一半就硬断，模拟 GitHub/代理中途断流
+			_, _ = w.Write(payload[start : start+(end-start)/2])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer srv.Close()
+
+	part := filepath.Join(t.TempDir(), "resume.part")
+	app := &App{}
+	if err := app.downloadParallel(srv.URL, part, int64(len(payload)), 4); err != nil {
+		t.Fatalf("downloadParallel: %v", err)
+	}
+	got, err := os.ReadFile(part)
+	if err != nil {
+		t.Fatalf("读回下载文件: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("断点续传后内容不一致：got %d 字节", len(got))
 	}
 }
