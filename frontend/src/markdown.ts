@@ -1,8 +1,10 @@
 import { h } from './dom';
 
 export interface MarkdownOptions {
-  /** 代码块上的「发送到终端」按钮；不传就不显示 */
+  /** 代码块上的「发送到终端」按钮；不传就不显示。传入的是单条命令 */
   onSend?: (code: string) => void;
+  /** 复制 / 发送之后调用；Ctrl+Space 弹窗用它自动关掉弹窗 */
+  onAction?: () => void;
 }
 
 function escapeHTML(s: string): string {
@@ -49,25 +51,226 @@ async function copyText(text: string): Promise<void> {
   }
 }
 
-function codeBlock(code: string, lang: string, opts: MarkdownOptions): HTMLElement {
-  const bar = h('div', { class: 'ai-code-bar' }, [
-    h('span', { class: 'ai-code-lang' }, lang || '代码'),
-  ]);
-  bar.append(h('button', {
-    class: 'btn icon',
-    title: '复制代码',
-    onclick: () => void copyText(code),
-  }, '复制'));
-  if (opts.onSend) {
-    bar.append(h('button', {
-      class: 'btn icon',
-      title: '把这段命令填进当前终端（不自动执行）',
-      onclick: () => opts.onSend?.(code),
-    }, '发送到终端'));
+/* ---------------- 代码块：配色 + 逐条命令 ---------------- */
+
+const SHELL_LANGS = new Set([
+  'sh', 'bash', 'shell', 'zsh', 'ksh', 'fish', 'console', 'terminal', 'shell-session',
+  'powershell', 'pwsh', 'ps1', 'cmd', 'bat', 'batch', 'dos',
+]);
+
+const DIFF_LANGS = new Set(['diff', 'patch', 'udiff']);
+
+/** 去掉 `$ `、`root@host:~# ` 这类提示符，只留命令本体。 */
+function stripPrompt(line: string): string {
+  return line.replace(/^\s*(?:[\w.@-]+:[^\s$#]*[$#]|[$❯➜>])\s+/, '');
+}
+
+/** `#` 注释的起点；忽略引号里的 #。 */
+function commentStart(line: string): number {
+  let quote = '';
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i] ?? '';
+    if (quote) {
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === '#' && (i === 0 || /\s/.test(line[i - 1] ?? ''))) return i;
   }
+  return -1;
+}
+
+/** 单行 shell 配色：命令、参数、字符串、路径、数字、注释分开着色。 */
+function highlightShell(line: string): string {
+  const cut = commentStart(line);
+  const head = cut < 0 ? line : line.slice(0, cut);
+  const tail = cut < 0 ? '' : line.slice(cut);
+  const out: string[] = [];
+  let word = 0;
+  for (const tok of head.match(/"[^"]*"?|'[^']*'?|\s+|[^\s"']+/g) ?? []) {
+    if (!tok.trim()) {
+      out.push(escapeHTML(tok));
+      continue;
+    }
+    let cls = '';
+    if (word === 0) cls = 'tk-cmd';
+    else if (/^["']/.test(tok)) cls = 'tk-str';
+    else if (/^-{1,2}[\w]/.test(tok)) cls = 'tk-flag';
+    else if (/^(\|\||&&|\||;|>>|>|<|2>)$/.test(tok)) cls = 'tk-op';
+    else if (/^[~/.]/.test(tok) || tok.includes('/')) cls = 'tk-path';
+    else if (/^\d+$/.test(tok)) cls = 'tk-num';
+    word++;
+    out.push(cls ? `<span class="${cls}">${escapeHTML(tok)}</span>` : escapeHTML(tok));
+  }
+  if (tail) out.push(`<span class="tk-cmt">${escapeHTML(tail)}</span>`);
+  return out.join('');
+}
+
+function highlightDiff(line: string): string {
+  if (/^(\+\+\+|---)/.test(line)) return `<span class="tk-meta">${escapeHTML(line)}</span>`;
+  if (line.startsWith('@@')) return `<span class="tk-hunk">${escapeHTML(line)}</span>`;
+  if (line.startsWith('+')) return `<span class="tk-add">${escapeHTML(line)}</span>`;
+  if (line.startsWith('-')) return `<span class="tk-del">${escapeHTML(line)}</span>`;
+  return escapeHTML(line);
+}
+
+/** 没有标语言时，判断这段像不像命令（不像就按普通代码显示）。 */
+function looksLikeCommands(lines: string[]): boolean {
+  const real = lines.map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  if (!real.length) return false;
+  return real.every((l) => /^[\w.~/$-]/.test(l))
+    && !real.some((l) => /^[[{<]/.test(l) || /^[\w.-]+\s*[:=]\s/.test(l) || /^<\/?[A-Za-z]/.test(l));
+}
+
+interface CodeRow {
+  /** 源码里的起始行号 */
+  no: number;
+  /** 展示用的文本（命令已去掉提示符） */
+  text: string;
+  /** 可发送的命令；注释 / 说明行为 undefined */
+  cmd?: string;
+}
+
+/** 按行拆成可发送单元：空行跳过，注释不可发送，`\` 续行合并成一条。 */
+function splitCodeRows(lines: string[]): CodeRow[] {
+  const rows: CodeRow[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const start = i;
+    let text = lines[i] ?? '';
+    if (!text.trim()) continue;
+    while (/\\\s*$/.test(text) && i + 1 < lines.length) {
+      i++;
+      text = `${text.replace(/\\\s*$/, '\\')}\n${lines[i] ?? ''}`;
+    }
+    // heredoc 的内容不是独立命令，整段并进同一条
+    const heredoc = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1/.exec(text);
+    if (heredoc) {
+      const word = heredoc[2] ?? '';
+      while (i + 1 < lines.length) {
+        i++;
+        const next = lines[i] ?? '';
+        text += `\n${next}`;
+        if (next.trim() === word) break;
+      }
+    }
+    const cmd = stripPrompt(text).replace(/\s+$/, '');
+    if (!cmd.trim() || cmd.trimStart().startsWith('#')) {
+      rows.push({ no: start + 1, text });
+      continue;
+    }
+    rows.push({ no: start + 1, text: cmd, cmd });
+  }
+  return rows;
+}
+
+function actionButton(label: string, title: string, done: string, run: () => void): HTMLButtonElement {
+  const btn = h('button', { class: 'btn ai-code-btn', title, type: 'button' }, label);
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    run();
+    if (!btn.isConnected) return;
+    btn.textContent = done;
+    btn.classList.add('done');
+    window.setTimeout(() => {
+      if (!btn.isConnected) return;
+      btn.textContent = label;
+      btn.classList.remove('done');
+    }, 900);
+  });
+  return btn;
+}
+
+function codeBlock(code: string, lang: string, opts: MarkdownOptions): HTMLElement {
+  const language = (lang || '').toLowerCase();
+  const lines = code.replace(/\r\n?/g, '\n').split('\n');
+  if (DIFF_LANGS.has(language)) {
+    const body = h('code', { class: 'ai-code-body' });
+    body.innerHTML = lines.map(highlightDiff).join('\n');
+    return h('div', { class: 'ai-code' }, [
+      h('div', { class: 'ai-code-bar' }, [
+        h('span', { class: 'ai-code-lang' }, lang || 'diff'),
+        h('div', { class: 'ai-code-actions' }, [
+          actionButton('复制', '复制整段代码', '✓ 已复制', () => {
+            void copyText(code);
+            opts.onAction?.();
+          }),
+        ]),
+      ]),
+      h('pre', { class: 'ai-code-pre' }, [body]),
+    ]);
+  }
+
+  if (SHELL_LANGS.has(language) || (!language && looksLikeCommands(lines))) {
+    return commandBlock(code, lines, lang, opts);
+  }
+
+  const actions: HTMLElement[] = [
+    actionButton('复制', '复制整段代码', '✓ 已复制', () => {
+      void copyText(code);
+      opts.onAction?.();
+    }),
+  ];
+  if (opts.onSend) {
+    actions.push(actionButton('发送到终端', '把整段内容填进当前终端（不自动执行）', '✓ 已填入', () => {
+      opts.onSend?.(code);
+      opts.onAction?.();
+    }));
+  }
+  const body = h('code', { class: 'ai-code-body' }, code);
   return h('div', { class: 'ai-code' }, [
-    bar,
-    h('pre', { class: 'ai-code-pre' }, [h('code', { class: 'ai-code-body' }, code)]),
+    h('div', { class: 'ai-code-bar' }, [
+      h('span', { class: 'ai-code-lang' }, lang || '代码'),
+      h('div', { class: 'ai-code-actions' }, actions),
+    ]),
+    h('pre', { class: 'ai-code-pre' }, [body]),
+  ]);
+}
+
+/** 命令块：一条命令一行，每行都能单独复制 / 发送，不会一次把整段塞进终端。 */
+function commandBlock(code: string, lines: string[], lang: string, opts: MarkdownOptions): HTMLElement {
+  const rows = splitCodeRows(lines);
+  const count = rows.filter((r) => r.cmd).length;
+
+  const body: HTMLElement[] = rows.map((row) => {
+    const text = h('code', { class: 'ai-code-text' });
+    text.innerHTML = row.text.split('\n').map(highlightShell).join('\n');
+    const cell: (Node | null)[] = [h('span', { class: 'ai-code-no' }, String(row.no)), text];
+    if (row.cmd && opts.onSend) {
+      cell.push(h('div', { class: 'ai-code-line-actions' }, [
+        actionButton('复制', '复制这一条命令', '✓ 已复制', () => {
+          void copyText(row.cmd ?? '');
+          opts.onAction?.();
+        }),
+        actionButton('发送', '只把这一条填进终端（不自动执行）', '✓ 已填入', () => {
+          opts.onSend?.(row.cmd ?? '');
+          opts.onAction?.();
+        }),
+      ]));
+    }
+    return h('div', { class: `ai-code-line${row.cmd ? '' : ' plain'}` }, cell);
+  });
+  if (!body.length) {
+    body.push(h('div', { class: 'ai-code-line plain' }, [
+      h('code', { class: 'ai-code-text' }, code),
+    ]));
+  }
+
+  return h('div', { class: 'ai-code' }, [
+    h('div', { class: 'ai-code-bar' }, [
+      h('span', { class: 'ai-code-lang' }, lang || 'shell'),
+      count > 1 ? h('span', { class: 'ai-code-count' }, `${count} 条命令`) : null,
+      h('div', { class: 'ai-code-actions' }, [
+        actionButton('复制全部', '复制整段命令', '✓ 已复制', () => {
+          void copyText(code);
+          opts.onAction?.();
+        }),
+      ]),
+    ]),
+    h('div', { class: 'ai-code-lines' }, body),
   ]);
 }
 

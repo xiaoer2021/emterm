@@ -378,7 +378,11 @@ export class AIPanel {
       } else if (msg.text.startsWith('调用失败：')) {
         content = h('div', { class: 'ai-error' }, msg.text);
       } else {
-        content = renderMarkdown(msg.text, { onSend: (code) => this.opts.sendToTerminal(code) });
+        // 弹窗里复制 / 发送后立刻收起，别挡着终端；侧边栏保持打开
+        content = renderMarkdown(msg.text, {
+          onSend: (code) => this.opts.sendToTerminal(code),
+          onAction: this.opts.dialogMode ? () => this.opts.onClose?.() : undefined,
+        });
       }
       const bubble = h('div', { class: `ai-bubble ${msg.role}` }, [content]);
       this.log.append(h('div', { class: `ai-msg ${msg.role}` }, [

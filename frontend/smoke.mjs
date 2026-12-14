@@ -180,6 +180,9 @@ const MOCK = `
       vncPort: 5900, hasVncPass: false, vncAuto: '', createdAt: 0, updatedAt: 0 },
   ];
   const uploaded = [];
+  // 记录所有写给 pty 的数据，用来断言「只发送了一条命令」
+  const writes = [];
+  window.__writes = writes;
   const LOCAL = [
     { name: 'Downloads', path: 'C:\\\\Users\\\\demo\\\\Downloads', size: 0, mode: 'drwxr-xr-x', isDir: true, isLink: false, modTime: 1764000000 },
     { name: 'projects', path: 'C:\\\\Users\\\\demo\\\\projects', size: 0, mode: 'drwxr-xr-x', isDir: true, isLink: false, modTime: 1764000000 },
@@ -196,7 +199,9 @@ const MOCK = `
   const SETTINGS = { fontFamily: 'Consolas, monospace', fontSize: 14, fontWeight: 500, lineHeight: 1.1, theme: 'One Half Dark',
     scrollback: 5000, copyOnSelect: true, rightClickPaste: true, cursorStyle: 'bar', cursorBlink: true,
     padding: 10, confirmClose: false, connectTimeout: 15, keepAlive: 45, disableHighlight: false,
-    disableEnglishInput: true, disableLineNumbers: false, disableRestoreTabs: true };
+    disableEnglishInput: true, disableLineNumbers: false, disableRestoreTabs: true,
+    aiEndpoint: 'https://api.example.com/v1', aiModel: 'gpt-4o-mini', aiModels: 'gpt-4o-mini,deepseek-chat',
+    aiKey: '', aiContextLines: 40 };
   const handlers = {};
   const emit = (name, payload) => (handlers[name] || []).forEach((cb) => cb(payload));
   let n = 0;
@@ -225,6 +230,30 @@ const MOCK = `
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
     DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
     GetSettings: async () => SETTINGS, SaveSettings: async () => {},
+    // AI 回复：一个多命令 shell 块（应拆成逐条可发送）+ 一个 yaml 块（整段发送）
+    AiChat: async () => [
+      '安装 Docker 分三步，逐条执行：',
+      '',
+      '\`\`\`bash',
+      '# 1. 更新软件源（Debian / Ubuntu）',
+      'sudo apt-get update',
+      'sudo apt-get install -y ca-certificates curl',
+      'sudo systemctl enable --now docker',
+      'cat > /etc/docker/daemon.json <<\\'EOF\\'',
+      '{"log-driver": "json-file"}',
+      'EOF',
+      '\`\`\`',
+      '',
+      '装好后用 \`docker --version\` 验证。测试配一个 compose 文件：',
+      '',
+      '\`\`\`yaml',
+      'services:',
+      '  web:',
+      '    image: nginx:alpine',
+      '\`\`\`',
+    ].join('\\n'),
+    AiTest: async () => '连接正常',
+    AiModels: async () => ['gpt-4o-mini', 'deepseek-chat'],
     Connect: async (id) => {
       if (id === 'fail') return { ok: false, termId: '', needTrust: false, host: '', fingerprint: '',
         message: '认证失败：服务器拒绝了登录凭据。请依次检查：① 密码是否输错或已过期；② 这个账号是否只允许密钥登录；③ 服务器是否限制了登录的 IP。\\n技术细节：ssh: unable to authenticate, attempted methods [none password], no supported methods remain' };
@@ -233,7 +262,10 @@ const MOCK = `
       return { ok: true, termId, needTrust: false, host: '', fingerprint: '', message: '' };
     },
     TrustHost: async () => {},
-    Write: async (termId, data) => { emit('term:data', { termId, data: btoa(data.replace(/\\r/g, '\\r\\n')) }); },
+    Write: async (termId, data) => {
+      writes.push({ term: termId, data: String(data) });
+      emit('term:data', { termId, data: btoa(data.replace(/\\r/g, '\\r\\n')) });
+    },
     Resize: async () => {}, Disconnect: async () => {},
     OpenDesktop: async (id) => {
       if (id === 's4') throw new Error('远程 5900 端口上没有 VNC 服务。\\n\\n远程系统：Ubuntu 22.04\\n图形会话：X11（:0）\\n没装任何 VNC 服务端。');
@@ -705,6 +737,78 @@ report.aiSessionRowsAfterClose = await evaluate(`document.querySelectorAll('.ai-
 report.aiDuplicateTitle = await evaluate(`document.querySelectorAll('.ai-sess-title-current').length`);
 report.aiModelOptions = await evaluate(`document.querySelectorAll('.ai-model-sel option').length`);
 
+// AI 回复里的命令块：逐条拆分、按钮不重叠、配色、弹窗点完自动关闭
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
+await sleep(350);
+await evaluate(`(() => {
+  const i = document.querySelector('.ai-dialog .ai-input');
+  i.value = '帮我装 docker';
+  i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  return true;
+})()`);
+await sleep(700);
+report.aiCmdRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line').length`);
+report.aiCmdSendBtns = await evaluate(
+  `[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.title.startsWith('只把')).length`,
+);
+report.aiCmdCommentRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line.plain .tk-cmt').length`);
+report.aiHeredocRow = await evaluate(`(() => {
+  const row = [...document.querySelectorAll('.ai-dialog .ai-code-line')].find(x => (x.textContent || '').includes('daemon.json'));
+  if (!row) return 'none';
+  const t = row.querySelector('.ai-code-text')?.textContent || '';
+  return t.split('\\n').length + ' lines | ' + (t.includes('json-file') ? 'body' : 'no-body');
+})()`);
+report.aiCodeColors = await evaluate(`(() => {
+  const d = document.querySelector('.ai-dialog .ai-code');
+  if (!d) return 'none';
+  return ['tk-cmd', 'tk-flag', 'tk-path', 'tk-num', 'tk-cmt'].map(c => c + ':' + d.querySelectorAll('.' + c).length).join(' ');
+})()`);
+report.aiCodeBtnLayout = await evaluate(`(() => {
+  const btns = [...document.querySelectorAll('.ai-dialog .ai-code-bar .btn, .ai-dialog .ai-code-line-actions .btn')];
+  let over = 0;
+  for (let i = 0; i < btns.length; i++) {
+    for (let j = i + 1; j < btns.length; j++) {
+      const a = btns[i].getBoundingClientRect(), b = btns[j].getBoundingClientRect();
+      if (a.width && b.width && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) over++;
+    }
+  }
+  const clipped = btns.filter((b) => {
+    const box = b.closest('.ai-code').getBoundingClientRect(), r = b.getBoundingClientRect();
+    return r.right > box.right + 1 || r.left < box.left - 1;
+  }).length;
+  return 'btns=' + btns.length + ' overlap=' + over + ' clipped=' + clipped;
+})()`);
+await shot('ui-11c-ai-commands.png');
+// 点第 2 条命令的「发送」：只发这一条，弹窗自动关掉
+await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.title.startsWith('只把'))[1]?.click()`);
+await sleep(450);
+report.aiDialogAfterSend = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
+report.aiSentOneOnly = await evaluate(`(() => {
+  const w = window.__writes || [];
+  const hit = ['apt-get update', 'apt-get install', 'systemctl', 'image: nginx']
+    .map(k => k + ':' + (w.some(x => x.data.includes(k)) ? 1 : 0)).join(' ');
+  const panes = [...document.querySelectorAll('.term-pane')];
+  const last = w.length ? w[w.length - 1].term : 'none';
+  return 'writes=' + w.length + ' ' + hit + ' | term=' + last + ' panes=' + panes.length;
+})()`);
+report.aiSidebarRows = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line').length`);
+report.aiSidebarBtns = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line-actions .btn').length`);
+// 侧边栏发送不关面板
+await evaluate(`[...document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-code-line-actions .btn')].filter(b => b.title.startsWith('只把'))[0]?.click()`);
+await sleep(350);
+report.aiSidebarKept = await evaluate(
+  `document.querySelectorAll('.ai-pane:not(.dialog-mode)').length + '|' + document.querySelectorAll('.ai-dialog-overlay').length`,
+);
+// 弹窗里点「复制」同样自动关闭
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
+await sleep(350);
+report.aiDialogReopenRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line').length`);
+await evaluate(
+  `[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.closest('.ai-code-line')).find(b => b.title.startsWith('复制'))?.click()`,
+);
+await sleep(300);
+report.aiDialogAfterCopy = await evaluate(`document.querySelectorAll('.ai-dialog-overlay').length`);
+
 // tools panel (opened by default)
 await sleep(400);
 report.toolsOpen = await evaluate(`document.querySelector('.tools-host').classList.contains('open')`);
@@ -1165,6 +1269,31 @@ report.railDesktopBtn = await evaluate(
   `[...document.querySelectorAll('.rail-btn')].some(b => b.title.includes('桌面'))`,
 );
 await shot('ui-24-no-desktop-ui.png');
+
+// 侧边栏（约 360px 宽）里的同一段 AI 回复：代码按钮不重叠、长命令正常换行
+await evaluate(`document.querySelector('.rail-btn[title*="工具"]')?.click()`);
+await sleep(600);
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
+await sleep(700);
+report.aiSidebarLayout = await evaluate(`(() => {
+  const pane = [...document.querySelectorAll('.ai-pane')].find(p => p.getClientRects().length);
+  if (!pane) return 'none';
+  const btns = [...pane.querySelectorAll('.ai-code-line-actions .btn, .ai-code-bar .btn')];
+  let over = 0;
+  for (let i = 0; i < btns.length; i++) {
+    for (let j = i + 1; j < btns.length; j++) {
+      const a = btns[i].getBoundingClientRect(), b = btns[j].getBoundingClientRect();
+      if (a.width && b.width && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) over++;
+    }
+  }
+  const clipped = btns.filter((b) => {
+    const box = b.closest('.ai-code').getBoundingClientRect(), r = b.getBoundingClientRect();
+    return r.right > box.right + 1 || r.left < box.left - 1;
+  }).length;
+  return 'w=' + Math.round(pane.getBoundingClientRect().width) + ' rows=' + pane.querySelectorAll('.ai-code-line').length
+    + ' btns=' + btns.length + ' overlap=' + over + ' clipped=' + clipped;
+})()`);
+await shot('ui-11d-ai-sidebar-code.png');
 
 console.log(JSON.stringify({ report, errors }, null, 2));
 
