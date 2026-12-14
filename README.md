@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.4.2-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.3-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -117,6 +117,7 @@
 **AI 助手**
 - 兼容 OpenAI `/v1/chat/completions` 的接口，可填地址、Key 和模型；「自动识别」从 `/v1/models` 拉取模型列表
 - `Ctrl+Space` 弹出搜索框式窗口，未连接会话时先选择会话；侧边栏 AI 页签支持多会话、自动命名和快捷问题
+- 输入框上方一直显示「当前会话」（备注 + IP，掉线变灰点），弹窗里是顶部工具条、侧边栏是贴着输入框的胶囊，一眼确认问的是哪台机器
 - 可选择附带终端上下文（会话信息、当前目录、选中文本、最近输出）；回复按 Markdown 渲染，代码块带语法配色，命令逐条列出、可单独「复制 / 发送」到终端（弹窗里点完自动收起）
 
 **运维**

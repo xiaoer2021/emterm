@@ -20,6 +20,7 @@ import {
   openAIConfig,
   AIPanel,
   type AIPanelOptions,
+  type AISessionInfo,
 } from './ai';
 import { DesktopView } from './desktop';
 import {
@@ -928,6 +929,7 @@ function aiOptions(tab: Tab): AIPanelOptions {
       await api.saveSettings(next);
     },
     context: () => collectAIContext(tab),
+    session: () => aiSessionInfo(tab),
     sendToTerminal: (text) => tab.view?.insertText(text),
     toast,
     openConfig: () => openAIConfig({
@@ -1471,6 +1473,19 @@ function collectAIContext(tab: Tab): string {
     selected ? `当前选中的终端文本：\n${selected}` : '',
     tail ? `最近终端输出：\n${tail}` : '',
   ].filter(Boolean).join('\n\n');
+}
+
+/** AI 输入框上方显示的「当前会话」：备注名 + IP。 */
+function aiSessionInfo(tab: Tab): AISessionInfo {
+  const s = state.sessions.find((x) => x.id === tab.sessionId);
+  const host = (s?.host || '').trim();
+  const name = (s?.name || tab.name || '').trim() || host || '未命名会话';
+  return {
+    name,
+    host,
+    addr: s ? `${s.user}@${s.host}:${s.port}` : tab.subtitle,
+    online: tab.alive,
+  };
 }
 
 /** Ctrl+Space / 侧边栏 AI 入口：必须有已连接的终端标签。 */

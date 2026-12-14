@@ -160,12 +160,25 @@ const QUICK_PROMPTS = [
   '给我一份日常巡检命令',
 ];
 
+/** 当前连接的会话，显示在 AI 输入框上方：备注 + IP。 */
+export interface AISessionInfo {
+  /** 备注名 */
+  name: string;
+  /** 主机地址（IP 或域名） */
+  host: string;
+  /** user@host:port，用作悬浮提示 */
+  addr?: string;
+  online?: boolean;
+}
+
 export interface AIPanelOptions {
   store: AIStore;
   getSettings: () => Settings;
   saveSettings: (next: Settings) => Promise<void>;
   /** 当前终端的会话信息、目录和最近输出 */
   context: () => string;
+  /** 当前连接的会话（备注 + IP），显示在输入框上方 */
+  session?: () => AISessionInfo;
   /** 把代码块内容填进当前终端，不自动回车 */
   sendToTerminal: (text: string) => void;
   toast: (message: string, kind?: 'info' | 'ok' | 'error') => void;
@@ -184,6 +197,9 @@ export class AIPanel {
   private sendBtn: HTMLButtonElement;
   private modelSel: HTMLSelectElement;
   private withContext: HTMLInputElement;
+  private targetEl: HTMLElement;
+  private targetName: HTMLElement;
+  private targetHost: HTMLElement;
   private histEl: HTMLElement | null = null;
   private unsubStore: () => void;
   private unsubChat: () => void;
@@ -219,6 +235,16 @@ export class AIPanel {
       onclick: () => void this.submit(),
     }, '发送') as HTMLButtonElement;
 
+    // 输入框上方那一条「当前会话」：备注 + IP，像悬浮工具栏一样贴着输入框
+    this.targetName = h('span', { class: 'ai-target-name' });
+    this.targetHost = h('span', { class: 'ai-target-host' });
+    this.targetEl = h('div', { class: 'ai-target' }, [
+      h('span', { class: 'ai-target-dot' }),
+      h('span', { class: 'ai-target-label' }, '当前会话'),
+      this.targetName,
+      this.targetHost,
+    ]);
+
     // Ctrl+Space 弹窗复刻旧搜索框：只有输入框和右侧发送，没有配置/模型/上下文开关
     const bar: HTMLElement[] = opts.dialogMode
       ? [h('div', { class: 'spacer' }), this.sendBtn]
@@ -243,6 +269,7 @@ export class AIPanel {
       children.push(this.buildHeader());
     }
     children.push(
+      this.targetEl,
       h('div', { class: 'ai-query' }, [
         this.input,
         h('div', { class: 'ai-query-bar' }, bar),
@@ -261,6 +288,7 @@ export class AIPanel {
 
   focus(): void {
     this.refreshModels();
+    this.renderTarget();
     this.input.focus();
   }
 
@@ -347,7 +375,27 @@ export class AIPanel {
     }
   }
 
+  /** 刷新输入框上方的「当前会话」：备注 + IP，备注和 IP 相同时不重复。 */
+  private renderTarget(): void {
+    const info = this.opts.session?.();
+    if (!info) {
+      this.targetEl.hidden = true;
+      return;
+    }
+    const name = info.name.trim() || '未命名会话';
+    const host = info.host.trim();
+    this.targetEl.hidden = false;
+    this.targetName.textContent = name;
+    this.targetHost.textContent = host;
+    this.targetHost.hidden = !host || host === name;
+    this.targetEl.classList.toggle('offline', info.online === false);
+    this.targetEl.title = info.addr
+      ? `AI 正在针对这个会话作答：${name}（${info.addr}）`
+      : `AI 正在针对这个会话作答：${name}`;
+  }
+
   private render(): void {
+    this.renderTarget();
     this.renderHeader();
     const state = this.opts.store.active;
     clear(this.log);
