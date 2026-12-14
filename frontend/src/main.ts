@@ -192,7 +192,7 @@ function buildLayout(): void {
       verProg.classList.add('ready');
       fill.style.width = '100%';
       text.textContent = '重启生效';
-      verProg.title = `v${s.latest} 已下载完成，点这里选择重启`;
+      verProg.title = `v${s.latest} 已下载完成：关掉窗口会自动升级，点这里可立即重启`;
     } else {
       verProg.classList.add('hidden');
       verProg.classList.remove('ready');

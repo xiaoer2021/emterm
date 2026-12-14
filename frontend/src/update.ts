@@ -4,7 +4,7 @@ import { openModal, toast, type ModalHandle } from './modal';
 
 /**
  * 版本更新面板：检查 → 展示更新说明 → 后台下载（标题栏显示进度）→ 提示重启。
- * 下载完成也不会自动重启：必须用户点「立即重启」才替换程序。
+ * 下载完成后关掉窗口就会自动替换并重启；面板里的「立即重启」只是不想关窗口时的快捷方式。
  */
 
 function fmtSize(n: number): string {
@@ -129,7 +129,7 @@ export function beginDownload(info: UpdateInfo): void {
     .then((path) => {
       off();
       setDl({ stage: 'ready', pct: 100, path, message: '' });
-      toast(`v${info.latest} 已下载完成：点标题栏的版本号重启后生效`, 'ok', 9000);
+      toast(`v${info.latest} 已下载完成：直接关窗口就会升级，或点标题栏的版本号立即重启`, 'ok', 9000);
     })
     .catch((e) => {
       off();
@@ -250,7 +250,7 @@ export function openUpdateDialog(): void {
       stage.append(
         h('div', { class: 'upd-ready' }, [
           h('div', { class: 'upd-ready-title' }, `v${dl.latest} 已下载完成`),
-          h('div', { class: 'upd-ready-sub' }, '重启后才能用上新版本；重启会断开当前所有会话。'),
+          h('div', { class: 'upd-ready-sub' }, '关掉窗口就会自动升级，也可以现在重启；重启会断开当前所有会话。'),
         ]),
         ...notesBlock(info),
       );
@@ -407,9 +407,18 @@ export function openUpdateDialog(): void {
     if (currentHandle) refreshDialog();
   });
 
-  subtitle.textContent = '正在检查新版本…';
-  stage.append(spinner('正在检查新版本…'));
-  setFooter([closeBtn('关闭')]);
+  // 已经下好（或正在下）：先按记住的状态立刻渲染，别让用户点开就干等一次网络检查；
+  // 后台照常复查，万一线上又发了新版再纠正。
+  // 注意只看下载状态：被「忽略」过的版本 hasUpdate 是 false，但文件确实已经下好了。
+  const cached = lastInfo;
+  const instant = !!(cached && (dl.stage === 'ready' || dl.stage === 'downloading'));
+  if (instant) {
+    showInfo(cached!);
+  } else {
+    subtitle.textContent = '正在检查新版本…';
+    stage.append(spinner('正在检查新版本…'));
+    setFooter([closeBtn('关闭')]);
+  }
 
   void api
     .checkUpdate()

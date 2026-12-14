@@ -1378,6 +1378,23 @@ await shot('ui-25c-update-ready.png');
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
 await sleep(200);
 
+// 已下载完成后再点标题栏：不该先等一次网络检查，面板要立刻显示「立即重启」
+await evaluate(`
+  window.go.main.App.CheckUpdate = () => new Promise((resolve) => setTimeout(() => resolve({
+    current: '0.1.0', latest: '0.2.0', hasUpdate: true, notes: '## 慢检查\\n- 这次检查故意慢 1.2 秒',
+    publishedAt: '2026-12-03 10:00', pageUrl: '', assetUrl: 'https://example.com/emterm.exe',
+    assetName: 'emterm.exe', size: 0, error: '' }), 1200));
+`);
+await evaluate(`document.querySelector('.titlebar .ver')?.click()`);
+await sleep(250);
+report.readyReopenBtns = await evaluate(
+  `[...document.querySelectorAll('.upd-foot .btn')].map(b => b.textContent).join(' | ')`,
+);
+report.readyReopenSpinner = await evaluate(`document.querySelectorAll('.upd-loading').length`);
+await sleep(1400);
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(200);
+
 // 已是最新版本时也要显示当前版本的更新说明
 await evaluate(`
   window.go.main.App.CheckUpdate = async () => ({ current: '0.1.0', latest: '0.1.0', hasUpdate: false,

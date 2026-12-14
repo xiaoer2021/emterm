@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"os"
 
@@ -50,6 +51,8 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 18, G: 20, B: 24, A: 255},
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
+		// 已经下好更新时，用户直接关窗口就升级，不用再找按钮点
+		OnBeforeClose: func(context.Context) bool { return app.beforeClose() },
 		Bind: []interface{}{
 			app,
 		},

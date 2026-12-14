@@ -556,7 +556,46 @@ func (a *App) DownloadUpdate(assetURL string, size int64) (string, error) {
 	dest := filepath.Join(dir, name)
 	part := dest + ".part"
 
-	return a.downloadAlong(assetURL, part, dest, size, updateProxies())
+	saved, err := a.downloadAlong(assetURL, part, dest, size, updateProxies())
+	if err != nil {
+		return "", err
+	}
+	// 记下来：用户不想点「立即重启」，直接关窗口也能升级
+	a.markPendingUpdate(saved)
+	return saved, nil
+}
+
+// markPendingUpdate 记住已下好的更新文件（空串表示没有）。
+func (a *App) markPendingUpdate(path string) {
+	a.updMu.Lock()
+	a.updPath = path
+	a.updMu.Unlock()
+}
+
+// beforeClose 在用户点窗口关闭时由 Wails 调用。
+//
+// 已经下好更新就直接替换并重启（返回 true 拦下这次关闭），
+// 没有更新或正在替换就放行，用户照常关窗口；替换失败也不拦，
+// 保留待应用状态，面板里的「立即重启」还能再试。
+func (a *App) beforeClose() bool {
+	a.updMu.Lock()
+	path, busy := a.updPath, a.updBusy
+	a.updMu.Unlock()
+	if path == "" || busy {
+		return false
+	}
+	a.updMu.Lock()
+	a.updBusy = true
+	a.updMu.Unlock()
+
+	// ApplyUpdate 成功后会自己退出并重启，不需要放行这次关闭
+	if err := a.ApplyUpdate(path); err != nil {
+		a.updMu.Lock()
+		a.updBusy = false
+		a.updMu.Unlock()
+		return false
+	}
+	return true
 }
 
 // downloadAlong 按给定顺序尝试网络路径（代理先，直连兜底），成功就落到 dest。
@@ -991,6 +1030,8 @@ func (a *App) ApplyUpdate(newPath string) error {
 		return fmt.Errorf("无法启动更新程序（可能被安全软件拦截）: %w", err)
 	}
 	_ = cmd.Process.Release()
+	// 已经交给收尾进程了，别让关闭流程再替换一次
+	a.markPendingUpdate("")
 
 	// 让窗口先消失，再退出，给新进程留出等我们的时间
 	go func() {

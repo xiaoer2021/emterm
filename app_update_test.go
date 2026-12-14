@@ -80,6 +80,30 @@ func TestParseVer(t *testing.T) {
 	}
 }
 
+func TestBeforeCloseWithoutPendingUpdate(t *testing.T) {
+	a := &App{}
+	if a.beforeClose() {
+		t.Error("没有待应用的更新时不该拦住关闭窗口")
+	}
+}
+
+// 换不动（文件没了）也要放行关闭，同时保留状态方便面板里再试一次
+func TestBeforeCloseKeepsStateWhenApplyFails(t *testing.T) {
+	a := &App{}
+	a.markPendingUpdate(filepath.Join(t.TempDir(), "not-here.exe"))
+	if a.beforeClose() {
+		t.Error("更新文件不存在时不该拦住关闭窗口")
+	}
+	a.updMu.Lock()
+	defer a.updMu.Unlock()
+	if a.updPath == "" {
+		t.Error("替换失败后应保留待应用路径")
+	}
+	if a.updBusy {
+		t.Error("替换失败后应复位 busy，别卡成永远不升级")
+	}
+}
+
 func TestTagFromReleaseLink(t *testing.T) {
 	cases := map[string]string{
 		"https://github.com/o/r/releases/tag/v0.4.7":       "v0.4.7",

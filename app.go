@@ -16,7 +16,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.4.8"
+const appVersion = "0.4.9"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -44,6 +44,11 @@ type App struct {
 	boot  string
 
 	autoConnect string
+
+	// 下好但还没应用的更新：记下路径，用户直接关窗口也能升级
+	updMu   sync.Mutex
+	updPath string
+	updBusy bool
 
 	mu       sync.Mutex
 	terms    map[string]*termEntry
