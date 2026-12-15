@@ -591,8 +591,13 @@ export class AIPanel {
       } else if (msg.text.startsWith('调用失败：')) {
         content = h('div', { class: 'ai-error' }, msg.text);
       } else {
+        // 旧历史里可能残留后端没清干净的 [[exec: …]] 标记，渲染前再兜一次底
+        const clean = msg.text
+          .replace(/\[\[exec:[\s\S]*?\]\]/g, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
         // 弹窗里复制 / 发送后立刻收起，别挡着终端；侧边栏保持打开
-        content = renderMarkdown(msg.text, {
+        content = renderMarkdown(clean, {
           onSend: (code) => this.opts.sendToTerminal(code),
           onRun: (cmds) => {
             const busy = this.opts.runCommands(cmds, { title: state.title, summary: msg.text });
@@ -843,6 +848,10 @@ export function openAIDialog(opts: AIPanelOptions): void {
   if (dialog) {
     dialog.panel.focus();
     return;
+  }
+  // Ctrl+Space 每次都从空白会话开始；之前的对话仍在侧边栏的会话列表里，不怕找不回
+  if (opts.store.active.messages.length > 0) {
+    opts.store.newSession();
   }
   const overlay = h('div', { class: 'palette-overlay ai-dialog-overlay' });
   let panel: AIPanel;

@@ -335,8 +335,49 @@ function commandBlock(code: string, lines: string[], lang: string, opts: Markdow
   ]);
 }
 
+/* ---------------- 表格 ---------------- */
+
+/** 分隔行：| --- | :---: | ---: |（也允许不写两端的竖线）。 */
+function isTableSep(line: string): boolean {
+  const s = line.trim();
+  if (!s.includes('|')) return false;
+  return /^\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)+\|?$/.test(s);
+}
+
+/** 拆一行表格：去掉首尾竖线后按 | 分格，单元格去除首尾空白。 */
+function splitTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s.split('|').map((c) => c.trim());
+}
+
+function tableEl(header: string[], aligns: string[], rows: string[][]): HTMLElement {
+  const cols = Math.max(header.length, ...rows.map((r) => r.length), 1);
+  const cellAlign = (idx: number): Record<string, string> | undefined => {
+    const a = aligns[idx] ?? '';
+    return a ? { style: `text-align:${a}` } : undefined;
+  };
+  const trHead = h('tr');
+  for (let c = 0; c < cols; c++) {
+    const th = h('th', cellAlign(c), [inline(header[c] ?? '')]);
+    trHead.append(th);
+  }
+  const thead = h('thead', null, [trHead]);
+  const tbody = h('tbody');
+  for (const row of rows) {
+    const tr = h('tr');
+    for (let c = 0; c < cols; c++) {
+      tr.append(h('td', cellAlign(c), [inline(row[c] ?? '')]));
+    }
+    tbody.append(tr);
+  }
+  const wrap = h('div', { class: 'ai-md-table-wrap' }, [h('table', { class: 'ai-md-table' }, [thead, tbody])]);
+  return wrap;
+}
+
 /**
- * 轻量 Markdown 渲染：标题、列表、引用、分隔线、行内格式和 fenced code。
+ * 轻量 Markdown 渲染：标题、列表、引用、分隔线、表格、行内格式和 fenced code。
  * 不引第三方库，也不信任模型输出里的 HTML —— 所有文本先转义再组 DOM。
  */
 export function renderMarkdown(src: string, opts: MarkdownOptions = {}): HTMLElement {
@@ -382,6 +423,29 @@ export function renderMarkdown(src: string, opts: MarkdownOptions = {}): HTMLEle
       flush();
       root.append(h('hr', { class: 'ai-md-hr' }));
       i++;
+      continue;
+    }
+
+    // GFM 表格：表头行 + 分隔行（|---|---|），后面跟若干数据行
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1] ?? '')) {
+      flush();
+      const header = splitTableRow(trimmed);
+      const aligns = splitTableRow(lines[i + 1] ?? '').map((c) => {
+        const left = c.startsWith(':');
+        const right = c.endsWith(':');
+        if (left && right) return 'center';
+        if (right) return 'right';
+        return '';
+      });
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length) {
+        const t = (lines[i] ?? '').trim();
+        if (!t || !t.includes('|')) break;
+        rows.push(splitTableRow(t));
+        i++;
+      }
+      root.append(tableEl(header, aligns, rows));
       continue;
     }
 

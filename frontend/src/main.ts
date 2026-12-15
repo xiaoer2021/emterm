@@ -39,7 +39,7 @@ import { openSessionPalette } from './palette';
 import { openHighlightSettings } from './highlight-dialog';
 import { autoCheckUpdate, onDownloadState, onUpdateState, openUpdateDialog } from './update';
 import { recentHistory, setHistoryScope } from './history';
-import { leastUsedColor, sessionDialog, Sidebar } from './sessions';
+import { leastUsedColor, normalizeColor, sessionDialog, Sidebar } from './sessions';
 import { settingsDialog } from './settings';
 import { b64ToBytes, TermView } from './terminal';
 import { isDarkTheme, themeByName } from './themes';
@@ -1320,6 +1320,7 @@ async function uploadDropped(termId: string, paths: string[]): Promise<void> {
 
 async function reloadSessions(): Promise<void> {
   state.sessions = await api.listSessions();
+  for (const s of state.sessions) s.color = normalizeColor(s.color);
   sidebar.setSessions(state.sessions);
   for (const tab of state.tabs) {
     const s = state.sessions.find((x) => x.id === tab.sessionId);
@@ -1698,6 +1699,7 @@ async function boot(): Promise<void> {
   applyTheme(state.settings.theme);
   applyChrome();
   state.sessions = await api.listSessions();
+  for (const s of state.sessions) s.color = normalizeColor(s.color);
 
   buildLayout();
   sidebar.setSessions(state.sessions);

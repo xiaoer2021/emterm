@@ -370,6 +370,25 @@ func TestExecMarkerParsing(t *testing.T) {
 	}
 }
 
+// 命令里带正则字符类（[0-9a-fA-F]）时，里面的单个 ] 不能把标记提前截断；
+// 之前就是这里失配，导致 [[exec: …]] 原样显示在回复里。
+func TestExecMarkerWithRegexBrackets(t *testing.T) {
+	cmd := `journalctl -u sshd --since "2 days ago" --no-pager | grep "Failed password" | sed -E 's/.*from ([0-9a-fA-F.]+) port\1/\1/' | sort | uniq -c | sort -rn | head -15`
+	s := "下面统计失败来源：\n\n[[exec: " + cmd + "]]\n"
+	cmds := parseExecMarkers(s)
+	if len(cmds) != 1 || cmds[0] != cmd {
+		t.Fatalf("cmd 解析错误: %#v", cmds)
+	}
+	if got := stripExecMarkers(s); strings.Contains(got, "[[exec:") || strings.Contains(got, "journalctl") {
+		t.Fatalf("标记未清除: %q", got)
+	}
+	// 写坏的标记（没有结尾 ]]）也别把命令留在正文里
+	broken := "结论如下\n[[exec: rm -rf /tmp/x\n后面没有标记了"
+	if got := stripExecMarkers(broken); strings.Contains(got, "[[exec:") || strings.Contains(got, "rm -rf") {
+		t.Fatalf("坏标记未清除: %q", got)
+	}
+}
+
 func TestTrimExecOutput(t *testing.T) {
 	if got := trimExecOutput("a\r\nb\x00c"); got != "a\nbc" {
 		t.Fatalf("unexpected trim: %q", got)

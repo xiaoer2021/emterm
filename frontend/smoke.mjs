@@ -249,6 +249,13 @@ const MOCK = `
         '',
         '装好后用 \`docker --version\` 验证。测试配一个 compose 文件：',
         '',
+        '| 配置项 | 值 | 含义 |',
+        '| --- | --- | --- |',
+        '| PermitRootLogin | yes | 允许 root 直接登录 |',
+        '| PasswordAuthentication | no | 禁用密码登录 |',
+        '',
+        '[[exec: journalctl -u sshd | sed -E \\'s/.*from ([0-9a-fA-F.]+) port\\\\1/\\\\1/\\' | head -5]]',
+        '',
         '\`\`\`yaml',
         'services:',
         '  web:',
@@ -787,6 +794,24 @@ report.aiScriptBlock = await evaluate(`(() => {
     + ' btns=' + [...b.querySelectorAll('.ai-code-bar .btn')].map(x => x.textContent).join(',')
     + ' tag=' + (b.querySelector('.ai-code-count')?.textContent || '');
 })()`);
+// markdown 表格：真正渲染成 table，而不是一排 | 竖线
+report.aiTable = await evaluate(`(() => {
+  const t = document.querySelector('.ai-dialog .ai-md-table');
+  if (!t) return 'none';
+  return 'cols=' + t.querySelectorAll('thead th').length
+    + ' rows=' + t.querySelectorAll('tbody tr').length
+    + ' head=' + [...t.querySelectorAll('thead th')].map(x => x.textContent).join('/')
+    + ' cell=' + (t.querySelector('tbody tr td')?.textContent || '');
+})()`);
+// 回复里残留的 [[exec: …]]（含正则字符类）不能露给用户
+report.aiExecLeak = await evaluate(`!!(document.querySelector('.ai-dialog .ai-log')?.textContent || '').includes('[[exec:')`);
+// 文字能选中复制：AI 回复和自己发的问题都要 user-select:text
+report.aiSelectable = await evaluate(`(() => {
+  const r = document.querySelector('.ai-dialog .ai-bubble.ai .ai-md-p');
+  const u = document.querySelector('.ai-dialog .ai-bubble.user .ai-user-text');
+  if (!r || !u) return 'none';
+  return 'ai=' + getComputedStyle(r).userSelect + ' user=' + getComputedStyle(u).userSelect;
+})()`);
 // AI 实际执行过的只读命令：默认收起、一条已执行、一条被拒绝
 report.aiExecRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec').length`);
 report.aiExecBadges = await evaluate(
@@ -876,9 +901,16 @@ report.aiRunStopped = await evaluate(`document.querySelector('.run-bar-text')?.t
 await sleep(1600);
 report.aiRunStopWrites = await evaluate(`(window.__writes || []).length - ${writesAtStop}`);
 
-// 单条「运行命令」：只跑这一条
+// Ctrl+Space 每次都是全新会话：重新发一次问题再测单条「运行命令」
+const aiSessBeforeReopen = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
 await sleep(400);
+report.aiReopenFresh = await evaluate(
+  `'rows=' + document.querySelectorAll('.ai-dialog .ai-code-line').length`
+  + ` + ' sess=' + (document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length - ${aiSessBeforeReopen})`,
+);
+await evaluate(`(() => { const i = document.querySelector('.ai-dialog .ai-input'); i.value = '帮我装 docker'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+await sleep(700);
 const writesBeforeOne = await evaluate(`(window.__writes || []).length`);
 await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.textContent === '运行命令')[1]?.click()`);
 await sleep(350);
@@ -902,10 +934,12 @@ await sleep(350);
 report.aiSidebarKept = await evaluate(
   `document.querySelectorAll('.ai-pane:not(.dialog-mode)').length + '|' + document.querySelectorAll('.ai-dialog-overlay').length`,
 );
-// 弹窗里点「复制」同样自动关闭
+// 弹窗里点「复制」同样自动关闭；再按 Ctrl+Space 又是空白新会话，得重新问一次
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
 await sleep(350);
 report.aiDialogReopenRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line').length`);
+await evaluate(`(() => { const i = document.querySelector('.ai-dialog .ai-input'); i.value = '帮我装 docker'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+await sleep(700);
 await evaluate(
   `[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.closest('.ai-code-line')).find(b => b.title.startsWith('复制'))?.click()`,
 );
@@ -1265,6 +1299,17 @@ report.editModal = await evaluate(`document.querySelectorAll('.session-form').le
 report.ruleRows = await evaluate(`document.querySelectorAll('.fwd-row').length`);
 report.swatches = await evaluate(`document.querySelectorAll('.swatch').length`);
 report.autoSwatch = await evaluate(`document.querySelectorAll('.swatch.auto').length`);
+// 标记颜色不再出现容易被当成报错/警告的绿/黄/红，旧会话存下的也会被换成中性色
+report.swatchSemantic = await evaluate(`(() => {
+  const bad = ['rgb(127, 216, 143)', 'rgb(230, 192, 123)', 'rgb(240, 113, 120)'];
+  const all = [...document.querySelectorAll('.swatch')].map(e => getComputedStyle(e).backgroundColor);
+  return 'bad=' + all.filter(c => bad.includes(c)).length
+    + ' colors=' + all.filter(c => !c.includes('0, 0, 0')).length;
+})()`);
+report.legacyDots = await evaluate(`(() => {
+  const bad = ['rgb(127, 216, 143)', 'rgb(230, 192, 123)', 'rgb(240, 113, 120)'];
+  return [...document.querySelectorAll('.session-item .dot')].filter(e => bad.includes(getComputedStyle(e).backgroundColor)).length;
+})()`);
 // 分组输入：聚焦后应列出已有分组，而不是浏览器原生的大白框
 await evaluate(
   `(() => { const i = document.querySelector('.combo input'); i.focus(); i.value = '生产'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`,

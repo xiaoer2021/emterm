@@ -397,7 +397,9 @@ func (a *App) AiTest() (string, error) {
 /* ---------------- 只读命令执行 ---------------- */
 
 // execPattern 提取模型请求执行的命令：[[exec: 命令]]
-var execPattern = regexp.MustCompile(`\[\[exec:\s*([^\]\r\n]+?)\s*\]\]`)
+// 命令里经常自带正则字符类（如 sed 's/.*from ([0-9a-fA-F.]+)/…'），
+// 里面会有单个 ]；所以不能用 [^\]] 排除右括号，只能非贪婪地找结尾的 ]]。
+var execPattern = regexp.MustCompile(`(?s)\[\[exec:\s*(.+?)\]\]`)
 
 func parseExecMarkers(s string) []string {
 	var out []string
@@ -411,6 +413,19 @@ func parseExecMarkers(s string) []string {
 
 func stripExecMarkers(s string) string {
 	s = execPattern.ReplaceAllString(s, "")
+	// 模型偶尔把标记写坏（少了结尾的 ]]）：含标记的行只保留标记前的正文，别把命令糊进回复
+	lines := strings.Split(s, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if i := strings.Index(ln, "[[exec:"); i >= 0 {
+			ln = strings.TrimRight(ln[:i], " \t")
+			if strings.TrimSpace(ln) == "" {
+				continue
+			}
+		}
+		kept = append(kept, ln)
+	}
+	s = strings.Join(kept, "\n")
 	// 标记单独占一行时会留下空行，压一下
 	for strings.Contains(s, "\n\n\n") {
 		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")

@@ -194,7 +194,22 @@ export class Sidebar {
 
 /* ---------------- session editor ---------------- */
 
-export const COLORS = ['#5b9dff', '#7fd88f', '#e6c07b', '#f07178', '#c792ea', '#5fd7d7', '#8b93a7'];
+// 标记颜色只用于区分会话，故意不用绿/黄/红：那三个颜色容易被当成「正常/警告/报错」
+export const COLORS = ['#5b9dff', '#c792ea', '#5fd7d7', '#f78fb3', '#8b93a7', '#94a3ff'];
+
+// 旧版本存下来的绿/黄/红映射到新配色：绿→青、黄→紫、红→粉
+const LEGACY_COLORS: Record<string, string> = {
+  '#7fd88f': '#5fd7d7',
+  '#e6c07b': '#c792ea',
+  '#f07178': '#f78fb3',
+};
+
+/** 把旧版本存下的语义色（绿/黄/红）换成语义中性的颜色 */
+export function normalizeColor(color?: string): string {
+  if (!color) return '';
+  const hit = LEGACY_COLORS[color.trim().toLowerCase()];
+  return hit ?? color;
+}
 
 /** 挑一个当前用得最少的颜色（用于新建会话时的自动配色）；exclude 是不想再选中的颜色 */
 export function leastUsedColor(used: string[], exclude = ''): string {
@@ -388,7 +403,9 @@ export function sessionDialog(
       hasKeyPass ? h('label', { class: 'chk' }, [showKeyPassChk, h('span', null, '显示')]) : null,
     ]);
 
-    let colorValue = existing?.color ?? (opts?.autoColor ? '' : COLORS[0]);
+    let colorValue = existing?.color
+      ? normalizeColor(existing.color)
+      : (opts?.autoColor ? '' : COLORS[0]);
     if (colorValue && !COLORS.includes(colorValue)) COLORS.push(colorValue);
     const swatches = h('div', { class: 'swatches' });
     const paintSwatches = (): void => {
