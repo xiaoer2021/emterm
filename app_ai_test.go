@@ -75,7 +75,7 @@ func TestAiChatWithOpenAICompatibleServer(t *testing.T) {
 	st := aiTestStore(t, srv.URL+"/v1")
 
 	app := &App{store: st}
-	reply, err := app.AiChat("term-1", "看下磁盘", "远程当前目录：/opt", false)
+	reply, err := app.AiChat("term-1", "看下磁盘", "远程当前目录：/opt", false, nil)
 	if err != nil {
 		t.Fatalf("AiChat: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestAiChatExecutesReadOnlyAndFeedsBack(t *testing.T) {
 		return "notAfter=Mar  1 00:00:00 2026 GMT\n", nil
 	}
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "看下证书是否到期", "")
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "看下证书是否到期", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestAiChatWriteNeedsApproval(t *testing.T) {
 		return "", nil
 	}
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "重启 nginx", "")
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "重启 nginx", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestAiChatApprovedWriteExecutes(t *testing.T) {
 	defer func() { aiAskExecHook = nil }()
 
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "帮我建个测试文件", "")
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "帮我建个测试文件", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestAiChatDeniedWriteSkips(t *testing.T) {
 	defer func() { aiAskExecHook = nil }()
 
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "删掉测试文件", "")
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "删掉测试文件", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -424,5 +424,33 @@ func TestChatEndpointNormalization(t *testing.T) {
 		if got := modelsEndpoint(in); got != want {
 			t.Errorf("modelsEndpoint(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// 同一段会话里的追问要把之前的问答带给模型，否则「具体的日志呢」这种问题接不上
+func TestAiChatSendsHistory(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{"密码登录 4 次，全部来自 192.168.60.200。"}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	app := &App{store: st}
+	history := []AIHistoryTurn{
+		{Role: "user", Content: "分析最近2天ssh日志"},
+		{Role: "assistant", Content: "失败登录 TOP 如下"},
+	}
+	if _, err := app.AiChat("term-1", "具体的登录和失败日志呢？", "", false, history); err != nil {
+		t.Fatalf("AiChat: %v", err)
+	}
+	msgs := seen[0].Messages
+	if len(msgs) != 4 {
+		t.Fatalf("expect system + 2 history + user, got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[1].Role != "user" || msgs[1].Content != "分析最近2天ssh日志" {
+		t.Errorf("history[0] = %+v", msgs[1])
+	}
+	if msgs[2].Role != "assistant" || msgs[2].Content != "失败登录 TOP 如下" {
+		t.Errorf("history[1] = %+v", msgs[2])
+	}
+	if !strings.Contains(msgs[3].Content, "具体的登录和失败日志呢？") {
+		t.Errorf("user prompt missing: %q", msgs[3].Content)
 	}
 }

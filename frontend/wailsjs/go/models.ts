@@ -18,6 +18,20 @@ export namespace main {
 	        this.denied = source["denied"];
 	    }
 	}
+	export class AIHistoryTurn {
+	    role: string;
+	    content: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AIHistoryTurn(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.role = source["role"];
+	        this.content = source["content"];
+	    }
+	}
 	export class AIReply {
 	    content: string;
 	    execs: AIExec[];

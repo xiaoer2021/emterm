@@ -45,6 +45,12 @@ type aiChatResponse struct {
 	} `json:"error"`
 }
 
+// AIHistoryTurn 是同一段会话里之前的一问一答，让 AI 能接住上下文（「具体日志呢」这类追问）。
+type AIHistoryTurn struct {
+	Role    string `json:"role"` // user / assistant
+	Content string `json:"content"`
+}
+
 // AIExec 是 AI 请求执行过的一条命令及其结果。
 type AIExec struct {
 	Cmd    string `json:"cmd"`
@@ -259,7 +265,8 @@ type aiExecFunc func(cmd string, timeout time.Duration) (string, error)
 
 // AiChat 和模型对话；allowExec 为真时，模型可以用 [[exec: 命令]] 请求执行只读命令，
 // 后端在 termID 对应的 SSH 会话里跑，把真实输出喂回去，最多 4 轮。
-func (a *App) AiChat(termID, prompt, context string, allowExec bool) (AIReply, error) {
+// history 是同一段会话里之前的问答（最近的若干轮），让追问能接上上文。
+func (a *App) AiChat(termID, prompt, context string, allowExec bool, history []AIHistoryTurn) (AIReply, error) {
 	endpoint, model, key, err := a.aiSettings()
 	if err != nil {
 		return AIReply{}, err
@@ -272,11 +279,11 @@ func (a *App) AiChat(termID, prompt, context string, allowExec bool) (AIReply, e
 			run = client.ExecTimeout
 		}
 	}
-	return a.aiChatRun(termID, endpoint, model, key, run, prompt, context)
+	return a.aiChatRun(termID, endpoint, model, key, run, prompt, context, history)
 }
 
 // aiChatRun 是 AiChat 的主体：run 为 nil 表示本次不允许执行任何命令。
-func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, prompt, context string) (AIReply, error) {
+func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, prompt, context string, history []AIHistoryTurn) (AIReply, error) {
 	allowExec := run != nil
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -290,10 +297,27 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, pro
 		userText = "（没有拿到终端上下文）\n\n" + userText
 	}
 
-	msgs := []aiMessage{
-		{Role: "system", Content: aiSystemPrompt(allowExec)},
-		{Role: "user", Content: userText},
+	msgs := []aiMessage{{Role: "system", Content: aiSystemPrompt(allowExec)}}
+	// 同一段会话的最近几轮，太长就裁掉最旧的、单条太长也截断，别把请求撑爆
+	const maxHistoryTurns, maxHistoryChars = 12, 6000
+	if len(history) > maxHistoryTurns {
+		history = history[len(history)-maxHistoryTurns:]
 	}
+	for _, h := range history {
+		content := strings.TrimSpace(h.Content)
+		if content == "" {
+			continue
+		}
+		role := "user"
+		if strings.EqualFold(strings.TrimSpace(h.Role), "assistant") {
+			role = "assistant"
+		}
+		if r := []rune(content); len(r) > maxHistoryChars {
+			content = string(r[:maxHistoryChars]) + "…"
+		}
+		msgs = append(msgs, aiMessage{Role: role, Content: content})
+	}
+	msgs = append(msgs, aiMessage{Role: "user", Content: userText})
 	var execs []AIExec
 	const maxRounds = 4
 

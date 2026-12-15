@@ -586,8 +586,11 @@ export class AIPanel {
       let content: HTMLElement;
       if (msg.role === 'user') {
         content = h('div', { class: 'ai-user-text' }, msg.text);
-      } else if (msg.text.startsWith('AI 正在思考')) {
-        content = h('div', { class: 'ai-waiting' }, msg.text);
+      } else if (msg.text.startsWith('AI 正在思考') || msg.text.startsWith('AI 想执行')) {
+        content = h('div', { class: 'ai-waiting' }, [
+          h('span', { class: 'ai-spinner', 'aria-hidden': 'true' }),
+          h('span', { class: 'ai-waiting-text' }, msg.text),
+        ]);
       } else if (msg.text.startsWith('调用失败：')) {
         content = h('div', { class: 'ai-error' }, msg.text);
       } else {
@@ -642,6 +645,15 @@ export class AIPanel {
       return;
     }
     const context = this.opts.dialogMode || this.withContext.checked ? this.opts.context() : '';
+    // 同一段会话里的最近几轮问答带给后端，追问才接得上上文（新会话自然就是空的）
+    const history = state.messages
+      .filter((m) =>
+        !m.text.startsWith('AI 正在思考')
+        && !m.text.startsWith('AI 想执行')
+        && !m.text.startsWith('调用失败：'),
+      )
+      .slice(-12)
+      .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
     state.pushHistory(prompt);
     this.historyAt = state.promptHistory.length;
     this.input.value = '';
@@ -653,7 +665,7 @@ export class AIPanel {
     state.notify();
 
     try {
-      const reply = await api.aiChat(this.opts.termId, prompt, context, this.allowExec.checked);
+      const reply = await api.aiChat(this.opts.termId, prompt, context, this.allowExec.checked, history);
       state.setLast(reply.content, reply.execs);
     } catch (e) {
       state.setLast(`调用失败：${String(e)}`);

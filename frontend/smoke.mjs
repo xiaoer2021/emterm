@@ -233,7 +233,10 @@ const MOCK = `
     GetSettings: async () => SETTINGS, SaveSettings: async () => {},
     // AI 回复：一个多命令 shell 块（应拆成逐条可运行）+ 一个 yaml 块（整段填入）
     // + 一个带 shebang/函数的脚本块（不能拆行），外加两条只读执行记录
-    AiChat: async () => ({
+    AiChat: async (termId, prompt, context, allowExec, history) => {
+      (window.__aiCalls = window.__aiCalls || []).push({ prompt, allowExec, history });
+      await new Promise((r) => setTimeout(r, 250));
+      return ({
       content: [
         '安装 Docker 分三步，逐条执行：',
         '',
@@ -279,7 +282,8 @@ const MOCK = `
           output: 'notAfter=Mar  1 00:00:00 2026 GMT', err: '', denied: '' },
         { cmd: 'systemctl restart nginx', output: '', err: '', denied: 'systemctl 只允许查看状态（重启/停止/启用等请手动执行）' },
       ],
-    }),
+      });
+    },
     AiTest: async () => '连接正常',
     AiModels: async () => ['gpt-4o-mini', 'deepseek-chat'],
     AiConfirm: async (id, allow) => { (window.__aiConfirmCalls = window.__aiConfirmCalls || []).push(id + ':' + allow); },
@@ -866,11 +870,12 @@ report.aiPermRisks = await evaluate(
   `[...document.querySelectorAll('.overlay .cmd-perm-risk')].map(e => (e.className.split(' ').pop() || '') + ':' + e.textContent).join(' | ')`,
 );
 report.aiPermFoot = await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].map(b => b.textContent).join(' | ')`);
+report.aiPermCountdown = await evaluate(`(() => { const b = [...document.querySelectorAll('.overlay .modal-foot .btn')].find(x => x.textContent.startsWith('取消')); return b ? /取消（\\d+s）/.test(b.textContent) : false; })()`);
 report.aiPermNote = await evaluate(`document.querySelector('.overlay .cmd-perm-note')?.textContent || ''`);
 await shot('ui-11e-ai-permission.png');
 
 // 取消：一条都不执行，AI 弹窗留在原地
-await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent === '取消')?.click()`);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.click()`);
 await sleep(300);
 report.aiPermCancel = await evaluate(
   `'perm=' + document.querySelectorAll('.overlay .cmd-perm').length`
@@ -968,9 +973,31 @@ await evaluate(
   + ` summary: '', cmds: ['rm -f /opt/test.txt'] })`,
 );
 await sleep(350);
-await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent === '取消')?.click()`);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.click()`);
 await sleep(350);
 report.aiConfirmDenied = await evaluate(`(window.__aiConfirmCalls || []).join(',')`);
+
+// 思考中的转圈动画 + 同一段会话里的追问会带上之前的问答
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
+await sleep(350);
+await evaluate(`(() => { const i = document.querySelector('.ai-dialog .ai-input'); i.value = '第一问'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+await sleep(120);
+report.aiWaitingSpinner = await evaluate(`(() => {
+  const w = document.querySelector('.ai-dialog .ai-waiting');
+  if (!w) return 'none';
+  return 'spinner=' + w.querySelectorAll('.ai-spinner').length + ' text=' + (w.querySelector('.ai-waiting-text')?.textContent || '');
+})()`);
+await sleep(600);
+await evaluate(`(() => { const i = document.querySelector('.ai-dialog .ai-input'); i.value = '第二问'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+await sleep(650);
+report.aiHistorySent = await evaluate(`(() => {
+  const calls = window.__aiCalls || [];
+  const c = calls[calls.length - 1];
+  const h = c?.history || [];
+  return 'role=' + (h[0]?.role || '') + ' first=' + (h[0]?.content || '') + ' n=' + h.length;
+})()`);
+await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+await sleep(200);
 
 // tools panel (opened by default)
 await sleep(400);

@@ -85,6 +85,12 @@ export interface AIExec {
   denied: string;
 }
 
+/** 同一段会话里之前的一问一答，让 AI 接得上上下文。 */
+export interface AIHistoryTurn {
+  role: string;
+  content: string;
+}
+
 /** AI 的最终回答 + 它实际看过的命令输出。 */
 export interface AIReply {
   content: string;
@@ -668,9 +674,9 @@ export const api = {
     app().DownloadUpdate(assetUrl, size) as Promise<string>,
   applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
 
-  /** allowExec 为真时 AI 可以请求执行命令；写操作会先弹授权框。 */
-  aiChat: (termId: string, prompt: string, context: string, allowExec: boolean) =>
-    app().AiChat(termId, prompt, context, allowExec) as Promise<AIReply>,
+  /** allowExec 为真时 AI 可以请求执行命令；写操作会先弹授权框。history 是同一段会话里的最近问答。 */
+  aiChat: (termId: string, prompt: string, context: string, allowExec: boolean, history: AIHistoryTurn[] = []) =>
+    app().AiChat(termId, prompt, context, allowExec, history as never) as Promise<AIReply>,
   /** 回给后端：AI 请求的写操作是否放行 */
   aiConfirm: (id: string, allow: boolean) => app().AiConfirm(id, allow) as Promise<void>,
   aiTest: () => app().AiTest() as Promise<string>,

@@ -121,18 +121,33 @@ export function askRunPermission(req: RunRequest & { commands: string[] }): Prom
     ]),
     h('div', { class: 'cmd-perm-note' },
       '同意后命令会逐条写进当前终端并回车执行，输出照常显示在终端里；'
-      + '运行中可以点终端右下角的「停止」中断后续命令。'),
+      + '运行中可以点终端右下角的「停止」中断后续命令。'
+      + '超过 30 秒没有选择会自动拒绝，不会执行任何命令。'),
   ]);
 
   return new Promise((resolve) => {
     let done = false;
+    let timer = 0;
     const finish = (v: boolean): void => {
       if (done) return;
       done = true;
+      if (timer) window.clearInterval(timer);
       handle.close();
       resolve(v);
     };
-    const cancel = h('button', { class: 'btn', onclick: () => finish(false) }, '取消');
+    let left = 30;
+    const cancel = h('button', { class: 'btn', onclick: () => finish(false) }, '取消（30s）');
+    const tick = (): void => {
+      cancel.textContent = `取消（${left}s）`;
+    };
+    timer = window.setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        finish(false);
+        return;
+      }
+      tick();
+    }, 1000);
     const ok = h('button', {
       class: `btn ${danger ? 'danger' : 'primary'}`,
       onclick: () => finish(true),
