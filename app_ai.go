@@ -59,7 +59,7 @@ type AITodo struct {
 	Text   string `json:"text"`
 }
 
-// AITodoEvent 通过 ai:todo 事件推给前端，实时更新右侧 Todo 面板。
+// AITodoEvent 通过 ai:todo 事件推给前端，实时更新 AI 输入框上方的悬浮 Todo 列表。
 type AITodoEvent struct {
 	TermID string   `json:"termId"`
 	Todos  []AITodo `json:"todos"`
@@ -2001,6 +2001,12 @@ func guardContainer(name string) func(args []string) string {
 				return name + " 需要子命令"
 			}
 			sub = args[1]
+		}
+		if sub == "system" {
+			if len(args) >= 2 && inList(args[1], "df", "info", "events") {
+				return ""
+			}
+			return name + " system 只允许查看 df/info/events"
 		}
 		if !inList(sub, "ps", "ls", "list", "images", "logs", "inspect", "version",
 			"info", "top", "port", "df", "du", "events", "diff", "history", "stats") {

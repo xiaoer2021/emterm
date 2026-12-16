@@ -20,6 +20,7 @@ import {
   isAIDialogOpen,
   openAIDialog,
   openAIConfig,
+  setAIDialogTodos,
   AIPanel,
   type AIPanelOptions,
   type AISessionInfo,
@@ -66,7 +67,7 @@ interface Tab {
   aiStore: AIStore | null;
   /** shell 上报的远程当前目录，拖文件进来就传这里；空 = 用主目录 */
   cwd: string;
-  /** AI 最近一次归纳的 Todo（右侧 Todo 面板） */
+  /** AI 最近一次归纳的 Todo（输入框上方悬浮列表） */
   todos: AITodo[];
 }
 
@@ -221,7 +222,7 @@ function buildLayout(): void {
   const winBtn = (cls: string, title: string, icon: SVGElement, fn: () => void): HTMLElement =>
     h('button', { class: `win-btn ${cls}`, title, style: '--wails-draggable: no-drag', onclick: fn }, [icon]);
 
-  const titlebar = h('header', { class: 'titlebar', style: '--wails-draggable: no-drag' }, [
+  const titlebar = h('header', { class: 'titlebar', style: '--wails-draggable: drag' }, [
     h('div', { class: 'brand' }, [
       brandMark,
       h('span', { class: 'brand-name' }, 'EmTerm'),
@@ -248,32 +249,6 @@ function buildLayout(): void {
   titlebar.addEventListener('dblclick', (e) => {
     if ((e.target as HTMLElement).closest('.win-controls')) return;
     window.runtime.WindowToggleMaximise?.();
-  });
-  // 自己处理标题栏拖动：窗口最大化时由后端先恢复成正常大小再拖动
-  let titleDragAt: { x: number; y: number } | null = null;
-  titlebar.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || e.detail !== 1) {
-      titleDragAt = null;
-      return;
-    }
-    if ((e.target as HTMLElement).closest('.win-controls, .ver, button, a, input, select')) {
-      titleDragAt = null;
-      return;
-    }
-    titleDragAt = { x: e.screenX, y: e.screenY };
-  });
-  window.addEventListener('mousemove', (e) => {
-    if (!titleDragAt) return;
-    if ((e.buttons & 1) === 0) {
-      titleDragAt = null;
-      return;
-    }
-    if (Math.abs(e.screenX - titleDragAt.x) + Math.abs(e.screenY - titleDragAt.y) < 4) return;
-    titleDragAt = null;
-    void api.startWindowDrag();
-  });
-  window.addEventListener('mouseup', () => {
-    titleDragAt = null;
   });
 
   const sidebarEl = h('aside', { class: 'sidebar' });
@@ -1020,11 +995,13 @@ function aiOptions(tab: Tab): AIPanelOptions {
     },
     context: () => collectAIContext(tab),
     session: () => aiSessionInfo(tab),
+    initialTodos: tab.todos ?? [],
     onTodos: (todos) => {
       const tb = t(tab.termId);
       if (!tb) return;
       tb.todos = todos;
-      tb.tools?.setTodos(todos);
+      tb.ai?.setTodos(todos);
+      setAIDialogTodos(todos);
     },
     sendToTerminal: (text) => tab.view?.insertText(text),
     runCommands: async (cmds, meta) => {
@@ -1053,7 +1030,10 @@ function aiOptions(tab: Tab): AIPanelOptions {
 }
 
 function ensureAI(tab: Tab): AIPanel {
-  if (!tab.ai) tab.ai = new AIPanel(aiOptions(tab));
+  if (!tab.ai) {
+    tab.ai = new AIPanel(aiOptions(tab));
+    tab.ai.setTodos(tab.todos ?? []);
+  }
   return tab.ai;
 }
 
@@ -1073,7 +1053,6 @@ function showToolsFor(tab: Tab): void {
       () => toggleTools(false),
       tab.ai ?? undefined,
     );
-    tab.tools.setTodos(tab.todos ?? []);
     ui.toolsHost!.append(tab.tools.el);
   }
   tab.tools.el.classList.remove('hidden');
@@ -1830,7 +1809,8 @@ async function boot(): Promise<void> {
     if (!tab) return;
     const todos = Array.isArray(p.todos) ? p.todos : [];
     tab.todos = todos;
-    tab.tools?.setTodos(todos);
+    tab.ai?.setTodos(todos);
+    setAIDialogTodos(todos);
   });
 
   onEvent<TermExitEvent>('term:exit', (p) => {

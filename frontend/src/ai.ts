@@ -224,8 +224,10 @@ export interface AIPanelOptions {
   sendToTerminal: (text: string) => void;
   /** 运行命令：先弹权限确认，同意后逐条写进终端执行；返回是否真的开始运行 */
   runCommands: (cmds: string[], meta: { title: string; summary: string }) => Promise<boolean>;
-  /** AI 归纳出 Todo 时通知（右侧 Todo 面板实时更新） */
+  /** AI 归纳出 Todo 时通知（同步到会话状态与其他 AI 面板） */
   onTodos?: (todos: AITodo[]) => void;
+  /** 面板创建时的初始 Todo（切换会话或重新打开弹窗时沿用） */
+  initialTodos?: AITodo[];
   toast: (message: string, kind?: 'info' | 'ok' | 'error') => void;
   openConfig: () => void;
   onClose?: () => void;
@@ -388,6 +390,12 @@ export class AIPanel {
   private unsubChat: () => void;
   private activeChatID = '';
   private historyAt = 0;
+  private todos: AITodo[] = [];
+  private todoOpen = false;
+  private todoFloat: HTMLElement;
+  private todoHead: HTMLButtonElement;
+  private todoSummary: HTMLElement;
+  private todoList: HTMLElement;
 
   constructor(opts: AIPanelOptions) {
     this.opts = opts;
@@ -445,6 +453,26 @@ export class AIPanel {
       }),
       h('span', { class: 'ai-stop-icon', 'aria-hidden': 'true' }),
     ]) as HTMLButtonElement;
+
+    // 输入框上方的悬浮 Todo：默认收起只显示进度摘要，点开看完整步骤
+    this.todoSummary = h('span', { class: 'todo-summary' });
+    this.todoHead = h('button', {
+      class: 'ai-todo-head',
+      type: 'button',
+      title: '展开 Todo 列表',
+      'aria-expanded': 'false',
+      onclick: () => this.toggleTodo(),
+    }, [
+      h('span', {
+        class: 'ai-todo-caret',
+        'aria-hidden': 'true',
+        html: '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg>',
+      }),
+      h('span', { class: 'ai-todo-label' }, 'Todo'),
+      this.todoSummary,
+    ]) as HTMLButtonElement;
+    this.todoList = h('div', { class: 'todo-list ai-todo-list' });
+    this.todoFloat = h('div', { class: 'ai-todo-float', hidden: true }, [this.todoHead, this.todoList]);
 
     // 输入框上方那一条「当前会话」：备注 + IP，像悬浮工具栏一样贴着输入框
     this.targetName = h('span', { class: 'ai-target-name' });
@@ -504,9 +532,12 @@ export class AIPanel {
     }
     children.push(
       this.targetEl,
-      h('div', { class: 'ai-query' }, [
-        h('div', { class: 'ai-input-wrap' }, [this.input, this.sendBtn]),
-        h('div', { class: 'ai-query-bar' }, bar),
+      h('div', { class: 'ai-compose' }, [
+        this.todoFloat,
+        h('div', { class: 'ai-query' }, [
+          h('div', { class: 'ai-input-wrap' }, [this.input, this.sendBtn]),
+          h('div', { class: 'ai-query-bar' }, bar),
+        ]),
       ]),
       this.logWrap,
       this.historyView,
@@ -519,7 +550,68 @@ export class AIPanel {
     this.historyAt = opts.store.active.promptHistory.length;
     this.bindExecEvents();
     this.refreshModels();
+    this.setTodos(opts.initialTodos ?? []);
     this.render();
+  }
+
+  /** 更新 AI 归纳的 Todo：悬浮列表默认收起只显示进度，点开显示全部步骤。 */
+  setTodos(todos: AITodo[]): void {
+    this.todos = Array.isArray(todos) ? todos.slice() : [];
+    if (!this.todos.length) this.todoOpen = false;
+    this.renderTodos();
+  }
+
+  private toggleTodo(): void {
+    if (!this.todos.length) return;
+    this.todoOpen = !this.todoOpen;
+    this.applyTodoOpen();
+  }
+
+  private applyTodoOpen(): void {
+    this.todoFloat.classList.toggle('open', this.todoOpen);
+    this.todoFloat.dataset.open = this.todoOpen ? 'true' : 'false';
+    this.todoHead.setAttribute('aria-expanded', this.todoOpen ? 'true' : 'false');
+    this.todoHead.title = this.todoOpen ? '收起 Todo 列表' : '展开 Todo 列表';
+  }
+
+  private renderTodos(): void {
+    clear(this.todoList);
+    const todos = this.todos;
+    if (!todos.length) {
+      this.todoFloat.hidden = true;
+      this.todoSummary.textContent = '';
+      this.todoSummary.title = '';
+      this.applyTodoOpen();
+      return;
+    }
+    this.todoFloat.hidden = false;
+    const counts = { done: 0, failed: 0, doing: 0, pending: 0 } as Record<string, number>;
+    const statusOf = (t: AITodo): string => (['done', 'failed', 'doing'].includes(t.status) ? t.status : 'pending');
+    for (const t of todos) {
+      const st = statusOf(t);
+      counts[st] = (counts[st] ?? 0) + 1;
+    }
+    const parts = [`${counts.done}/${todos.length} 完成`];
+    if (counts.doing) parts.push(`进行中 ${counts.doing}`);
+    if (counts.pending) parts.push(`待处理 ${counts.pending}`);
+    if (counts.failed) parts.push(`失败 ${counts.failed}`);
+    const summary = parts.join(' · ');
+    this.todoSummary.textContent = summary;
+    this.todoSummary.title = summary;
+    const icons: Record<string, string> = { pending: '○', doing: '◐', done: '✓', failed: '✕' };
+    const labels: Record<string, string> = { pending: '待处理', doing: '进行中', done: '成功', failed: '失败' };
+    todos.forEach((t, i) => {
+      const st = statusOf(t);
+      this.todoList.append(h('div', { class: `todo-row ${st}`, 'data-status': st }, [
+        h('span', { class: 'todo-step' }, String(i + 1)),
+        h('span', { class: 'todo-icon' }, icons[st] ?? '○'),
+        h('div', { class: 'todo-main' }, [
+          h('div', { class: 'todo-text' }, t.text),
+          h('div', { class: 'todo-state' }, labels[st] ?? st),
+        ]),
+      ]));
+    });
+    this.applyTodoOpen();
   }
 
   /** 后端每执行一条只读命令就发 ai:exec，把「正在思考」改成「正在执行 xxx」。 */
@@ -967,6 +1059,7 @@ export class AIPanel {
       const reply = await api.aiChat(this.opts.termId, prompt, context, this.permission, history);
       state.setLast(reply.content, reply.execs);
       if (Array.isArray(reply.todos) && reply.todos.length) {
+        this.setTodos(reply.todos);
         this.opts.onTodos?.(reply.todos);
       }
     } catch (e) {
@@ -1157,6 +1250,11 @@ export function isAIDialogOpen(): boolean {
   return dialog !== null;
 }
 
+/** 把最新的 Todo 同步给当前打开的 Ctrl+Space 弹窗。 */
+export function setAIDialogTodos(todos: AITodo[]): void {
+  dialog?.panel.setTodos(todos);
+}
+
 /** 复刻旧搜索窗口：默认只有搜索栏，发送后下方出现问答卡片。 */
 export function openAIDialog(opts: AIPanelOptions): void {
   if (dialog) {
@@ -1183,7 +1281,7 @@ export function openAIDialog(opts: AIPanelOptions): void {
       close();
     }
   };
-  panel = new AIPanel({ ...opts, dialogMode: true, onClose: close });
+  panel = new AIPanel({ ...opts, dialogMode: true, onClose: close, initialTodos: opts.initialTodos ?? [] });
   overlay.append(h('div', { class: 'palette ai-dialog' }, [panel.el]));
   overlay.addEventListener('mousedown', (e) => {
     if (e.target === overlay) close();

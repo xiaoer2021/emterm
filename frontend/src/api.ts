@@ -589,7 +589,6 @@ export const api = {
   windowBounds: () => app().WindowBounds() as Promise<{ x: number; y: number; w: number; h: number }>,
   setWindowBounds: (x: number, y: number, w: number, h: number) =>
     app().SetWindowBounds(x, y, w, h) as Promise<void>,
-  startWindowDrag: () => app().StartWindowDrag() as Promise<void>,
 
   listSessions: () => app().ListSessions() as Promise<SessionView[]>,
   saveSession: (s: SessionInput) => app().SaveSession(s) as Promise<SessionView>,

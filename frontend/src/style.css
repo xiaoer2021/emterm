@@ -6089,9 +6089,9 @@ body.resizing-h .term-area { pointer-events: none; }
 .ai-pane .ai-log-wrap { order: 1; position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ai-pane .ai-log { order: initial; flex: 1; min-height: 0; }
 .ai-pane .ai-target { order: 2; }
-.ai-pane .ai-query { order: 3; }
+.ai-pane .ai-compose { order: 3; flex: none; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
 .ai-pane.dialog-mode .ai-target { order: 0; }
-.ai-pane.dialog-mode .ai-query { order: 1; }
+.ai-pane.dialog-mode .ai-compose { order: 1; gap: 0; }
 .ai-pane.dialog-mode .ai-log-wrap { order: 2; flex: none; min-height: 0; }
 .ai-pane.dialog-mode .ai-log { max-height: 56vh; flex: none; }
 /* 输入框上方的「当前会话」：备注 + IP，一眼看出在问哪台机器 */
@@ -6317,7 +6317,7 @@ body.resizing-h .term-area { pointer-events: none; }
 .ai-history-view { display: none; order: 1; flex: 1; min-height: 0; flex-direction: column; gap: 8px; padding: 2px; }
 .ai-pane.history-open .ai-history-view { display: flex; }
 .ai-pane.history-open .ai-target,
-.ai-pane.history-open .ai-query,
+.ai-pane.history-open .ai-compose,
 .ai-pane.history-open .ai-log-wrap { display: none; }
 .ai-hist-bar { display: flex; align-items: center; gap: 8px; flex: none; }
 .ai-hist-back { height: 24px; padding: 0 8px; font-size: 10px; flex: none; }
@@ -6342,14 +6342,22 @@ body.resizing-h .term-area { pointer-events: none; }
 .ai-exec-badge.fail { color: var(--danger); border-color: rgba(255, 107, 107, .35); }
 .ai-code-ran { font-size: 10px; color: var(--accent-2); padding: 2px 6px; border: 1px solid rgba(91, 157, 255, .35); border-radius: 5px; white-space: nowrap; }
 
-/* ---------- 右侧 Todo 面板 ---------- */
-.tools-view[data-view='todo'] { height: 100%; overflow: auto; }
-.todo-card { display: flex; flex-direction: column; gap: 8px; }
-.todo-summary { font-size: 10px; color: var(--text-dim); margin-left: auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.todo-hint { font-size: 11px; color: var(--text-dim); line-height: 1.6; }
-.todo-list { display: flex; flex-direction: column; gap: 6px; }
-.todo-empty { padding: 18px 8px; text-align: center; font-size: 11px; color: var(--text-dim); line-height: 1.7; border: 1px dashed var(--border); border-radius: 8px; }
-.todo-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+/* ---------- AI 输入框上方悬浮 Todo 列表 ---------- */
+.ai-todo-float { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 10px; background: linear-gradient(180deg, var(--bg-3), var(--bg-2)); box-shadow: 0 6px 18px rgba(0, 0, 0, .28); }
+.ai-todo-float[hidden] { display: none; }
+.ai-todo-head { width: 100%; display: flex; align-items: center; gap: 7px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer; text-align: left; }
+.ai-todo-caret { flex: none; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-dim); transition: transform .15s; }
+.ai-todo-caret svg { display: block; width: 12px; height: 12px; }
+.ai-todo-float.open .ai-todo-caret { transform: rotate(180deg); }
+.ai-todo-label { flex: none; font-size: 11px; font-weight: 600; color: var(--accent-2); }
+.todo-summary { flex: 1; min-width: 0; font-size: 10px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-todo-head:hover .todo-summary { color: var(--text); }
+.todo-list { display: flex; flex-direction: column; gap: 5px; }
+.ai-todo-float .todo-list { display: none; max-height: 220px; overflow: auto; padding-right: 2px; }
+.ai-todo-float.open .todo-list { display: flex; }
+.ai-dialog .ai-todo-float { margin: 6px 8px 0; }
+.ai-dialog .ai-todo-float .todo-list { max-height: min(200px, 24vh); }
+.todo-row { display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
 .todo-step { flex: none; min-width: 16px; font-size: 10px; color: var(--text-dim); font-family: var(--mono, ui-monospace, Consolas, monospace); padding-top: 2px; }
 .todo-icon { flex: none; width: 17px; height: 17px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; border: 1px solid var(--border); color: var(--text-dim); }
 .todo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

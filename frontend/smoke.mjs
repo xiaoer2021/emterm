@@ -228,7 +228,6 @@ const MOCK = `
     ListSessions: async () => SESSIONS,
     WindowHint: async () => ({ w: 0, h: 0 }), SetWindowSize: async () => {}, SaveWindowSize: async () => {},
     WindowBounds: async () => ({ x: 0, y: 0, w: 1200, h: 800 }), SetWindowBounds: async () => {},
-    StartWindowDrag: async () => { (window.__startWindowDragCalls = window.__startWindowDragCalls || []).push(1); },
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
     DuplicateSession: async (id) => {
       const src = SESSIONS.find((s) => s.id === id) || SESSIONS[0];
@@ -535,10 +534,7 @@ report.titlebar = await evaluate(`document.querySelectorAll('.titlebar').length`
 report.titlebarDrag = await evaluate(`(() => {
   const tb = document.querySelector('.titlebar');
   const style = getComputedStyle(tb).getPropertyValue('--wails-draggable').trim();
-  tb.dispatchEvent(new MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true, screenX: 100, screenY: 10 }));
-  window.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, bubbles: true, screenX: 104, screenY: 10 }));
-  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  return 'css=' + style + ' calls=' + (window.__startWindowDragCalls || []).length;
+  return 'css=' + style;
 })()`);
 report.winButtons = await evaluate(`document.querySelectorAll('.win-btn').length`);
 report.toolbar = await evaluate(`document.querySelectorAll('.toolbar').length`);
@@ -912,13 +908,42 @@ report.aiPermDialog = await evaluate(`(() => {
   const sel = document.querySelector('.ai-dialog .ai-perm-sel');
   return sel ? sel.value + '|' + sel.options.length : 'none';
 })()`);
-// 右侧最末尾 Todo 面板：AI 事件 / 回复里的 Todo 要按步骤显示成功/失败
-report.todoTabLast = await evaluate(`(() => { const tabs = [...document.querySelectorAll('.tools-tab')]; return tabs.length ? tabs[tabs.length - 1].dataset.tab + ':' + tabs[tabs.length - 1].textContent : 'none'; })()`);
-await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'todo')?.click()`);
+// AI 输入框上方悬浮 Todo：默认收起只看进度，展开显示全部步骤，可再次收起
+report.todoTabGone = await evaluate(`[...document.querySelectorAll('.tools-tab')].every(b => b.dataset.tab !== 'todo')`);
+report.todoFloatCollapsed = await evaluate(`(() => {
+  const f = document.querySelector('.ai-dialog .ai-todo-float');
+  const q = document.querySelector('.ai-dialog .ai-query');
+  if (!f || !q) return 'none';
+  const fr = f.getBoundingClientRect(), qr = q.getBoundingClientRect();
+  return 'hidden=' + f.hidden
+    + ' open=' + f.classList.contains('open')
+    + ' above=' + (fr.bottom <= qr.top + 1)
+    + ' listShown=' + (getComputedStyle(f.querySelector('.todo-list')).display !== 'none')
+    + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
+})()`);
+await evaluate(`document.querySelector('.ai-dialog .ai-todo-head')?.click()`);
 await sleep(200);
-report.todoRows = await evaluate(`[...document.querySelectorAll('.tools-view[data-view="todo"] .todo-row')].map(r => r.dataset.status + ':' + (r.querySelector('.todo-text')?.textContent || '')).join(' | ')`);
-report.todoSummary = await evaluate(`document.querySelector('.todo-summary')?.textContent || ''`);
+report.todoRows = await evaluate(`[...document.querySelectorAll('.ai-dialog .ai-todo-float .todo-row')].map(r => r.dataset.status + ':' + (r.querySelector('.todo-text')?.textContent || '')).join(' | ')`);
+report.todoExpanded = await evaluate(`(() => {
+  const f = document.querySelector('.ai-dialog .ai-todo-float');
+  const q = document.querySelector('.ai-dialog .ai-query');
+  if (!f || !q) return 'none';
+  const fr = f.getBoundingClientRect(), qr = q.getBoundingClientRect();
+  return 'open=' + f.classList.contains('open')
+    + ' listShown=' + (getComputedStyle(f.querySelector('.todo-list')).display !== 'none')
+    + ' rows=' + f.querySelectorAll('.todo-row').length
+    + ' above=' + (fr.bottom <= qr.top + 1)
+    + ' chosen=' + [...f.querySelectorAll('.todo-row')].filter(r => getComputedStyle(r).display !== 'none').length;
+})()`);
 await shot('ui-11h-todo.png');
+await evaluate(`document.querySelector('.ai-dialog .ai-todo-head')?.click()`);
+await sleep(150);
+report.todoCollapsedAgain = await evaluate(`(() => {
+  const f = document.querySelector('.ai-dialog .ai-todo-float');
+  if (!f) return 'none';
+  return 'open=' + f.classList.contains('open')
+    + ' listShown=' + (getComputedStyle(f.querySelector('.todo-list')).display !== 'none');
+})()`);
 // 上翻后出现回到底部箭头，点击回到底部
 report.aiBackBottom = await evaluate(`(() => {
   const log = document.querySelector('.ai-dialog .ai-log');
@@ -1281,6 +1306,7 @@ await sleep(400);
 report.toolSettingsRows = await evaluate(
   `[...document.querySelectorAll('.tl-row')].map(r => r.querySelector('.tl-name')?.textContent + ':' + (r.querySelector('.tl-group')?.value || '')).join(' | ')`,
 );
+report.todoInToolSettings = await evaluate(`[...document.querySelectorAll('.tl-name')].some(x => x.textContent === 'Todo')`);
 report.topTabs = await evaluate(`[...document.querySelectorAll('.tools-tab')].map(b => b.textContent).join(' | ')`);
 await shot('ui-33-tool-settings.png');
 // 隐藏「处理器」并验证页签消失
@@ -1658,6 +1684,16 @@ report.aiSidebarLayout = await evaluate(`(() => {
   }).length;
   return 'w=' + Math.round(pane.getBoundingClientRect().width) + ' rows=' + pane.querySelectorAll('.ai-code-line').length
     + ' btns=' + btns.length + ' overlap=' + over + ' clipped=' + clipped;
+})()`);
+report.aiSidebarTodo = await evaluate(`(() => {
+  const pane = [...document.querySelectorAll('.ai-pane')].find(p => p.getClientRects().length);
+  const f = pane?.querySelector('.ai-todo-float');
+  if (!f) return 'none';
+  const q = pane.querySelector('.ai-query');
+  return 'hidden=' + f.hidden
+    + ' open=' + f.classList.contains('open')
+    + ' above=' + (f.getBoundingClientRect().bottom <= q.getBoundingClientRect().top + 1)
+    + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
 })()`);
 await shot('ui-11d-ai-sidebar-code.png');
 

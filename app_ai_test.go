@@ -549,6 +549,8 @@ func TestCommandRiskTablesAndPseudoRiskRedirects(t *testing.T) {
 		"docker stats --no-stream",
 		"docker inspect $(docker ps -q) 2>/dev/null",
 		"docker stats --no-stream $(docker ps -q)",
+		"docker system df -v 2>&1 | head -60",
+		"docker system info",
 		"echo $(date)",
 	}
 	for _, c := range read {
@@ -597,6 +599,7 @@ func TestCommandRiskTablesAndPseudoRiskRedirects(t *testing.T) {
 		"echo $(echo hi > /tmp/a)",
 		"echo $(rm -rf /)",
 		"echo `rm -rf /`",
+		"docker system prune -f",
 	}
 	for _, c := range risk {
 		if cl := classifyCommand(c); cl.kind != "risk" {
