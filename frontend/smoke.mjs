@@ -229,13 +229,23 @@ const MOCK = `
     WindowHint: async () => ({ w: 0, h: 0 }), SetWindowSize: async () => {}, SaveWindowSize: async () => {},
     WindowBounds: async () => ({ x: 0, y: 0, w: 1200, h: 800 }), SetWindowBounds: async () => {},
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
+    DuplicateSession: async (id) => {
+      const src = SESSIONS.find((s) => s.id === id) || SESSIONS[0];
+      return { ...src, id: 'dup-' + (++n), name: (src?.name || '会话') + ' 副本' };
+    },
     DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
     GetSettings: async () => SETTINGS, SaveSettings: async () => {},
     // AI 回复：一个多命令 shell 块（应拆成逐条可运行）+ 一个 yaml 块（整段填入）
     // + 一个带 shebang/函数的脚本块（不能拆行），外加两条只读执行记录
-    AiChat: async (termId, prompt, context, allowExec, history) => {
-      (window.__aiCalls = window.__aiCalls || []).push({ prompt, allowExec, history });
+    AiChat: async (termId, prompt, context, permission, history) => {
+      (window.__aiCalls = window.__aiCalls || []).push({ prompt, permission, history });
       await new Promise((r) => setTimeout(r, 250));
+      const todos = [
+        { status: 'done', text: '检查系统版本' },
+        { status: 'doing', text: '安装 Docker' },
+        { status: 'failed', text: '启动 Docker 服务（演示失败步骤）' },
+      ];
+      setTimeout(() => emit('ai:todo', { termId, todos }), 20);
       return ({
       content: [
         '安装 Docker 分三步，逐条执行：',
@@ -282,6 +292,7 @@ const MOCK = `
           output: 'notAfter=Mar  1 00:00:00 2026 GMT', err: '', denied: '' },
         { cmd: 'systemctl restart nginx', output: '', err: '', denied: 'systemctl 只允许查看状态（重启/停止/启用等请手动执行）' },
       ],
+      todos,
       });
     },
     AiTest: async () => '连接正常',
@@ -771,6 +782,18 @@ await sleep(150);
 report.aiSessionRowsAfterClose = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
 report.aiDuplicateTitle = await evaluate(`document.querySelectorAll('.ai-sess-title-current').length`);
 report.aiModelOptions = await evaluate(`document.querySelectorAll('.ai-model-sel option').length`);
+// 四档权限下拉（默认自动接收编辑）+ 历史会话入口
+report.aiPermSelect = await evaluate(`(() => {
+  const sel = document.querySelector('.ai-pane:not(.dialog-mode) .ai-perm-sel');
+  if (!sel) return 'none';
+  return 'value=' + sel.value + ' options=' + [...sel.options].map(o => o.textContent).join('|');
+})()`);
+report.aiHistoryEntry = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess-hist').length`);
+await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-hist')?.click()`);
+await sleep(250);
+report.aiHistoryDialog = await evaluate(`document.querySelectorAll('.modal .ai-hist-item').length`);
+await evaluate(`document.querySelector('.modal-head .btn')?.click()`);
+await sleep(150);
 
 // AI 回复里的命令块：逐条拆分、按钮不重叠、配色、弹窗点完自动关闭
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
@@ -829,6 +852,39 @@ report.aiExecDeniedNote = await evaluate(
 );
 report.aiExecCollapsed = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec[open]').length`);
 report.aiExecToggle = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec-label input[type=checkbox]').length`);
+report.aiPermDialog = await evaluate(`(() => {
+  const sel = document.querySelector('.ai-dialog .ai-perm-sel');
+  return sel ? sel.value + '|' + sel.options.length : 'none';
+})()`);
+// 右侧最末尾 Todo 面板：AI 事件 / 回复里的 Todo 要按步骤显示成功/失败
+report.todoTabLast = await evaluate(`(() => { const tabs = [...document.querySelectorAll('.tools-tab')]; return tabs.length ? tabs[tabs.length - 1].dataset.tab + ':' + tabs[tabs.length - 1].textContent : 'none'; })()`);
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'todo')?.click()`);
+await sleep(200);
+report.todoRows = await evaluate(`[...document.querySelectorAll('.tools-view[data-view="todo"] .todo-row')].map(r => r.dataset.status + ':' + (r.querySelector('.todo-text')?.textContent || '')).join(' | ')`);
+report.todoSummary = await evaluate(`document.querySelector('.todo-summary')?.textContent || ''`);
+await shot('ui-11h-todo.png');
+// 上翻后出现回到底部箭头，点击回到底部
+report.aiBackBottom = await evaluate(`(() => {
+  const log = document.querySelector('.ai-dialog .ai-log');
+  const btn = document.querySelector('.ai-dialog .ai-back-bottom');
+  if (!log || !btn) return 'none';
+  log.scrollTop = 0;
+  log.dispatchEvent(new Event('scroll'));
+  const shown = btn.classList.contains('show');
+  btn.click();
+  return 'overflow=' + (log.scrollHeight > log.clientHeight) + ' shown=' + shown;
+})()`);
+await sleep(450);
+report.aiBackBottomAfter = await evaluate(`(() => {
+  const log = document.querySelector('.ai-dialog .ai-log');
+  const btn = document.querySelector('.ai-dialog .ai-back-bottom');
+  if (!log || !btn) return 'none';
+  const dist = Math.round(log.scrollHeight - log.scrollTop - log.clientHeight);
+  return 'dist=' + dist + ' shown=' + btn.classList.contains('show');
+})()`);
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
+await sleep(200);
+
 report.aiHeredocRow = await evaluate(`(() => {
   const row = [...document.querySelectorAll('.ai-dialog .ai-code-line')].find(x => (x.textContent || '').includes('daemon.json'));
   if (!row) return 'none';

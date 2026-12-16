@@ -5,6 +5,7 @@ export namespace main {
 	    output: string;
 	    err: string;
 	    denied: string;
+	    kind?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AIExec(source);
@@ -16,6 +17,7 @@ export namespace main {
 	        this.output = source["output"];
 	        this.err = source["err"];
 	        this.denied = source["denied"];
+	        this.kind = source["kind"];
 	    }
 	}
 	export class AIHistoryTurn {
@@ -32,9 +34,24 @@ export namespace main {
 	        this.content = source["content"];
 	    }
 	}
+	export class AITodo {
+	    status: string;
+	    text: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AITodo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.text = source["text"];
+	    }
+	}
 	export class AIReply {
 	    content: string;
 	    execs: AIExec[];
+	    todos: AITodo[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AIReply(source);
@@ -44,6 +61,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.content = source["content"];
 	        this.execs = this.convertValues(source["execs"], AIExec);
+	        this.todos = this.convertValues(source["todos"], AITodo);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -64,6 +82,7 @@ export namespace main {
 		    return a;
 		}
 	}
+	
 	export class AppInfo {
 	    version: string;
 	    configPath: string;

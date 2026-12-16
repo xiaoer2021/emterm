@@ -83,7 +83,26 @@ export interface AIExec {
   output: string;
   err: string;
   denied: string;
+  /** read / edit / risk / write */
+  kind?: string;
 }
+
+export type AITodoStatus = 'pending' | 'doing' | 'done' | 'failed';
+
+/** AI 归纳出来的一条任务步骤。 */
+export interface AITodo {
+  status: AITodoStatus | string;
+  text: string;
+}
+
+/** 后端通过 ai:todo 事件推过来的 Todo 更新。 */
+export interface AITodoEvent {
+  termId: string;
+  todos: AITodo[];
+}
+
+/** AI 四档权限：每次询问 / 自动接收编辑 / 计划模式 / 完全访问。 */
+export type AIPermission = 'ask' | 'auto' | 'plan' | 'full';
 
 /** 同一段会话里之前的一问一答，让 AI 接得上上下文。 */
 export interface AIHistoryTurn {
@@ -91,10 +110,11 @@ export interface AIHistoryTurn {
   content: string;
 }
 
-/** AI 的最终回答 + 它实际看过的命令输出。 */
+/** AI 的最终回答 + 它实际执行/查看过的操作 + 归纳的 Todo。 */
 export interface AIReply {
   content: string;
   execs: AIExec[];
+  todos?: AITodo[];
 }
 
 export interface FileEntry {
@@ -674,9 +694,9 @@ export const api = {
     app().DownloadUpdate(assetUrl, size) as Promise<string>,
   applyUpdate: (path: string) => app().ApplyUpdate(path) as Promise<void>,
 
-  /** allowExec 为真时 AI 可以请求执行命令；写操作会先弹授权框。history 是同一段会话里的最近问答。 */
-  aiChat: (termId: string, prompt: string, context: string, allowExec: boolean, history: AIHistoryTurn[] = []) =>
-    app().AiChat(termId, prompt, context, allowExec, history as never) as Promise<AIReply>,
+  /** permission 是四档权限（ask / auto / plan / full）。history 是同一段会话里的最近问答。 */
+  aiChat: (termId: string, prompt: string, context: string, permission: AIPermission, history: AIHistoryTurn[] = []) =>
+    app().AiChat(termId, prompt, context, permission, history as never) as Promise<AIReply>,
   /** 回给后端：AI 请求的写操作是否放行 */
   aiConfirm: (id: string, allow: boolean) => app().AiConfirm(id, allow) as Promise<void>,
   aiTest: () => app().AiTest() as Promise<string>,

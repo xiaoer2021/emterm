@@ -7,6 +7,8 @@ export interface MarkdownOptions {
   onRun?: (cmds: string[]) => void;
   /** 复制 / 发送之后调用；Ctrl+Space 弹窗用它自动关掉弹窗 */
   onAction?: () => void;
+  /** 判断这条命令是否已经在当前 AI 回复里执行过：是则不再显示「运行」按钮 */
+  isRan?: (cmd: string) => boolean;
 }
 
 function escapeHTML(s: string): string {
@@ -294,9 +296,13 @@ function commandBlock(code: string, lines: string[], lang: string, opts: Markdow
       }));
       if (opts.onRun) {
         const cmd = row.cmd;
-        actions.push(actionButton('运行命令', '运行这一条命令（会先弹出权限确认）', '', () => {
-          opts.onRun?.([cmd]);
-        }));
+        if (opts.isRan?.(cmd)) {
+          actions.push(h('span', { class: 'ai-code-ran', title: '这条命令在本轮已经由 AI 执行过，不再重复运行' }, '已执行'));
+        } else {
+          actions.push(actionButton('运行命令', '运行这一条命令（会先弹出权限确认）', '', () => {
+            opts.onRun?.([cmd]);
+          }));
+        }
       } else if (opts.onSend) {
         actions.push(actionButton('发送', '只把这一条填进终端（不自动执行）', '✓ 已填入', () => {
           opts.onSend?.(row.cmd ?? '');
@@ -319,9 +325,12 @@ function commandBlock(code: string, lines: string[], lang: string, opts: Markdow
       opts.onAction?.();
     }),
   ];
-  if (opts.onRun && count > 0) {
-    barActions.push(actionButton('运行全部', `按顺序运行这 ${count} 条命令（会先弹出权限确认）`, '', () => {
-      opts.onRun?.(rows.map((r) => r.cmd).filter((c): c is string => !!c));
+  const pendingCmds = rows
+    .map((r) => r.cmd)
+    .filter((c): c is string => !!c && !opts.isRan?.(c));
+  if (opts.onRun && pendingCmds.length > 0) {
+    barActions.push(actionButton('运行全部', `按顺序运行这 ${pendingCmds.length} 条命令（会先弹出权限确认）`, '', () => {
+      opts.onRun?.(pendingCmds);
     }));
   }
 

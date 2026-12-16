@@ -16,7 +16,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.4.11"
+const appVersion = "0.4.12"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -342,6 +342,14 @@ func (a *App) AddForward(id string, f store.Forward) (store.SessionView, error) 
 		VncPort:  cur.VncPort,
 		VncAuto:  cur.VncAuto,
 	})
+}
+
+// DuplicateSession 另存为一个副本会话：配置和已保存凭据原样带过去，名字加「副本」。
+func (a *App) DuplicateSession(id string) (store.SessionView, error) {
+	if a.store == nil {
+		return store.SessionView{}, errors.New("配置未加载")
+	}
+	return a.store.Duplicate(id)
 }
 
 func (a *App) DeleteSession(id string) error {

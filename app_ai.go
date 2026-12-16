@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,9 +20,9 @@ import (
 // AI 助手只依赖 OpenAI 兼容的 /v1/chat/completions，方便接官方接口、本地
 // Ollama / vLLM 或任意中转。配置放在 DPAPI 加密的 config.bin 里（见 store.Settings）。
 //
-// 除了给命令，AI 还可以请求执行「只读命令」来看真实状态（证书到期、端口是否在听、
-// 磁盘占用……），后端在对应 SSH 会话里跑完把输出喂回去，再由它给结论。
-// 修改/删除/重启/安装这类写操作永远不会自动执行，只列给用户手动确认。
+// 除了给命令，AI 还可以用 [[exec: 命令]] 请求执行命令、用 [[write: 路径]] 写文件，
+// 并用 [[todo: 状态| 步骤]] 把任务拆成 Todo。后端按四档权限决定直接执行还是先弹授权框：
+// ask 每次询问 / auto 自动接收编辑（默认）/ plan 计划模式 / full 完全访问。
 
 type aiMessage struct {
 	Role    string `json:"role"`
@@ -51,44 +52,102 @@ type AIHistoryTurn struct {
 	Content string `json:"content"`
 }
 
-// AIExec 是 AI 请求执行过的一条命令及其结果。
+// AITodo 是 AI 归纳出来的一条任务步骤。
+type AITodo struct {
+	Status string `json:"status"` // pending / doing / done / failed
+	Text   string `json:"text"`
+}
+
+// AITodoEvent 通过 ai:todo 事件推给前端，实时更新右侧 Todo 面板。
+type AITodoEvent struct {
+	TermID string   `json:"termId"`
+	Todos  []AITodo `json:"todos"`
+}
+
+// AIExec 是 AI 请求执行/写入过的一条操作及其结果。
 type AIExec struct {
 	Cmd    string `json:"cmd"`
 	Output string `json:"output"`
 	Err    string `json:"err"`
-	// Denied 非空表示没有执行：要么是写操作，要么命令不在只读白名单里。
+	// Denied 非空表示没有执行（被拒绝、计划模式、没有连接、超出轮数等）。
 	Denied string `json:"denied"`
+	// Kind 是操作类型：read / edit / risk / write。
+	Kind string `json:"kind,omitempty"`
 }
 
-// AIReply 是最终回答 + 它实际执行过的命令，前端用来展示「它到底看了什么」。
+// AIReply 是最终回答 + 实际执行过的操作 + 归纳的 Todo。
 type AIReply struct {
 	Content string   `json:"content"`
 	Execs   []AIExec `json:"execs"`
+	Todos   []AITodo `json:"todos"`
 }
 
 const execMarkerHint = `[[exec: 命令]]`
 
-// aiSystemPrompt 根据是否允许只读执行，拼出不同的规则。
-func aiSystemPrompt(allowExec bool) string {
+const (
+	permAsk  = "ask"
+	permAuto = "auto"
+	permPlan = "plan"
+	permFull = "full"
+)
+
+// normalizePermission 把前端/测试传来的权限字符串统一成四档之一，默认自动接收编辑。
+func normalizePermission(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case permAsk, "每次询问", "询问", "confirm":
+		return permAsk
+	case permPlan, "计划", "计划模式":
+		return permPlan
+	case permFull, "完全访问", "完全", "all", "yolo":
+		return permFull
+	case permAuto, "自动", "自动接收编辑", "编辑":
+		return permAuto
+	default:
+		return permAuto
+	}
+}
+
+// aiSystemPrompt 根据权限模式和能否执行，拼出不同的规则。
+func aiSystemPrompt(permission string, canExec bool) string {
+	perm := normalizePermission(permission)
 	base := `你是 EmTerm 的 Linux 运维助手，正在帮用户通过 SSH 终端排查和处理问题。
 规则：
 1. 用中文回答，默认按 Markdown 格式输出。
-2. 所有 shell 命令、配置片段、脚本和代码都必须放进带语言标记的三反引号代码块（例如 ` + "```bash" + `），不要只在正文里写命令。
+2. 需要让用户手动执行的命令、配置片段、脚本和代码要放进带语言标记的三反引号代码块（例如 ` + "```bash" + `）；已经用 [[exec: 命令]] 或 [[write: 路径]] 请求后端执行的内容，不要再重复写成代码块，以免用户重复点击运行。
 3. 给出命令时顺带说明它做什么、有什么风险；删除文件、覆盖配置、重启服务等操作要先提醒影响。
 4. 优先根据下面提供的终端上下文判断发行版、登录用户、当前目录和已有报错；信息不足时给通用做法并说明假设。
-5. 不要编造命令输出，不要输出 API Key、密码等敏感信息。`
-	if !allowExec {
+5. 不要编造命令输出，不要输出 API Key、密码等敏感信息。
+6. 每次回答都要归纳 Todo：用单独一行一个标记列出当前任务的全部步骤（最多 8 条）：
+   [[todo: pending| 步骤内容]]
+   状态只能是 pending / doing / done / failed。状态变化时重新输出更新后的完整列表；正文里不要再重复 Todo 列表。
+7. 需要写入或覆盖远程文件时，绝对不要使用 heredoc、cat <<EOF、echo/printf > 文件 等方式，必须单独写一行：
+   [[write: /绝对路径]]
+   紧跟着一个代码块，代码块里只放文件正文（不要放 EOF 之类的标记）。后端会直接把正文写入文件。
+8. 只有真正拿到命令输出或写入结果后才能说成功；没执行就明确说明没有执行，绝不谎称成功，也不要说「请手动检查文件是否存在」这种含糊的话。`
+	if perm == permPlan {
 		return base + `
-6. 你无法执行命令。不要假设任何命令的输出，也不要声称自己检查过；结论不确定时要说明「需要执行 xxx 才能确认」。`
+当前模式：计划模式。只输出方案和 Todo（全部为 pending），不要输出 [[exec: ...]] 或 [[write: ...]]，不要假设任何执行结果，也不要在设备上执行或修改任何东西。`
 	}
-	return base + `
-6. 需要看服务器真实状态，或者需要直接动手改（新建/写入文件、改配置、安装软件、启停服务、删除文件……）时，
-   不要只把命令丢给用户，而是单独写一行标记请求执行：
+	if !canExec {
+		return base + `
+当前没有可用的 SSH 连接，无法执行操作。不要输出 [[exec: ...]] 或 [[write: ...]]；只给出需要用户手动执行的步骤和 Todo。`
+	}
+	execHint := `9. 需要查看服务器真实状态或直接动手操作时，单独写一行标记请求执行（一次最多 4 个操作）：
    ` + execMarkerHint + `
-   一次最多两条。查看类命令（cat/ls/df/ss/systemctl status/journalctl/openssl x509/docker ps 等）会直接执行；
-   写操作会弹授权框让用户确认，用户同意后自动执行，拒绝就不执行——所以直接请求即可，不用写「请你手动执行」。
-7. 拿到输出后给出明确结论或确认结果，例如「已写入 /opt/test.txt，内容 ABC」；失败就说明真实报错。
-   如果命令被用户拒绝或超时未执行，再给手动步骤。`
+   拿到真实输出后再下结论，失败就说明真实报错。`
+	switch perm {
+	case permAsk:
+		return base + execHint + `
+当前模式：每次询问。任何 [[exec: ...]] 和 [[write: ...]] 都会弹授权框，用户点允许后才执行；直接请求即可，不用写「请你手动执行」。`
+	case permFull:
+		return base + execHint + `
+当前模式：完全访问。查看、编辑、删除、安装软件、启停服务都会直接执行，不需要等待授权；但仍要先判断影响，执行后如实汇报。`
+	default:
+		return base + execHint + `
+当前模式：自动接收编辑。查看类命令和编辑类操作（新建/写入/复制文件、mkdir/touch/tee、输出重定向等）会直接执行；
+删除、清空、卸载/安装软件、启停服务、改权限/属主/防火墙/用户/磁盘等风险操作会弹授权框，用户同意后才执行；直接请求即可，不用写「请你手动执行」。
+如果操作被拒绝或没有执行，再给出手动步骤。`
+	}
 }
 
 // chatEndpoint 容错处理各种写法：完整 chat/completions 地址、/v1 结尾或裸域名。
@@ -260,31 +319,41 @@ func aiComplete(endpoint, model, key string, msgs []aiMessage, timeout time.Dura
 	return content, nil
 }
 
-// aiExecFunc 执行一条只读命令，返回合并输出。抽成函数便于测试替换成假执行器。
+// aiExecFunc 执行一条命令，返回合并输出。抽成函数便于测试替换成假执行器。
 type aiExecFunc func(cmd string, timeout time.Duration) (string, error)
 
-// AiChat 和模型对话；allowExec 为真时，模型可以用 [[exec: 命令]] 请求执行只读命令，
-// 后端在 termID 对应的 SSH 会话里跑，把真实输出喂回去，最多 4 轮。
+// AiChat 和模型对话；permission 是四档权限之一（ask / auto / plan / full）。
+// 模型可以用 [[exec: 命令]] 请求执行命令、用 [[write: 路径]] 写文件，
+// 后端在 termID 对应的 SSH 会话里执行并把真实结果喂回去，最多 8 轮。
 // history 是同一段会话里之前的问答（最近的若干轮），让追问能接上上文。
-func (a *App) AiChat(termID, prompt, context string, allowExec bool, history []AIHistoryTurn) (AIReply, error) {
+func (a *App) AiChat(termID, prompt, context, permission string, history []AIHistoryTurn) (AIReply, error) {
 	endpoint, model, key, err := a.aiSettings()
 	if err != nil {
 		return AIReply{}, err
 	}
 
+	perm := normalizePermission(permission)
 	var run aiExecFunc
-	if allowExec {
-		// 拿不到连接就直接按「不能执行」处理，别把整次问答判死
+	if perm != permPlan {
+		// 拿不到连接就按「不能执行」处理，别把整次问答判死
 		if client, _ := a.aiClient(termID); client != nil {
 			run = client.ExecTimeout
 		}
 	}
-	return a.aiChatRun(termID, endpoint, model, key, run, prompt, context, history)
+	return a.aiChatRun(termID, endpoint, model, key, run, perm, prompt, context, history)
 }
 
-// aiChatRun 是 AiChat 的主体：run 为 nil 表示本次不允许执行任何命令。
-func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, prompt, context string, history []AIHistoryTurn) (AIReply, error) {
-	allowExec := run != nil
+const (
+	aiMaxRounds          = 8
+	aiMaxActionsPerRound = 4
+	// 安装软件、拉镜像等命令可能要几分钟，别再 25 秒就掐断
+	aiExecTimeout = 300 * time.Second
+)
+
+// aiChatRun 是 AiChat 的主体：run 为 nil 表示本次不允许执行任何操作。
+func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, permission, prompt, context string, history []AIHistoryTurn) (AIReply, error) {
+	perm := normalizePermission(permission)
+	canExec := run != nil && perm != permPlan
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return AIReply{}, fmt.Errorf("请先输入要让 AI 处理的事项")
@@ -297,7 +366,7 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, pro
 		userText = "（没有拿到终端上下文）\n\n" + userText
 	}
 
-	msgs := []aiMessage{{Role: "system", Content: aiSystemPrompt(allowExec)}}
+	msgs := []aiMessage{{Role: "system", Content: aiSystemPrompt(perm, canExec)}}
 	// 同一段会话的最近几轮，太长就裁掉最旧的、单条太长也截断，别把请求撑爆
 	const maxHistoryTurns, maxHistoryChars = 12, 6000
 	if len(history) > maxHistoryTurns {
@@ -319,88 +388,186 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, pro
 	}
 	msgs = append(msgs, aiMessage{Role: "user", Content: userText})
 	var execs []AIExec
-	const maxRounds = 4
+	var todos []AITodo
+	lastTodoSig := ""
 
-	for round := 0; round < maxRounds; round++ {
+	applyTodos := func(reply string) {
+		parsed := parseTodoMarkers(reply)
+		if len(parsed) == 0 {
+			return
+		}
+		sig := todoSignature(parsed)
+		if sig == lastTodoSig {
+			return
+		}
+		todos = parsed
+		lastTodoSig = sig
+		a.emitAITodo(termID, todos)
+	}
+
+	for round := 0; round < aiMaxRounds; round++ {
 		reply, err := aiComplete(endpoint, model, key, msgs, 120*time.Second)
 		if err != nil {
+			if round > 0 && len(execs) > 0 {
+				// 已经有真实执行结果时，别把整段工作丢掉：保留已有结果并说明后续失败
+				return AIReply{
+					Content: fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", err.Error()),
+					Execs:   execs,
+					Todos:   todos,
+				}, nil
+			}
 			return AIReply{}, err
 		}
-		cmds := parseExecMarkers(reply)
-		if len(cmds) == 0 {
-			return AIReply{Content: stripExecMarkers(reply), Execs: execs}, nil
-		}
-		if len(cmds) > 2 {
-			cmds = cmds[:2]
+		applyTodos(reply)
+		clean, actions := parseAIActions(reply)
+		if len(actions) == 0 {
+			if strings.TrimSpace(clean) == "" && len(todos) > 0 {
+				clean = "已更新任务清单。"
+			}
+			return AIReply{Content: clean, Execs: execs, Todos: todos}, nil
 		}
 
-		// 最后一轮不再允许执行，逼它给结论
-		last := round == maxRounds-1
-		msgs = append(msgs, aiMessage{Role: "assistant", Content: stripExecMarkers(reply)})
-		if last {
+		assistantContent := clean
+		if strings.TrimSpace(assistantContent) == "" {
+			assistantContent = "（继续执行）"
+		}
+		msgs = append(msgs, aiMessage{Role: "assistant", Content: assistantContent})
+
+		// 最后一轮不再执行任何操作，逼它给结论
+		if round == aiMaxRounds-1 {
+			var notes []string
+			for _, act := range actions {
+				label := actionLabel(act)
+				reason := "操作轮数已用完，未执行"
+				execs = append(execs, AIExec{Cmd: label, Denied: reason})
+				notes = append(notes, fmt.Sprintf("$ %s\n[未执行] %s", label, reason))
+			}
 			msgs = append(msgs, aiMessage{Role: "user",
-				Content: "检查次数已用完。不要再请求执行命令，直接根据上面的真实输出给出明确结论；" +
-					"确实还缺信息就说明需要用户手动执行什么。"})
+				Content: "操作轮数已用完，上面的操作都没有执行：\n\n" + strings.Join(notes, "\n\n") +
+					"\n\n不要再请求执行操作，直接根据上面的真实输出给出明确结论，并更新 Todo。"})
 			continue
 		}
 
-		// 写操作（删除/新建/改配置/装包/启停服务）先弹授权框，用户同意才执行
-		var writes []string
-		for _, cmd := range cmds {
-			if checkReadOnly(cmd) != "" {
-				writes = append(writes, cmd)
+		plans := make([]aiPlanned, 0, len(actions))
+		for i, act := range actions {
+			if i >= aiMaxActionsPerRound {
+				plans = append(plans, aiPlanned{
+					kind:   "invalid",
+					label:  actionLabel(act),
+					denied: fmt.Sprintf("一次最多执行 %d 个操作，这条没有执行", aiMaxActionsPerRound),
+				})
+				continue
+			}
+			plans = append(plans, prepareAIAction(act))
+		}
+
+		// 按四档权限决定哪些操作需要用户授权
+		var needIdx []int
+		for i := range plans {
+			p := &plans[i]
+			if p.denied != "" || p.kind == "invalid" {
+				continue
+			}
+			if perm == permPlan {
+				p.denied = "计划模式不会执行操作，只输出方案"
+				continue
+			}
+			if run == nil {
+				p.denied = "当前会话没有活动连接，无法执行操作"
+				continue
+			}
+			switch perm {
+			case permFull:
+				// 全部直接执行
+			case permAsk:
+				needIdx = append(needIdx, i)
+			default: // auto：查看和编辑直接执行，风险操作需要授权
+				if p.kind != "read" && p.kind != "edit" {
+					needIdx = append(needIdx, i)
+				}
 			}
 		}
-		allowWrite, denyReason := false, ""
-		switch {
-		case len(writes) == 0:
-			// 全是只读命令，直接跑
-		case run == nil:
-			denyReason = "未开启「允许 AI 执行命令」"
-		default:
-			allowWrite, denyReason = a.askAIExec(termID, aiTitle(prompt), stripExecMarkers(reply), writes)
+		if len(needIdx) > 0 {
+			labels := make([]string, 0, len(needIdx))
+			for _, i := range needIdx {
+				labels = append(labels, plans[i].label)
+			}
+			allow, denyReason := a.askAIExec(termID, aiTitle(prompt), clean, labels)
+			if !allow {
+				if denyReason == "" {
+					denyReason = "你拒绝了这条操作"
+				}
+				for _, i := range needIdx {
+					plans[i].denied = denyReason
+				}
+			}
 		}
 
 		var results []string
-		for _, cmd := range cmds {
+		for i := range plans {
+			p := &plans[i]
+			if p.denied != "" {
+				reason := p.denied
+				execs = append(execs, AIExec{Cmd: p.label, Denied: reason, Kind: p.kind})
+				results = append(results, fmt.Sprintf("$ %s\n[未执行] %s", p.label, reason))
+				continue
+			}
 			if run == nil {
-				execs = append(execs, AIExec{Cmd: cmd, Denied: "未开启「允许 AI 执行命令」"})
-				results = append(results, fmt.Sprintf("$ %s\n[未执行] 未开启命令执行", cmd))
+				reason := "当前会话没有活动连接，无法执行操作"
+				execs = append(execs, AIExec{Cmd: p.label, Denied: reason, Kind: p.kind})
+				results = append(results, fmt.Sprintf("$ %s\n[未执行] %s", p.label, reason))
 				continue
 			}
-			if checkReadOnly(cmd) != "" && !allowWrite {
-				reason := denyReason
-				if reason == "" {
-					reason = "你拒绝了这条操作"
+			if p.isWrite {
+				a.emitAIExec(p.label)
+				out, xerr := run(p.execCmd, aiExecTimeout)
+				out = trimExecOutput(out)
+				e := AIExec{Cmd: p.label, Kind: "write", Output: out}
+				if xerr != nil {
+					e.Err = xerr.Error()
+					results = append(results, fmt.Sprintf("$ %s\n%s%s", p.label, out, errNote(xerr)))
+				} else {
+					verb := "已写入"
+					if p.appendMode {
+						verb = "已追加写入"
+					}
+					msg := fmt.Sprintf("%s %s（%d 字节）", verb, p.writePath, len(p.writeBody))
+					e.Output = strings.TrimSpace(msg + "\n" + out)
+					results = append(results, fmt.Sprintf("$ %s\n%s", p.label, msg))
 				}
-				execs = append(execs, AIExec{Cmd: cmd, Denied: reason})
-				results = append(results, fmt.Sprintf("$ %s\n[未执行] %s", cmd, reason))
+				execs = append(execs, e)
 				continue
 			}
-			a.emitAIExec(cmd)
-			out, xerr := run(cmd, 25*time.Second)
+			a.emitAIExec(p.label)
+			out, xerr := run(p.execCmd, aiExecTimeout)
 			out = trimExecOutput(out)
-			e := AIExec{Cmd: cmd, Output: out}
+			e := AIExec{Cmd: p.label, Output: out, Kind: p.kind}
 			if xerr != nil {
 				e.Err = xerr.Error()
 			}
 			execs = append(execs, e)
-			results = append(results, fmt.Sprintf("$ %s\n%s%s", cmd, out, errNote(xerr)))
+			results = append(results, fmt.Sprintf("$ %s\n%s%s", p.label, out, errNote(xerr)))
 		}
 
 		msgs = append(msgs, aiMessage{Role: "user",
-			Content: "这些命令的执行结果如下（没执行的原因也写在里面）：\n\n" +
+			Content: "这些操作的真实结果如下（没执行的原因也写在里面）：\n\n" +
 				strings.Join(results, "\n\n") +
-				"\n\n请根据真实结果给出结论；还缺信息时最多再请求 2 条命令，写操作会再由用户确认。"})
+				"\n\n请严格根据真实结果继续：还缺信息或需要操作时继续输出标记（一次最多 " +
+				fmt.Sprint(aiMaxActionsPerRound) + " 个）；完成后更新 Todo 并给出明确结论。没有执行的操作绝不能声称成功。"})
 	}
 
 	// 理论上到不了这里（最后一轮一定会返回），兜底再要一次结论
-	msgs = append(msgs, aiMessage{Role: "user", Content: "不要再请求执行命令，直接给出结论。"})
+	msgs = append(msgs, aiMessage{Role: "user", Content: "不要再请求执行操作，直接根据已有真实结果给出结论，并更新 Todo。"})
 	reply, err := aiComplete(endpoint, model, key, msgs, 120*time.Second)
 	if err != nil {
 		return AIReply{}, err
 	}
-	return AIReply{Content: stripExecMarkers(reply), Execs: execs}, nil
+	applyTodos(reply)
+	clean, _ := parseAIActions(reply)
+	if strings.TrimSpace(clean) == "" && len(todos) > 0 {
+		clean = "已更新任务清单。"
+	}
+	return AIReply{Content: clean, Execs: execs, Todos: todos}, nil
 }
 
 // AiTest 用一句最短的问答验证地址、模型和 Key 是否填对。
@@ -418,12 +585,17 @@ func (a *App) AiTest() (string, error) {
 	return "连接成功，模型回复：" + reply, nil
 }
 
-/* ---------------- 只读命令执行 ---------------- */
+/* ---------------- 标记解析：exec / write / todo ---------------- */
 
 // execPattern 提取模型请求执行的命令：[[exec: 命令]]
 // 命令里经常自带正则字符类（如 sed 's/.*from ([0-9a-fA-F.]+)/…'），
 // 里面会有单个 ]；所以不能用 [^\]] 排除右括号，只能非贪婪地找结尾的 ]]。
-var execPattern = regexp.MustCompile(`(?s)\[\[exec:\s*(.+?)\]\]`)
+var (
+	execPattern        = regexp.MustCompile(`(?s)\[\[exec:\s*(.+?)\]\]`)
+	writeMarkerPattern = regexp.MustCompile(`(?s)\[\[write:\s*(.+?)\]\]`)
+	aiActionPattern    = regexp.MustCompile(`(?s)\[\[(exec|write):\s*(.+?)\]\]`)
+	todoMarkerPattern  = regexp.MustCompile(`(?i)\[\[todo:\s*([a-zA-Z_\x{4e00}-\x{9fa5}-]+)\s*\|\s*(.+?)\]\]`)
+)
 
 func parseExecMarkers(s string) []string {
 	var out []string
@@ -436,16 +608,26 @@ func parseExecMarkers(s string) []string {
 }
 
 func stripExecMarkers(s string) string {
+	return cleanMarkerResidue(s)
+}
+
+// cleanMarkerResidue 清掉正文里残留的 exec/write/todo 标记（含写坏的标记）。
+func cleanMarkerResidue(s string) string {
 	s = execPattern.ReplaceAllString(s, "")
-	// 模型偶尔把标记写坏（少了结尾的 ]]）：含标记的行只保留标记前的正文，别把命令糊进回复
+	s = writeMarkerPattern.ReplaceAllString(s, "")
+	s = todoMarkerPattern.ReplaceAllString(s, "")
 	lines := strings.Split(s, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, ln := range lines {
-		if i := strings.Index(ln, "[[exec:"); i >= 0 {
-			ln = strings.TrimRight(ln[:i], " \t")
-			if strings.TrimSpace(ln) == "" {
-				continue
+		hadMarker := false
+		for _, mk := range []string{"[[exec:", "[[write:", "[[todo:"} {
+			if i := strings.Index(ln, mk); i >= 0 {
+				ln = strings.TrimRight(ln[:i], " \t")
+				hadMarker = true
 			}
+		}
+		if hadMarker && strings.TrimSpace(ln) == "" {
+			continue
 		}
 		kept = append(kept, ln)
 	}
@@ -455,6 +637,174 @@ func stripExecMarkers(s string) string {
 		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
 	}
 	return strings.TrimSpace(s)
+}
+
+// aiAction 是模型在回复里请求的一项操作。
+type aiAction struct {
+	kind    string // exec / write
+	cmd     string
+	path    string
+	body    string
+	invalid string
+}
+
+// aiPlanned 是分类、校验之后、准备执行的操作。
+type aiPlanned struct {
+	kind       string // read / edit / risk / invalid
+	label      string
+	execCmd    string
+	isWrite    bool
+	writePath  string
+	writeBody  string
+	appendMode bool
+	denied     string
+}
+
+func actionLabel(act aiAction) string {
+	if act.kind == "write" {
+		p := strings.TrimSpace(act.path)
+		if p == "" {
+			p = "（未指定路径）"
+		}
+		return "写入文件 " + p
+	}
+	if cmd := strings.TrimSpace(act.cmd); cmd != "" {
+		return cmd
+	}
+	return "未知操作"
+}
+
+// parseFenceAt 从 raw[j:] 解析一个 Markdown 代码围栏（``` 或 ~~~），返回内容与结束位置。
+func parseFenceAt(raw string, j int) (string, int, bool) {
+	if j < 0 || j >= len(raw) {
+		return "", 0, false
+	}
+	delim := ""
+	if strings.HasPrefix(raw[j:], "```") {
+		delim = "```"
+	} else if strings.HasPrefix(raw[j:], "~~~") {
+		delim = "~~~"
+	} else {
+		return "", 0, false
+	}
+	nl := strings.IndexByte(raw[j:], '\n')
+	if nl < 0 {
+		return "", 0, false
+	}
+	lineStart := j + nl + 1
+	pos := lineStart
+	for pos <= len(raw) {
+		lineEnd := len(raw)
+		if i := strings.IndexByte(raw[pos:], '\n'); i >= 0 {
+			lineEnd = pos + i
+		}
+		line := raw[pos:lineEnd]
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, delim) {
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, delim))
+			if rest == "" {
+				body := raw[lineStart:pos]
+				body = strings.TrimSuffix(body, "\n")
+				end := lineEnd
+				if end < len(raw) && raw[end] == '\n' {
+					end++
+				}
+				return body, end, true
+			}
+		}
+		if lineEnd >= len(raw) {
+			break
+		}
+		pos = lineEnd + 1
+	}
+	return "", 0, false
+}
+
+// parseAIActions 从模型回复里解析 [[exec: 命令]] 和 [[write: 路径]]+代码块，
+// 返回清理掉标记后的正文与按出现顺序排列的操作列表。
+func parseAIActions(raw string) (string, []aiAction) {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	var out strings.Builder
+	var actions []aiAction
+	pos := 0
+	for pos < len(raw) {
+		loc := aiActionPattern.FindStringSubmatchIndex(raw[pos:])
+		if loc == nil {
+			out.WriteString(raw[pos:])
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		kind := raw[pos+loc[2] : pos+loc[3]]
+		arg := strings.TrimSpace(raw[pos+loc[4] : pos+loc[5]])
+		out.WriteString(raw[pos:start])
+		pos = end
+		if kind == "exec" {
+			if arg != "" {
+				actions = append(actions, aiAction{kind: "exec", cmd: arg})
+			}
+			continue
+		}
+		// write：跳过标记后面的空白/换行，紧跟一个代码块
+		j := pos
+		for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\n') {
+			j++
+		}
+		body, blockEnd, ok := parseFenceAt(raw, j)
+		if ok {
+			actions = append(actions, aiAction{kind: "write", path: arg, body: body})
+			pos = blockEnd
+		} else {
+			actions = append(actions, aiAction{kind: "write", path: arg, invalid: "写入标记后面缺少完整的代码块"})
+		}
+	}
+	return cleanMarkerResidue(out.String()), actions
+}
+
+func normalizeTodoStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "done", "complete", "completed", "success", "ok", "完成", "已完成", "成功":
+		return "done"
+	case "doing", "in_progress", "in-progress", "running", "进行中", "处理中", "正在执行":
+		return "doing"
+	case "failed", "fail", "error", "blocked", "失败", "出错", "阻塞":
+		return "failed"
+	default:
+		return "pending"
+	}
+}
+
+func parseTodoMarkers(s string) []AITodo {
+	matches := todoMarkerPattern.FindAllStringSubmatch(s, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var out []AITodo
+	idxByText := map[string]int{}
+	for _, m := range matches {
+		status := normalizeTodoStatus(m[1])
+		text := strings.Join(strings.Fields(m[2]), " ")
+		if text == "" {
+			continue
+		}
+		if i, ok := idxByText[text]; ok {
+			out[i].Status = status
+			continue
+		}
+		idxByText[text] = len(out)
+		out = append(out, AITodo{Status: status, Text: text})
+		if len(out) >= 16 {
+			break
+		}
+	}
+	return out
+}
+
+func todoSignature(todos []AITodo) string {
+	parts := make([]string, 0, len(todos))
+	for _, t := range todos {
+		parts = append(parts, t.Status+"\x00"+t.Text)
+	}
+	return strings.Join(parts, "\x01")
 }
 
 // errNote 把执行错误整理成给模型看的一行，成功时为空。
@@ -481,7 +831,580 @@ func trimExecOutput(s string) string {
 	return s[:head] + fmt.Sprintf("\n…（省略 %d 字节）…\n", omitted) + s[len(s)-tail:]
 }
 
-// 只读命令白名单。写操作一律拒绝——AI 可以看，不许动。
+/* ---------------- 写文件：base64 直写，不再拼 heredoc ---------------- */
+
+func normalizeWritePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if len(p) >= 2 {
+		if (p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'') {
+			p = p[1 : len(p)-1]
+		}
+	}
+	return strings.TrimSpace(p)
+}
+
+func writePathRisk(raw string) bool {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	risky := []string{
+		"/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/passwd", "/etc/group",
+		"authorized_keys", "/id_rsa", "/id_ed25519", "/id_ecdsa",
+		"/etc/ssh/sshd_config", "/etc/fstab", "/etc/rc.local", "/etc/profile",
+		"/root/.bashrc", "/root/.bash_profile", "/root/.ssh/",
+	}
+	for _, r := range risky {
+		if strings.Contains(p, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeFileCommand 生成一条不依赖终端输入的写入命令：把内容 base64 解码后重定向到目标文件。
+// 这样不会出现 heredoc / EOF 标记被写进文件的问题。
+func writeFileCommand(rawPath, body string, appendMode bool) (string, error) {
+	path := normalizeWritePath(rawPath)
+	if path == "" {
+		return "", fmt.Errorf("写入路径为空")
+	}
+	if strings.ContainsAny(path, "\n\r\x00") {
+		return "", fmt.Errorf("写入路径不能包含换行或空字符")
+	}
+	if !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "~/") && !strings.HasPrefix(path, "$HOME/") {
+		return "", fmt.Errorf("写入路径必须是绝对路径（收到的路径：%s）", path)
+	}
+	if strings.Contains(path, "'") {
+		return "", fmt.Errorf("写入路径不能包含单引号：%s", path)
+	}
+	enc := base64.StdEncoding.EncodeToString([]byte(body))
+	redir := ">"
+	if appendMode {
+		redir = ">>"
+	}
+	return fmt.Sprintf("printf '%%s' '%s' | base64 -d %s '%s'", enc, redir, path), nil
+}
+
+var (
+	heredocCatAfter  = regexp.MustCompile(`^\s*cat\s+(>>?)\s+(\S+)\s+<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?\s*$`)
+	heredocCatBefore = regexp.MustCompile(`^\s*cat\s+<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?\s+(>>?)\s+(\S+)\s*$`)
+	heredocTee       = regexp.MustCompile(`^\s*tee\s+(-a\s+)?(\S+)\s+<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?\s*$`)
+	heredocIntro     = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?`)
+)
+
+// parseHeredocWrite 识别老式 heredoc 写文件（cat > 文件 <<'EOF' / tee 文件 <<EOF），
+// 成功时返回路径和正文，后面会改走 base64 写入，避免 EOF 标记进文件。
+func parseHeredocWrite(cmd string) (path, body string, appendMode, ok bool) {
+	cmd = strings.ReplaceAll(cmd, "\r\n", "\n")
+	lines := strings.Split(cmd, "\n")
+	if len(lines) < 2 {
+		return "", "", false, false
+	}
+	first := lines[0]
+	var delim string
+	if m := heredocCatAfter.FindStringSubmatch(first); m != nil {
+		appendMode = m[1] == ">>"
+		path = strings.Trim(m[2], `"'`)
+		delim = m[3]
+	} else if m := heredocCatBefore.FindStringSubmatch(first); m != nil {
+		delim = m[1]
+		appendMode = m[2] == ">>"
+		path = strings.Trim(m[3], `"'`)
+	} else if m := heredocTee.FindStringSubmatch(first); m != nil {
+		appendMode = strings.TrimSpace(m[1]) == "-a"
+		path = strings.Trim(m[2], `"'`)
+		delim = m[3]
+	} else {
+		return "", "", false, false
+	}
+	closeIdx := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == delim {
+			closeIdx = i
+			break
+		}
+	}
+	if closeIdx < 0 {
+		return "", "", false, false
+	}
+	for i := closeIdx + 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "" {
+			return "", "", false, false
+		}
+	}
+	body = strings.Join(lines[1:closeIdx], "\n")
+	if body != "" {
+		body += "\n"
+	}
+	return path, body, appendMode, true
+}
+
+func prepareAIAction(act aiAction) aiPlanned {
+	if act.kind == "write" {
+		path := strings.TrimSpace(act.path)
+		label := "写入文件 " + path
+		if path == "" {
+			label = "写入文件（未指定路径）"
+		}
+		p := aiPlanned{kind: "edit", label: label, isWrite: true, writePath: path, writeBody: act.body}
+		if act.invalid != "" {
+			p.kind = "invalid"
+			p.denied = act.invalid
+			return p
+		}
+		cmd, err := writeFileCommand(path, act.body, false)
+		if err != nil {
+			p.kind = "invalid"
+			p.denied = err.Error()
+			return p
+		}
+		p.execCmd = cmd
+		if writePathRisk(path) {
+			p.kind = "risk"
+		}
+		return p
+	}
+	cmd := strings.TrimSpace(act.cmd)
+	// 模型仍给出 heredoc 写文件时，转成 base64 直写，避免把 EOF 标记写进文件
+	if hp, hb, appendMode, ok := parseHeredocWrite(cmd); ok {
+		label := "写入文件 " + hp
+		if appendMode {
+			label = "追加写入文件 " + hp
+		}
+		p := aiPlanned{kind: "edit", label: label, isWrite: true, writePath: hp, writeBody: hb, appendMode: appendMode}
+		wcmd, err := writeFileCommand(hp, hb, appendMode)
+		if err != nil {
+			p.kind = "invalid"
+			p.denied = err.Error()
+			return p
+		}
+		p.execCmd = wcmd
+		if writePathRisk(hp) {
+			p.kind = "risk"
+		}
+		return p
+	}
+	cl := classifyCommand(cmd)
+	return aiPlanned{kind: cl.kind, label: cmd, execCmd: cmd}
+}
+
+/* ---------------- 命令分类：read / edit / risk ---------------- */
+
+type aiCmdClass struct {
+	kind   string // read / edit / risk
+	reason string
+}
+
+type shellTok struct {
+	kind byte // 'w' word, 'o' redirect op, 's' separator
+	text string
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isDigitsOrDash(s string) bool {
+	return s == "-" || allDigits(s)
+}
+
+func isShellAssignment(word string) bool {
+	i := strings.IndexByte(word, '=')
+	if i <= 0 {
+		return false
+	}
+	for j := 0; j < i; j++ {
+		c := word[j]
+		if j == 0 && !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+		if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// tokenizeShell 按 shell 习惯拆词/操作符/分隔符，并识别命令替换、后台执行。
+func tokenizeShell(s string) (toks []shellTok, subst bool, background bool) {
+	var cur strings.Builder
+	curStarted := false
+	flush := func() {
+		if curStarted {
+			toks = append(toks, shellTok{kind: 'w', text: cur.String()})
+			cur.Reset()
+			curStarted = false
+		}
+	}
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\r':
+			flush()
+			i++
+		case '\n':
+			flush()
+			toks = append(toks, shellTok{kind: 's', text: ";"})
+			i++
+		case '\'':
+			curStarted = true
+			i++
+			for i < len(s) && s[i] != '\'' {
+				cur.WriteByte(s[i])
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
+		case '"':
+			curStarted = true
+			i++
+			for i < len(s) && s[i] != '"' {
+				if s[i] == '\\' && i+1 < len(s) {
+					n := s[i+1]
+					if n == '"' || n == '\\' || n == '$' || n == '`' {
+						cur.WriteByte(n)
+						i += 2
+						continue
+					}
+				}
+				if s[i] == '`' || (s[i] == '$' && i+1 < len(s) && s[i+1] == '(') {
+					subst = true
+				}
+				cur.WriteByte(s[i])
+				i++
+			}
+			if i < len(s) {
+				i++
+			}
+		case '\\':
+			i++
+			if i < len(s) {
+				curStarted = true
+				cur.WriteByte(s[i])
+				i++
+			}
+		case '`':
+			subst = true
+			curStarted = true
+			cur.WriteByte(c)
+			i++
+		case '$':
+			if i+1 < len(s) && s[i+1] == '(' {
+				subst = true
+			}
+			curStarted = true
+			cur.WriteByte(c)
+			i++
+		case ';', '|':
+			flush()
+			if i+1 < len(s) && s[i+1] == c {
+				i += 2
+			} else {
+				i++
+			}
+			toks = append(toks, shellTok{kind: 's', text: ";"})
+		case '&':
+			flush()
+			if i+1 < len(s) && s[i+1] == '&' {
+				i += 2
+				toks = append(toks, shellTok{kind: 's', text: ";"})
+				continue
+			}
+			if i+1 < len(s) && s[i+1] == '>' {
+				i += 2
+				toks = append(toks, shellTok{kind: 'o', text: ">&"})
+				continue
+			}
+			background = true
+			i++
+			toks = append(toks, shellTok{kind: 's', text: ";"})
+		case '>', '<':
+			if c == '>' && i+1 < len(s) && s[i+1] == '(' {
+				subst = true
+				i += 2
+				continue
+			}
+			if c == '<' && i+1 < len(s) && s[i+1] == '(' {
+				subst = true
+				i += 2
+				continue
+			}
+			fd := ""
+			if curStarted {
+				t := cur.String()
+				if allDigits(t) {
+					fd = t
+					cur.Reset()
+					curStarted = false
+				} else {
+					flush()
+				}
+			}
+			op := fd
+			if c == '>' {
+				op += ">"
+				if i+1 < len(s) && s[i+1] == '>' {
+					op += ">"
+					i += 2
+				} else {
+					i++
+				}
+				if i < len(s) && s[i] == '&' {
+					op += "&"
+					i++
+				}
+			} else {
+				op += "<"
+				if i+1 < len(s) && s[i+1] == '<' {
+					op += "<"
+					i += 2
+				} else {
+					i++
+				}
+			}
+			toks = append(toks, shellTok{kind: 'o', text: op})
+		default:
+			curStarted = true
+			cur.WriteByte(c)
+			i++
+		}
+	}
+	flush()
+	return
+}
+
+// stripHeredocs 去掉 heredoc 正文和结束行，只留命令行本身参与分类。
+func stripHeredocs(cmd string) string {
+	lines := strings.Split(strings.ReplaceAll(cmd, "\r\n", "\n"), "\n")
+	if len(lines) <= 1 {
+		return cmd
+	}
+	var out []string
+	i := 0
+	for i < len(lines) {
+		line := lines[i]
+		out = append(out, line)
+		delim := ""
+		if m := heredocIntro.FindStringSubmatch(line); m != nil {
+			delim = m[1]
+		}
+		if delim == "" {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(lines) {
+			if strings.TrimSpace(lines[j]) == delim {
+				j++
+				break
+			}
+			j++
+		}
+		i = j
+	}
+	return strings.Join(out, "\n")
+}
+
+func sensitiveTokenReason(tokens []string) string {
+	for _, tok := range tokens {
+		low := strings.ToLower(tok)
+		for _, bad := range sensitiveParts {
+			if strings.Contains(low, bad) {
+				return "涉及敏感文件（" + bad + "），需要确认"
+			}
+		}
+	}
+	return ""
+}
+
+func editTokenRisk(words []string) string {
+	for _, w := range words {
+		if writePathRisk(w) {
+			return "会修改系统关键文件，需要确认"
+		}
+	}
+	return ""
+}
+
+func hasInPlace(args []string) bool {
+	for _, a := range args {
+		if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+			return true
+		}
+	}
+	return false
+}
+
+func isDangerousDevice(path string) bool {
+	return strings.HasPrefix(path, "/dev/sd") || strings.HasPrefix(path, "/dev/nvme") ||
+		strings.HasPrefix(path, "/dev/vd") || strings.HasPrefix(path, "/dev/hd") ||
+		strings.HasPrefix(path, "/dev/xvd") || strings.HasPrefix(path, "/dev/mmcblk") ||
+		strings.HasPrefix(path, "/dev/disk/") || strings.HasPrefix(path, "/dev/md")
+}
+
+func classifySegment(seg []shellTok) aiCmdClass {
+	var words []string
+	hasOutputRedirect := false
+	for i := 0; i < len(seg); i++ {
+		t := seg[i]
+		if t.kind != 'o' {
+			words = append(words, t.text)
+			continue
+		}
+		op := t.text
+		target := ""
+		hasTarget := i+1 < len(seg) && seg[i+1].kind == 'w'
+		if hasTarget {
+			target = seg[i+1].text
+		}
+		if strings.Contains(op, ">") {
+			// >&1 / >&- 只是复制/关闭描述符，不算写文件
+			if strings.HasSuffix(op, "&") || strings.HasPrefix(op, "&") {
+				if !hasTarget || isDigitsOrDash(target) {
+					if hasTarget {
+						i++
+					}
+					continue
+				}
+			}
+			switch target {
+			case "", "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/proc/self/fd/1", "/proc/self/fd/2":
+				if hasTarget {
+					i++
+				}
+				continue
+			}
+			if isDangerousDevice(target) {
+				return aiCmdClass{kind: "risk", reason: "会直接写入磁盘设备"}
+			}
+			if r := sensitiveTokenReason([]string{target}); r != "" {
+				return aiCmdClass{kind: "risk", reason: r}
+			}
+			if editTokenRisk([]string{target}) != "" {
+				return aiCmdClass{kind: "risk", reason: "会修改系统关键文件，需要确认"}
+			}
+			hasOutputRedirect = true
+		} else if op == "<<" || op == "<<<" {
+			return aiCmdClass{kind: "risk", reason: "不支持的输入重定向"}
+		}
+		if hasTarget {
+			i++
+		}
+	}
+	for len(words) > 0 && isShellAssignment(words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		if hasOutputRedirect {
+			return aiCmdClass{kind: "edit"}
+		}
+		return aiCmdClass{kind: "read"}
+	}
+	head := words[0]
+	args := words[1:]
+
+	// 编辑类：新建/写入/复制文件、sed -i 等，默认自动接收编辑
+	switch head {
+	case "mkdir", "touch", "cp", "ln", "tee", "install":
+		if r := sensitiveTokenReason(words); r != "" {
+			return aiCmdClass{kind: "risk", reason: r}
+		}
+		if r := editTokenRisk(words); r != "" {
+			return aiCmdClass{kind: "risk", reason: r}
+		}
+		return aiCmdClass{kind: "edit"}
+	case "sed":
+		if hasInPlace(args) {
+			if r := sensitiveTokenReason(words); r != "" {
+				return aiCmdClass{kind: "risk", reason: r}
+			}
+			if r := editTokenRisk(words); r != "" {
+				return aiCmdClass{kind: "risk", reason: r}
+			}
+			return aiCmdClass{kind: "edit"}
+		}
+	}
+	if hasOutputRedirect {
+		if r := sensitiveTokenReason(words); r != "" {
+			return aiCmdClass{kind: "risk", reason: r}
+		}
+		if r := editTokenRisk(words); r != "" {
+			return aiCmdClass{kind: "risk", reason: r}
+		}
+		return aiCmdClass{kind: "edit"}
+	}
+
+	// 解释器/提权/包装类命令一律需要确认
+	if inList(head, "sudo", "su", "doas", "pkexec", "sh", "bash", "zsh", "dash", "ksh",
+		"fish", "csh", "tcsh", "python", "python2", "python3", "perl", "ruby", "node",
+		"nodejs", "php", "lua", "env", "xargs", "eval", "exec", "nohup", "watch",
+		"timeout", "setsid", "script") || strings.HasPrefix(head, "python3.") {
+		return aiCmdClass{kind: "risk", reason: "会执行任意代码或提权，需要确认"}
+	}
+
+	if reason := readOnlyWords(words); reason != "" {
+		return aiCmdClass{kind: "risk", reason: reason}
+	}
+	return aiCmdClass{kind: "read"}
+}
+
+// classifyCommand 把命令分成 read（查看）/ edit（编辑）/ risk（删除或修改类风险操作）。
+func classifyCommand(cmd string) aiCmdClass {
+	c := strings.TrimSpace(cmd)
+	if c == "" {
+		return aiCmdClass{kind: "invalid", reason: "空命令"}
+	}
+	if len(c) > 8000 {
+		return aiCmdClass{kind: "risk", reason: "命令太长"}
+	}
+	scan := stripHeredocs(c)
+	toks, subst, background := tokenizeShell(scan)
+	if subst {
+		return aiCmdClass{kind: "risk", reason: "包含命令替换或进程替换"}
+	}
+	if background {
+		return aiCmdClass{kind: "risk", reason: "包含后台执行（&）"}
+	}
+	var segs [][]shellTok
+	var cur []shellTok
+	for _, t := range toks {
+		if t.kind == 's' {
+			if len(cur) > 0 {
+				segs = append(segs, cur)
+				cur = nil
+			}
+			continue
+		}
+		cur = append(cur, t)
+	}
+	if len(cur) > 0 {
+		segs = append(segs, cur)
+	}
+	if len(segs) == 0 {
+		return aiCmdClass{kind: "edit"}
+	}
+	overall := "read"
+	for _, seg := range segs {
+		cl := classifySegment(seg)
+		if cl.kind == "risk" || cl.kind == "invalid" {
+			return cl
+		}
+		if cl.kind == "edit" {
+			overall = "edit"
+		}
+	}
+	return aiCmdClass{kind: overall}
+}
+
+// 只读命令白名单。写操作一律拒绝——checkReadOnly 只用于纯查看判断。
 var readOnlyHeads = map[string]bool{
 	"cat": true, "head": true, "tail": true, "less": true, "more": true, "ls": true,
 	"stat": true, "file": true, "du": true, "df": true, "free": true, "uptime": true,
@@ -494,6 +1417,9 @@ var readOnlyHeads = map[string]bool{
 	"realpath": true, "readlink": true, "md5sum": true, "sha256sum": true, "base64": true,
 	"getent": true, "dig": true, "nslookup": true, "ping": true, "traceroute": true,
 	"systemd-analyze": true, "crontab": true, "lsattr": true, "getfacl": true,
+	"cd": true, "pwd": true, "echo": true, "printf": true, "true": true, "false": true,
+	"test": true, "[": true, "sleep": true, "sed": true, "awk": true, "gawk": true,
+	"mawk": true, "which": true, "type": true, "whereis": true, "find": true,
 }
 
 // 敏感文件不允许读：私钥、密码文件、本程序的加密配置。
@@ -540,7 +1466,20 @@ func checkReadOnly(cmd string) string {
 
 // readOnlySegment 判定分隔符之间的一段。
 func readOnlySegment(seg string) string {
-	toks := strings.Fields(seg)
+	return readOnlyWords(strings.Fields(seg))
+}
+
+func firstNonFlag(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
+}
+
+// readOnlyWords 判定一段命令是否允许只读执行；返回空串表示允许。
+func readOnlyWords(toks []string) string {
 	if len(toks) == 0 {
 		return ""
 	}
@@ -560,6 +1499,10 @@ func readOnlySegment(seg string) string {
 		if !inList(args[0], "status", "is-active", "is-enabled", "is-failed", "show",
 			"list-units", "list-unit-files", "list-timers", "list-sockets", "cat", "help") {
 			return "systemctl 只允许查看状态（重启/停止/启用等请手动执行）"
+		}
+	case "service":
+		if len(args) < 2 || args[1] != "status" {
+			return "service 只允许查看 status"
 		}
 	case "journalctl":
 		for _, a := range args {
@@ -604,8 +1547,9 @@ func readOnlySegment(seg string) string {
 	case "curl":
 		for _, a := range args {
 			if inList(a, "-X", "--request", "-d", "--data", "--data-raw", "--data-binary",
-				"-o", "--output", "-T", "--upload-file", "-F", "--form", "-c", "--cookie-jar",
-				"-K", "--config", "--write-out") {
+				"--data-urlencode", "--json", "-o", "--output", "-O", "--remote-name",
+				"--remote-name-all", "-J", "--remote-header-name", "-T", "--upload-file",
+				"-F", "--form", "-c", "--cookie-jar", "-K", "--config") {
 				return "curl 只允许查看响应（不允许发数据/写文件）"
 			}
 		}
@@ -622,13 +1566,36 @@ func readOnlySegment(seg string) string {
 			return "certbot 只允许查看 certificates"
 		}
 	case "ip":
-		if len(args) == 0 || !inList(args[0], "addr", "address", "a", "route", "r", "neigh",
-			"link", "l", "-s", "maddr", "mroute", "tunnel", "rule") {
+		sub := firstNonFlag(args)
+		if !inList(sub, "addr", "address", "a", "route", "r", "neigh", "n", "link", "l",
+			"maddr", "mroute", "tunnel", "rule", "mrule", "mq") {
 			return "ip 只允许查看地址/路由"
+		}
+		for _, a := range args {
+			if inList(a, "add", "del", "delete", "set", "change", "replace", "flush",
+				"append", "prepend", "save", "restore", "up", "down") {
+				return "ip 只允许查看地址/路由，不允许修改"
+			}
+		}
+	case "hostnamectl":
+		if len(args) > 0 && !inList(args[0], "status", "show") {
+			return "hostnamectl 只允许查看状态"
 		}
 	case "timedatectl":
 		if len(args) > 0 && !inList(args[0], "status", "show", "list-timezones") {
 			return "timedatectl 只允许查看时间状态"
+		}
+	case "date":
+		for _, a := range args {
+			if a == "-s" || strings.HasPrefix(a, "--set") {
+				return "date 只允许查看时间，不允许修改"
+			}
+		}
+	case "mount":
+		for _, a := range args {
+			if a == "-a" || a == "--all" || strings.Contains(a, "remount") || strings.HasPrefix(a, "/") {
+				return "mount 只允许查看挂载表"
+			}
 		}
 	case "crontab":
 		if len(args) == 0 || !inList(args[0], "-l") {
@@ -639,6 +1606,36 @@ func readOnlySegment(seg string) string {
 			if inList(a, "-m", "--modify", "-x", "--remove") {
 				return "getfacl 只允许查看"
 			}
+		}
+	case "sed":
+		for _, a := range args {
+			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+				return "sed 只允许查看，不允许 -i 原地修改"
+			}
+		}
+	case "awk", "gawk", "mawk":
+		for _, a := range args {
+			if strings.Contains(a, "system(") || strings.Contains(a, "|") || strings.Contains(a, "getline") {
+				return "awk 只允许简单文本处理"
+			}
+		}
+	case "apt", "apt-get", "yum", "dnf", "apk", "zypper", "pacman", "pip", "pip3", "npm", "yarn", "pnpm", "gem", "composer", "snap", "flatpak":
+		sub := firstNonFlag(args)
+		if !inList(sub, "list", "search", "show", "policy", "info", "depends", "rdepends",
+			"madison", "version", "help", "query") {
+			return "包管理命令只允许查看（安装/卸载/升级请先确认）"
+		}
+	case "apt-cache":
+		// apt-cache 都是查询
+	case "dpkg":
+		sub := firstNonFlag(args)
+		if !inList(sub, "-l", "--list", "-s", "--status", "-L", "-S", "--get-selections") {
+			return "dpkg 只允许查询"
+		}
+	case "rpm":
+		sub := firstNonFlag(args)
+		if !inList(sub, "-qa", "-q", "-qi", "-ql", "-qf", "-qR", "--query", "-V", "--verify") {
+			return "rpm 只允许查询"
 		}
 	default:
 		if !readOnlyHeads[head] {
@@ -676,9 +1673,17 @@ func (a *App) emitAIExec(cmd string) {
 	runtime.EventsEmit(a.ctx, "ai:exec", cmd)
 }
 
-/* ---------------- 写操作授权 ---------------- */
+// emitAITodo 把最新的 Todo 列表推给前端（ai:todo 事件）。
+func (a *App) emitAITodo(termID string, todos []AITodo) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "ai:todo", AITodoEvent{TermID: termID, Todos: todos})
+}
 
-// aiConfirmRequest 是发给前端的授权请求：AI 想执行写操作时，前端弹框让用户点头。
+/* ---------------- 授权 ---------------- */
+
+// aiConfirmRequest 是发给前端的授权请求：AI 想执行需要确认的操作时，前端弹框让用户点头。
 type aiConfirmRequest struct {
 	ID      string   `json:"id"`
 	TermID  string   `json:"termId"`
@@ -693,7 +1698,7 @@ var (
 	aiConfirmWaiters = map[string]chan bool{}
 )
 
-const aiConfirmTimeout = 3 * time.Minute
+const aiConfirmTimeout = 5 * time.Minute
 
 func aiConfirmNew() (string, chan bool) {
 	aiConfirmMu.Lock()
@@ -733,7 +1738,7 @@ func (a *App) askAIExec(termID, title, summary string, cmds []string) (bool, str
 		return aiAskExecHook(a, termID, title, summary, cmds)
 	}
 	if a.ctx == nil {
-		return false, "没有可用的界面来确认这条写操作"
+		return false, "没有可用的界面来确认这条操作"
 	}
 	id, ch := aiConfirmNew()
 	defer aiConfirmForget(id)

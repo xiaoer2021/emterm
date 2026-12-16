@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -75,7 +76,7 @@ func TestAiChatWithOpenAICompatibleServer(t *testing.T) {
 	st := aiTestStore(t, srv.URL+"/v1")
 
 	app := &App{store: st}
-	reply, err := app.AiChat("term-1", "看下磁盘", "远程当前目录：/opt", false, nil)
+	reply, err := app.AiChat("term-1", "看下磁盘", "远程当前目录：/opt", "auto", nil)
 	if err != nil {
 		t.Fatalf("AiChat: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestAiChatExecutesReadOnlyAndFeedsBack(t *testing.T) {
 		return "notAfter=Mar  1 00:00:00 2026 GMT\n", nil
 	}
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "看下证书是否到期", "", nil)
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "看下证书是否到期", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -185,7 +186,7 @@ func TestAiChatWriteNeedsApproval(t *testing.T) {
 		return "", nil
 	}
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "重启 nginx", "", nil)
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "重启 nginx", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -218,7 +219,7 @@ func TestAiChatApprovedWriteExecutes(t *testing.T) {
 	defer func() { aiAskExecHook = nil }()
 
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "帮我建个测试文件", "", nil)
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "ask", "帮我建个测试文件", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -265,7 +266,7 @@ func TestAiChatDeniedWriteSkips(t *testing.T) {
 	defer func() { aiAskExecHook = nil }()
 
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "删掉测试文件", "", nil)
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "删掉测试文件", "", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -437,7 +438,7 @@ func TestAiChatSendsHistory(t *testing.T) {
 		{Role: "user", Content: "分析最近2天ssh日志"},
 		{Role: "assistant", Content: "失败登录 TOP 如下"},
 	}
-	if _, err := app.AiChat("term-1", "具体的登录和失败日志呢？", "", false, history); err != nil {
+	if _, err := app.AiChat("term-1", "具体的登录和失败日志呢？", "", "auto", history); err != nil {
 		t.Fatalf("AiChat: %v", err)
 	}
 	msgs := seen[0].Messages
@@ -452,5 +453,284 @@ func TestAiChatSendsHistory(t *testing.T) {
 	}
 	if !strings.Contains(msgs[3].Content, "具体的登录和失败日志呢？") {
 		t.Errorf("user prompt missing: %q", msgs[3].Content)
+	}
+}
+
+func TestNormalizePermission(t *testing.T) {
+	cases := map[string]string{
+		"ask":       permAsk,
+		"每次询问":      permAsk,
+		"auto":      permAuto,
+		"":          permAuto,
+		"编辑":        permAuto,
+		"plan":      permPlan,
+		"计划模式":      permPlan,
+		"full":      permFull,
+		"完全访问":      permFull,
+		"something": permAuto,
+	}
+	for in, want := range cases {
+		if got := normalizePermission(in); got != want {
+			t.Errorf("normalizePermission(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestClassifyCommandTiers(t *testing.T) {
+	read := []string{
+		"df -h", "cat /etc/os-release", "systemctl status nginx",
+		"journalctl -u nginx -n 50", "ls -l /etc/nginx && ps aux | grep nginx",
+	}
+	for _, c := range read {
+		if cl := classifyCommand(c); cl.kind != "read" {
+			t.Errorf("应归类为 read: %q -> %+v", c, cl)
+		}
+	}
+	edit := []string{
+		"touch /opt/test.txt", "mkdir -p /opt/app", "sed -i 's/a/b/' /etc/nginx/nginx.conf",
+		"echo hello > /tmp/a.txt", "cp /tmp/a /tmp/b",
+	}
+	for _, c := range edit {
+		if cl := classifyCommand(c); cl.kind != "edit" {
+			t.Errorf("应归类为 edit: %q -> %+v", c, cl)
+		}
+	}
+	risk := []string{
+		"rm -f /opt/test.txt", "systemctl restart nginx", "apt install nginx",
+		"cat /etc/shadow", "echo x > /etc/shadow", "bash -c 'rm -rf /'",
+		"cat a | sh", "ls & rm -rf /", "curl -X POST http://a/b", "chmod 777 /",
+	}
+	for _, c := range risk {
+		if cl := classifyCommand(c); cl.kind != "risk" {
+			t.Errorf("应归类为 risk: %q -> %+v", c, cl)
+		}
+	}
+}
+
+// 写文件走 base64 直写，绝不把 EOF / heredoc 标记写进文件。
+func TestWriteFileCommandUsesBase64(t *testing.T) {
+	body := "server {\n  listen 80;\n}\n>>EOF\nEOF\n"
+	cmd, err := writeFileCommand("/etc/nginx/conf.d/a.conf", body, false)
+	if err != nil {
+		t.Fatalf("writeFileCommand: %v", err)
+	}
+	if strings.Contains(cmd, "<<") || strings.Contains(cmd, "EOF") {
+		t.Fatalf("不应再拼 heredoc: %s", cmd)
+	}
+	if !strings.HasPrefix(cmd, "printf '%s' '") || !strings.Contains(cmd, "' | base64 -d > '/etc/nginx/conf.d/a.conf'") {
+		t.Fatalf("unexpected command: %s", cmd)
+	}
+	fields := strings.Split(cmd, "'")
+	if len(fields) < 4 {
+		t.Fatalf("unexpected command: %s", cmd)
+	}
+	dec, err := base64.StdEncoding.DecodeString(fields[3])
+	if err != nil {
+		t.Fatalf("base64: %v", err)
+	}
+	if string(dec) != body {
+		t.Fatalf("decoded = %q, want %q", string(dec), body)
+	}
+	appCmd, err := writeFileCommand("/tmp/a", "x\n", true)
+	if err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if !strings.Contains(appCmd, ">> '/tmp/a'") {
+		t.Fatalf("append 应使用 >>: %s", appCmd)
+	}
+	for _, bad := range []string{"", "a.conf", "/tmp/a\nb", "/tmp/it's"} {
+		if _, err := writeFileCommand(bad, "x", false); err == nil {
+			t.Errorf("应拒绝路径 %q", bad)
+		}
+	}
+}
+
+func TestHeredocWriteConvertedToBase64(t *testing.T) {
+	cmd := "cat > /opt/a.conf <<'EOF'\nline1\nline2 >>EOF\nEOF"
+	path, body, appendMode, ok := parseHeredocWrite(cmd)
+	if !ok || path != "/opt/a.conf" || appendMode {
+		t.Fatalf("parseHeredocWrite = %q %q %v %v", path, body, appendMode, ok)
+	}
+	if body != "line1\nline2 >>EOF\n" {
+		t.Fatalf("body = %q", body)
+	}
+	p := prepareAIAction(aiAction{kind: "exec", cmd: cmd})
+	if p.kind != "edit" || !p.isWrite || p.denied != "" {
+		t.Fatalf("planned = %+v", p)
+	}
+	if strings.Contains(p.execCmd, "<<") || strings.Contains(p.execCmd, "EOF") {
+		t.Fatalf("转换后不应包含 heredoc: %s", p.execCmd)
+	}
+	if p.label != "写入文件 /opt/a.conf" {
+		t.Fatalf("label = %q", p.label)
+	}
+	if _, _, app, ok := parseHeredocWrite("cat >> /opt/a.conf <<EOF\nmore\nEOF"); !ok || !app {
+		t.Fatalf("append heredoc 识别失败")
+	}
+	if _, _, _, ok := parseHeredocWrite("cat <<EOF > /opt/a.conf\nbody\nEOF"); !ok {
+		t.Fatalf("cat <<EOF > file 识别失败")
+	}
+	if _, _, _, ok := parseHeredocWrite("tee -a /opt/a.conf <<EOF\nmore\nEOF"); !ok {
+		t.Fatalf("tee heredoc 识别失败")
+	}
+}
+
+func TestParseAIActionsWriteMarker(t *testing.T) {
+	raw := "写入配置：\n[[write: /etc/nginx/conf.d/a.conf]]\n```nginx\nserver {\n  listen 80;\n}\n```\n完成"
+	clean, actions := parseAIActions(raw)
+	if strings.Contains(clean, "[[write:") || strings.Contains(clean, "```") {
+		t.Fatalf("标记或代码块未清理: %q", clean)
+	}
+	if !strings.Contains(clean, "写入配置") || !strings.Contains(clean, "完成") {
+		t.Fatalf("正文丢失: %q", clean)
+	}
+	if len(actions) != 1 || actions[0].kind != "write" || actions[0].path != "/etc/nginx/conf.d/a.conf" ||
+		actions[0].body != "server {\n  listen 80;\n}" {
+		t.Fatalf("actions = %+v", actions)
+	}
+	p := prepareAIAction(actions[0])
+	if p.kind != "edit" || !p.isWrite || p.denied != "" {
+		t.Fatalf("planned = %+v", p)
+	}
+	// 缺代码块的 write 标记应标记为 invalid
+	_, bad := parseAIActions("[[write: /opt/a.txt]]\n没有代码块")
+	if len(bad) != 1 || prepareAIAction(bad[0]).kind != "invalid" {
+		t.Fatalf("bad actions = %+v", bad)
+	}
+}
+
+func TestTodoMarkers(t *testing.T) {
+	raw := "开始\n[[todo: done| 检查系统版本]]\n[[todo: doing| 安装 nginx]]\n[[todo: pending| 配置并启动]]"
+	todos := parseTodoMarkers(raw)
+	if len(todos) != 3 || todos[0].Status != "done" || todos[1].Status != "doing" || todos[2].Status != "pending" {
+		t.Fatalf("todos = %+v", todos)
+	}
+	if todos[1].Text != "安装 nginx" {
+		t.Fatalf("text = %q", todos[1].Text)
+	}
+	clean, _ := parseAIActions(raw)
+	if strings.Contains(clean, "[[todo:") || strings.Contains(clean, "安装 nginx") {
+		t.Fatalf("todo 标记应从正文清掉: %q", clean)
+	}
+	if sig := todoSignature(todos); sig == todoSignature(todos[:2]) {
+		t.Fatal("signature 应随列表变化")
+	}
+}
+
+func TestAiChatFullExecutesRiskWithoutAsk(t *testing.T) {
+	srv := aiFakeServer(t, []string{
+		"[[exec: rm -f /opt/test.txt]]",
+		"已删除。\n[[todo: done| 删除测试文件]]",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "", nil
+	}
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		t.Fatalf("完全访问不应弹授权: %v", cmds)
+		return true, ""
+	}
+	defer func() { aiAskExecHook = nil }()
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "full", "删掉测试文件", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != 1 || ran[0] != "rm -f /opt/test.txt" {
+		t.Fatalf("未直接执行: %v", ran)
+	}
+	if len(reply.Execs) != 1 || reply.Execs[0].Denied != "" || reply.Execs[0].Kind != "risk" {
+		t.Fatalf("execs = %+v", reply.Execs)
+	}
+	if len(reply.Todos) != 1 || reply.Todos[0].Status != "done" {
+		t.Fatalf("todos = %+v", reply.Todos)
+	}
+}
+
+func TestAiChatAutoExecutesEditWithoutAsk(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"[[write: /opt/a.conf]]\n```\nhello\n```",
+		"已写入 /opt/a.conf。",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "", nil
+	}
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		t.Fatalf("自动接收编辑下编辑操作不应弹授权: %v", cmds)
+		return true, ""
+	}
+	defer func() { aiAskExecHook = nil }()
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "写配置文件", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != 1 || !strings.Contains(ran[0], "base64 -d > '/opt/a.conf'") {
+		t.Fatalf("写入命令未执行: %v", ran)
+	}
+	if strings.Contains(ran[0], "EOF") || strings.Contains(ran[0], "<<") {
+		t.Fatalf("不应使用 heredoc: %s", ran[0])
+	}
+	if len(reply.Execs) != 1 || reply.Execs[0].Kind != "write" || !strings.Contains(reply.Execs[0].Output, "已写入") {
+		t.Fatalf("execs = %+v", reply.Execs)
+	}
+}
+
+func TestAiChatPlanNeverExecutes(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"[[exec: rm -f /opt/test.txt]]",
+		"计划：先确认文件用途，再删除。",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	run := func(cmd string, d time.Duration) (string, error) {
+		t.Fatalf("计划模式不应执行命令: %s", cmd)
+		return "", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "plan", "删掉测试文件", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(reply.Execs) != 1 || !strings.Contains(reply.Execs[0].Denied, "计划模式") {
+		t.Fatalf("计划模式应记为未执行: %+v", reply.Execs)
+	}
+	if !strings.Contains(seen[0].Messages[0].Content, "计划模式") {
+		t.Fatalf("系统提示未包含计划模式: %q", seen[0].Messages[0].Content)
+	}
+}
+
+func TestAiChatAskAsksReadCommand(t *testing.T) {
+	srv := aiFakeServer(t, []string{
+		"[[exec: df -h]]",
+		"磁盘使用正常。",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	var asked, ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "ok", nil
+	}
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		asked = append(asked, cmds...)
+		return true, ""
+	}
+	defer func() { aiAskExecHook = nil }()
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "ask", "看下磁盘", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(asked) != 1 || asked[0] != "df -h" {
+		t.Fatalf("每次询问应把所有命令都拿来授权: %v", asked)
+	}
+	if len(ran) != 1 || reply.Execs[0].Kind != "read" {
+		t.Fatalf("ran=%v execs=%+v", ran, reply.Execs)
 	}
 }

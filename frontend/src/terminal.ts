@@ -167,9 +167,14 @@ export class TermView {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') {
         const sel = this.term.getSelection();
         if (sel) writeClipboard(sel);
+        e.preventDefault();
         return false;
       }
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'v') {
+        // 必须阻止默认粘贴：否则浏览器还会把内容原生粘贴进 xterm 的 textarea，
+        // 再触发一次 onData，剪贴板内容就会被写入两遍。
+        e.preventDefault();
+        e.stopPropagation();
         void readClipboard().then((txt) => {
           if (txt) this.term.paste(txt);
         });
@@ -181,11 +186,14 @@ export class TermView {
         if (sel) {
           writeClipboard(sel);
           this.term.clearSelection();
+          e.preventDefault();
           return false;
         }
         return true;
       }
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        e.stopPropagation();
         void readClipboard().then((txt) => {
           if (txt) this.term.paste(txt);
         });

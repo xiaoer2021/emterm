@@ -9,6 +9,8 @@ export interface SidebarHandlers {
   onEdit: (s: SessionView) => void;
   onDelete: (s: SessionView) => void;
   onDuplicate: (s: SessionView) => void;
+  /** 另存为一个副本会话，并打开编辑框改名字等 */
+  onSaveAs: (s: SessionView) => void;
   onNew: () => void;
   /** 把会话移到某个分组（空字符串 = 移出分组） */
   onMove: (s: SessionView, group: string) => void;
@@ -155,7 +157,8 @@ export class Sidebar {
         contextMenu(me.clientX, me.clientY, [
           { label: '连接', onClick: () => this.handlers.onConnect(s) },
           { label: '编辑…', onClick: () => this.handlers.onEdit(s) },
-          { label: '复制会话', onClick: () => this.handlers.onDuplicate(s) },
+          { label: '复制会话（新开标签）', onClick: () => this.handlers.onDuplicate(s) },
+          { label: '另存为…', onClick: () => this.handlers.onSaveAs(s) },
           'sep',
           {
             label: '移动到分组',

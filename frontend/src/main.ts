@@ -3,6 +3,8 @@ import './style.css';
 import {
   api,
   onEvent,
+  type AITodo,
+  type AITodoEvent,
   type AppInfo,
   type MonitorEvent,
   type SessionInput,
@@ -64,6 +66,8 @@ interface Tab {
   aiStore: AIStore | null;
   /** shell 上报的远程当前目录，拖文件进来就传这里；空 = 用主目录 */
   cwd: string;
+  /** AI 最近一次归纳的 Todo（右侧 Todo 面板） */
+  todos: AITodo[];
 }
 
 interface Group {
@@ -252,6 +256,7 @@ function buildLayout(): void {
     onEdit: (s) => void editSession(s),
     onDelete: (s) => void deleteSession(s),
     onDuplicate: (s) => void duplicateSession(s),
+    onSaveAs: (s) => void saveSessionAs(s),
     onMove: (s, group) => void moveSession(s, group),
     onNew: () => void newSession(),
   });
@@ -445,10 +450,28 @@ function buildLayout(): void {
 
 /* ---------------- tabs ---------------- */
 
+/** 拖拽页签调整顺序：把 dragged 插到 target 前/后。会话组由 members 决定，仅调整普通页签。 */
+function moveTabOrder(draggedId: string, targetId: string, before: boolean): void {
+  if (draggedId === targetId) return;
+  const from = state.tabs.findIndex((x) => x.termId === draggedId);
+  if (from < 0) return;
+  const [moved] = state.tabs.splice(from, 1);
+  const to = state.tabs.findIndex((x) => x.termId === targetId);
+  if (to < 0) {
+    state.tabs.splice(from, 0, moved);
+    return;
+  }
+  state.tabs.splice(before ? to : to + 1, 0, moved);
+}
+
 function renderTabs(): void {
   const bar = ui.tabsEl;
   if (!bar) return;
   clear(bar);
+  let dragTermId = '';
+  const clearDropMarks = (): void => {
+    bar.querySelectorAll('.tab.drop-before, .tab.drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+  };
 
   // 会话组先渲染（一个组只占一个页签）
   for (const g of state.groups) {
@@ -504,7 +527,8 @@ function renderTabs(): void {
       'div',
       {
         class: `tab${tab.termId === state.activeId ? ' active' : ''}${tab.alive ? '' : ' dead'}`,
-        title: tab.subtitle,
+        title: `${tab.subtitle}（可拖拽调整顺序）`,
+        draggable: 'true',
         onclick: () => activate(tab.termId),
         onauxclick: (e: Event) => {
           if ((e as MouseEvent).button === 1) void closeTab(tab.termId);
@@ -540,6 +564,44 @@ function renderTabs(): void {
           ];
           const me = e as MouseEvent;
           contextMenu(me.clientX, me.clientY, menu);
+        },
+        ondragstart: (e: Event) => {
+          dragTermId = tab.termId;
+          const de = e as DragEvent;
+          de.dataTransfer?.setData('text/plain', tab.termId);
+          if (de.dataTransfer) de.dataTransfer.effectAllowed = 'move';
+          el.classList.add('dragging');
+        },
+        ondragend: () => {
+          dragTermId = '';
+          el.classList.remove('dragging');
+          clearDropMarks();
+        },
+        ondragover: (e: Event) => {
+          if (!dragTermId || dragTermId === tab.termId) return;
+          e.preventDefault();
+          const de = e as DragEvent;
+          if (de.dataTransfer) de.dataTransfer.dropEffect = 'move';
+          const rect = el.getBoundingClientRect();
+          const before = de.clientX < rect.left + rect.width / 2;
+          el.classList.toggle('drop-before', before);
+          el.classList.toggle('drop-after', !before);
+        },
+        ondragleave: () => {
+          el.classList.remove('drop-before', 'drop-after');
+        },
+        ondrop: (e: Event) => {
+          e.preventDefault();
+          const rect = el.getBoundingClientRect();
+          const before = (e as DragEvent).clientX < rect.left + rect.width / 2;
+          el.classList.remove('drop-before', 'drop-after');
+          const from = dragTermId;
+          dragTermId = '';
+          el.classList.remove('dragging');
+          if (!from || from === tab.termId) return;
+          moveTabOrder(from, tab.termId, before);
+          renderTabs();
+          saveOpenTabs();
         },
       },
       [
@@ -932,6 +994,12 @@ function aiOptions(tab: Tab): AIPanelOptions {
     },
     context: () => collectAIContext(tab),
     session: () => aiSessionInfo(tab),
+    onTodos: (todos) => {
+      const tb = t(tab.termId);
+      if (!tb) return;
+      tb.todos = todos;
+      tb.tools?.setTodos(todos);
+    },
     sendToTerminal: (text) => tab.view?.insertText(text),
     runCommands: async (cmds, meta) => {
       if (!tab.view || !tab.alive) {
@@ -979,6 +1047,7 @@ function showToolsFor(tab: Tab): void {
       () => toggleTools(false),
       tab.ai ?? undefined,
     );
+    tab.tools.setTodos(tab.todos ?? []);
     ui.toolsHost!.append(tab.tools.el);
   }
   tab.tools.el.classList.remove('hidden');
@@ -1163,6 +1232,7 @@ function createTab(termId: string, s: SessionView): void {
     ai: null,
     aiStore: null,
     cwd: view.currentDir(),
+    todos: [],
   };
 
   // 分屏时每个终端上面的标头（平时隐藏）
@@ -1350,11 +1420,20 @@ async function editSession(s: SessionView): Promise<void> {
   await reloadSessions();
 }
 
+/** 复制会话：对同一个会话再开一条连接，新开一个终端标签。 */
 async function duplicateSession(s: SessionView): Promise<void> {
+  await connectSession(s, false, true);
+}
+
+/** 另存为：生成一个副本会话并立刻打开编辑框，方便改名称/用户等。 */
+async function saveSessionAs(s: SessionView): Promise<void> {
   try {
     const cp = await api.duplicateSession(s.id);
     await reloadSessions();
-    toast(`已复制为「${cp.name}」`, 'ok');
+    const fresh = state.sessions.find((x) => x.id === cp.id) ?? cp;
+    await editSession(fresh);
+    const saved = state.sessions.find((x) => x.id === cp.id) ?? fresh;
+    toast(`已另存为「${saved.name}」`, 'ok');
   } catch (e) {
     toast(String(e), 'error');
   }
@@ -1714,6 +1793,14 @@ async function boot(): Promise<void> {
 
   onEvent<TermDataEvent>('term:data', (p) => {
     t(p.termId)?.view?.write(b64ToBytes(p.data));
+  });
+
+  onEvent<AITodoEvent>('ai:todo', (p) => {
+    const tab = t(p.termId);
+    if (!tab) return;
+    const todos = Array.isArray(p.todos) ? p.todos : [];
+    tab.todos = todos;
+    tab.tools?.setTodos(todos);
   });
 
   onEvent<TermExitEvent>('term:exit', (p) => {

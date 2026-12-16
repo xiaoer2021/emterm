@@ -1,4 +1,4 @@
-import { api, type AIExec, type Settings } from './api';
+import { api, type AIExec, type AIPermission, type AITodo, type Settings } from './api';
 import { askRunPermission } from './cmd-run';
 import { clear, h } from './dom';
 import { openModal } from './modal';
@@ -210,35 +210,83 @@ export interface AIPanelOptions {
   sendToTerminal: (text: string) => void;
   /** 运行命令：先弹权限确认，同意后逐条写进终端执行；返回是否真的开始运行 */
   runCommands: (cmds: string[], meta: { title: string; summary: string }) => Promise<boolean>;
+  /** AI 归纳出 Todo 时通知（右侧 Todo 面板实时更新） */
+  onTodos?: (todos: AITodo[]) => void;
   toast: (message: string, kind?: 'info' | 'ok' | 'error') => void;
   openConfig: () => void;
   onClose?: () => void;
   dialogMode?: boolean;
 }
 
-/** 允许 AI 执行命令的偏好：默认开启；查看类命令直接执行，写操作每次都弹框确认。 */
-const ALLOW_EXEC_KEY = 'emterm.ai.allowExec';
-function loadAllowExec(): boolean {
-  try {
-    return localStorage.getItem(ALLOW_EXEC_KEY) !== '0';
-  } catch {
-    return true;
-  }
+/** AI 四档权限：每次询问 / 自动接收编辑（默认）/ 计划模式 / 完全访问。 */
+export const AI_PERMISSIONS: Array<{ value: AIPermission; label: string; hint: string }> = [
+  {
+    value: 'ask',
+    label: '每次询问',
+    hint: 'AI 请求执行任何命令或写文件前，都会先弹授权框等你点允许',
+  },
+  {
+    value: 'auto',
+    label: '自动接收编辑（默认）',
+    hint: '查看和编辑类操作直接执行；删除、清空、卸载、安装、启停服务等风险操作会先弹授权框',
+  },
+  {
+    value: 'plan',
+    label: '计划模式',
+    hint: '只输出方案和 Todo，不在设备上执行任何操作',
+  },
+  {
+    value: 'full',
+    label: '完全访问',
+    hint: '查看、编辑、删除、安装等所有操作直接执行，不再弹授权框',
+  },
+];
+
+const PERM_KEY = 'emterm.ai.permission';
+const LEGACY_ALLOW_KEY = 'emterm.ai.allowExec';
+
+function normalizePermission(raw: string | null): AIPermission {
+  if (raw === 'ask' || raw === 'auto' || raw === 'plan' || raw === 'full') return raw;
+  return 'auto';
 }
-function saveAllowExec(on: boolean): void {
+
+function loadPermission(): AIPermission {
   try {
-    localStorage.setItem(ALLOW_EXEC_KEY, on ? '1' : '0');
+    const saved = localStorage.getItem(PERM_KEY);
+    if (saved !== null) return normalizePermission(saved);
+    // 旧版本只有一个「允许 AI 执行命令」复选框：关掉过的用户映射成计划模式
+    if (localStorage.getItem(LEGACY_ALLOW_KEY) === '0') return 'plan';
+  } catch {
+    /* ignore */
+  }
+  return 'auto';
+}
+
+function savePermission(perm: AIPermission): void {
+  try {
+    localStorage.setItem(PERM_KEY, perm);
   } catch {
     /* ignore quota */
   }
 }
 
 /** AI 这一轮看过的命令：默认收起，点开能看到真实输出。 */
+const EXEC_KIND_LABEL: Record<string, string> = {
+  read: '查看',
+  edit: '编辑',
+  risk: '风险',
+  write: '写入',
+};
+
 function renderExecs(execs: AIExec[]): HTMLElement {
   const rows = execs.map((e) => {
     const ran = !e.denied;
+    const kind = EXEC_KIND_LABEL[e.kind ?? ''] ?? (ran ? '执行' : '操作');
+    const failed = !!e.err;
+    const badgeText = ran ? (failed ? '失败' : '成功') : '未执行';
     const head = h('summary', { class: 'ai-exec-head' }, [
-      h('span', { class: `ai-exec-badge${ran ? ' ok' : ' deny'}` }, ran ? '已执行' : '未执行'),
+      h('span', { class: `ai-exec-kind kind-${e.kind ?? 'exec'}` }, kind),
+      h('span', { class: `ai-exec-badge${ran ? (failed ? ' fail' : ' ok') : ' deny'}` }, badgeText),
       h('code', { class: 'ai-exec-cmd' }, e.cmd),
     ]);
     const body: HTMLElement[] = [];
@@ -248,7 +296,7 @@ function renderExecs(execs: AIExec[]): HTMLElement {
     return h('details', { class: 'ai-exec' }, [head, ...body]);
   });
   return h('div', { class: 'ai-exec-list' }, [
-    h('div', { class: 'ai-exec-title' }, `AI 实际查看了 ${execs.length} 条命令`),
+    h('div', { class: 'ai-exec-title' }, `AI 实际操作了 ${execs.length} 条`),
     ...rows,
   ]);
 }
@@ -271,8 +319,9 @@ function bindExecBus(panel: AIPanel): void {
       if (!req?.id || !Array.isArray(req.cmds) || !req.cmds.length) return;
       const owner = [...livePanels].find((p) => p.ownsTerm(req.termId));
       if (!owner) {
-        // 没有面板能确认，直接拒绝，别让后端白等
-        void api.aiConfirm(req.id, false).catch(() => undefined);
+        // 找不到对应 AI 面板（比如弹窗已关闭或工具面板切走）时也必须弹框，
+        // 不能静默拒绝，否则用户看到的就是「压根没有弹窗」。
+        void showStandaloneConfirm(req);
         return;
       }
       void owner.handleConfirm(req);
@@ -283,6 +332,20 @@ function bindExecBus(panel: AIPanel): void {
   }
 }
 
+/** 没有对应 AI 面板时的兜底授权弹框：弹窗里直接回给后端。 */
+async function showStandaloneConfirm(req: AIConfirmRequest): Promise<void> {
+  const allow = await askRunPermission({
+    commands: req.cmds,
+    title: req.title || 'AI 请求执行操作',
+    summary: req.summary,
+  });
+  try {
+    await api.aiConfirm(req.id, allow);
+  } catch {
+    /* 后端已经超时放弃，忽略 */
+  }
+}
+
 /** AI 对话视图：侧边栏有会话管理，弹窗只有搜索栏和结果卡片。 */
 export class AIPanel {
   readonly el: HTMLElement;
@@ -290,10 +353,14 @@ export class AIPanel {
   private opts: AIPanelOptions;
   private input: HTMLTextAreaElement;
   private log: HTMLElement;
+  private logWrap: HTMLElement;
+  private backBottomBtn: HTMLButtonElement;
+  private stickBottom = true;
   private sendBtn: HTMLButtonElement;
   private modelSel: HTMLSelectElement;
   private withContext: HTMLInputElement;
-  private allowExec: HTMLInputElement;
+  private permSel: HTMLSelectElement;
+  private permission: AIPermission = loadPermission();
   private targetEl: HTMLElement;
   private targetName: HTMLElement;
   private targetHost: HTMLElement;
@@ -320,14 +387,22 @@ export class AIPanel {
       title: '附带会话信息、远程当前目录、选中文本和最近终端输出',
     }) as HTMLInputElement;
 
-    // 勾上之后 AI 才能在会话里执行命令：查看类直接跑，写操作每次弹框征得同意
-    this.allowExec = h('input', {
-      type: 'checkbox',
-      checked: loadAllowExec(),
-      title: '允许 AI 在当前会话执行命令：查看类（cat/df/systemctl status/openssl x509）直接执行，'
-        + '新建/写入/删除/安装/启停服务会先弹授权框，你点「允许运行」才执行',
-    }) as HTMLInputElement;
-    this.allowExec.addEventListener('change', () => saveAllowExec(this.allowExec.checked));
+    // 四档权限：每次询问 / 自动接收编辑（默认）/ 计划模式 / 完全访问
+    this.permSel = h('select', {
+      class: 'ai-perm-sel',
+      title: 'AI 权限：决定哪些操作直接执行、哪些先弹授权框',
+    }) as HTMLSelectElement;
+    for (const p of AI_PERMISSIONS) {
+      this.permSel.append(h('option', { value: p.value }, p.label));
+    }
+    this.permSel.value = this.permission;
+    this.applyPermTitle();
+    this.permSel.addEventListener('change', () => {
+      this.permission = normalizePermission(this.permSel.value);
+      savePermission(this.permission);
+      this.applyPermTitle();
+      this.opts.toast(`AI 权限已切换为「${AI_PERMISSIONS.find((p) => p.value === this.permission)?.label ?? this.permission}」`, 'ok');
+    });
 
     this.modelSel = h('select', { class: 'ai-model-sel', title: '切换模型' }) as HTMLSelectElement;
     this.modelSel.addEventListener('change', () => {
@@ -352,16 +427,11 @@ export class AIPanel {
     ]);
 
     // Ctrl+Space 弹窗复刻旧搜索框：只有输入框和右侧发送，没有配置/模型/上下文开关
-    const execLabel = h('label', {
-      class: 'ai-ctx-label ai-exec-label',
-      title: '允许 AI 在当前会话执行命令：查看类直接执行，写入/删除/重启/安装会先弹授权框',
-    }, [this.allowExec, h('span', null, opts.dialogMode ? '允许 AI 执行' : '允许 AI 执行命令')]);
-
     const bar: HTMLElement[] = opts.dialogMode
-      ? [execLabel, h('div', { class: 'spacer' }), this.sendBtn]
+      ? [this.permSel, h('div', { class: 'spacer' }), this.sendBtn]
       : [
           h('label', { class: 'ai-ctx-label' }, [this.withContext, h('span', null, '附带终端上下文')]),
-          execLabel,
+          this.permSel,
           h('div', { class: 'spacer' }),
           this.modelSel,
           h('button', {
@@ -376,6 +446,22 @@ export class AIPanel {
     }
 
     this.log = h('div', { class: `ai-log${opts.dialogMode ? ' palette-list' : ''}` });
+    this.backBottomBtn = h('button', {
+      class: 'ai-back-bottom',
+      type: 'button',
+      title: '回到底部',
+      onclick: () => {
+        this.stickBottom = true;
+        this.log.scrollTo({ top: this.log.scrollHeight, behavior: 'smooth' });
+        window.setTimeout(() => this.updateBackBottom(), 260);
+      },
+    }, '↓') as HTMLButtonElement;
+    this.log.addEventListener('scroll', () => {
+      const dist = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight;
+      this.stickBottom = dist <= 36;
+      this.updateBackBottom();
+    });
+    this.logWrap = h('div', { class: 'ai-log-wrap' }, [this.log, this.backBottomBtn]);
     const children: HTMLElement[] = [];
     if (!opts.dialogMode) {
       children.push(this.buildHeader());
@@ -386,7 +472,7 @@ export class AIPanel {
         this.input,
         h('div', { class: 'ai-query-bar' }, bar),
       ]),
-      this.log,
+      this.logWrap,
     );
     this.el = h('div', { class: `ai-pane${opts.dialogMode ? ' dialog-mode' : ''}` }, children);
 
@@ -462,6 +548,75 @@ export class AIPanel {
     livePanels.delete(this);
   }
 
+  private applyPermTitle(): void {
+    const p = AI_PERMISSIONS.find((x) => x.value === this.permission);
+    this.permSel.title = p ? `${p.label}：${p.hint}` : 'AI 权限';
+    this.permSel.classList.toggle('plan', this.permission === 'plan');
+    this.permSel.classList.toggle('full', this.permission === 'full');
+  }
+
+  private updateBackBottom(): void {
+    const dist = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight;
+    const show = dist > 48;
+    this.backBottomBtn.classList.toggle('show', show);
+  }
+
+  /** 历史会话：列出当前终端标签保存过的所有 AI 对话，点一条即可切回去。 */
+  private openHistoryDialog(): void {
+    const store = this.opts.store;
+    const search = h('input', {
+      class: 'input ai-hist-search',
+      placeholder: '搜索历史会话…',
+      autocomplete: 'off',
+    }) as HTMLInputElement;
+    const list = h('div', { class: 'ai-hist-list' });
+    let m: ReturnType<typeof openModal>;
+    const paint = (): void => {
+      clear(list);
+      const q = search.value.trim().toLowerCase();
+      const items = store.sessions.filter((x) => {
+        if (!q) return true;
+        if (x.title.toLowerCase().includes(q)) return true;
+        return x.messages.some((msg) => msg.text.toLowerCase().includes(q));
+      });
+      if (!items.length) {
+        list.append(h('div', { class: 'ai-hist-empty' }, q ? '没有匹配的历史会话' : '还没有历史会话'));
+        return;
+      }
+      for (const item of items) {
+        const last = item.messages.filter((msg) => msg.role === 'ai' && !msg.text.startsWith('AI 正在')).pop()
+          ?? item.messages[item.messages.length - 1];
+        const preview = (last?.text ?? '').replace(/\s+/g, ' ').replace(/[`#*>]/g, '').trim();
+        list.append(h('button', {
+          class: `ai-hist-item${item.id === store.active.id ? ' active' : ''}`,
+          type: 'button',
+          onclick: () => {
+            store.select(item.id);
+            m.close();
+          },
+        }, [
+          h('div', { class: 'ai-hist-top' }, [
+            h('span', { class: 'ai-hist-title' }, item.title || '新对话'),
+            h('span', { class: 'ai-hist-count' }, `${item.messages.length} 条消息`),
+          ]),
+          h('div', { class: 'ai-hist-preview' }, preview ? (preview.length > 90 ? `${preview.slice(0, 90)}…` : preview) : '还没有消息'),
+        ]));
+      }
+    };
+    search.addEventListener('input', paint);
+    paint();
+    m = openModal({
+      title: '历史 AI 会话',
+      body: h('div', { class: 'ai-hist' }, [
+        h('div', { class: 'ai-hist-tip' }, '点一条即可回到那段对话；对话按终端标签分别保存在本机。'),
+        search,
+        list,
+      ]),
+      width: 480,
+    });
+    window.setTimeout(() => search.focus(), 30);
+  }
+
   private buildHeader(): HTMLElement {
     this.histEl = h('div', { class: 'ai-sess-list' });
     return h('div', { class: 'ai-head' }, [
@@ -471,6 +626,11 @@ export class AIPanel {
         title: '新建 AI 会话',
         onclick: () => this.opts.store.newSession(),
       }, '＋'),
+      h('button', {
+        class: 'btn ai-sess-hist',
+        title: '历史会话：查看并快速回到之前的对话',
+        onclick: () => this.openHistoryDialog(),
+      }, '历史会话'),
     ]);
   }
 
@@ -563,10 +723,13 @@ export class AIPanel {
     this.renderTarget();
     this.renderHeader();
     const state = this.opts.store.active;
+    const keepTop = this.log.scrollTop;
+    const wasStick = this.stickBottom;
     clear(this.log);
     if (this.opts.dialogMode && !this.opts.getSettings().aiEndpoint) {
       this.log.append(h('div', { class: 'ai-cfg-hint-row' },
         '还没有配置 AI。请到右侧栏 AI 页签点「配置」，填好模型地址后再回来提问。'));
+      this.updateBackBottom();
       return;
     }
     if (!state.messages.length) {
@@ -580,6 +743,7 @@ export class AIPanel {
           quick,
         ]));
       }
+      this.updateBackBottom();
       return;
     }
     for (const msg of state.messages) {
@@ -596,9 +760,13 @@ export class AIPanel {
       } else {
         // 旧历史里可能残留后端没清干净的 [[exec: …]] 标记，渲染前再兜一次底
         const clean = msg.text
-          .replace(/\[\[exec:[\s\S]*?\]\]/g, '')
+          .replace(/\[\[(?:exec|write|todo):[^\n]*?\]\]/g, '')
           .replace(/\n{3,}/g, '\n\n')
           .trim();
+        const ranCmds = (msg.execs ?? [])
+          .filter((e) => !e.denied)
+          .map((e) => (e.cmd || '').trim())
+          .filter(Boolean);
         // 弹窗里复制 / 发送后立刻收起，别挡着终端；侧边栏保持打开
         content = renderMarkdown(clean, {
           onSend: (code) => this.opts.sendToTerminal(code),
@@ -611,6 +779,8 @@ export class AIPanel {
               });
             }
           },
+          // 后端这一轮已经执行过的命令不再提供「运行」按钮，避免重复执行
+          isRan: (cmd) => ranCmds.includes(cmd.trim()),
           onAction: this.opts.dialogMode ? () => this.opts.onClose?.() : undefined,
         });
       }
@@ -625,7 +795,8 @@ export class AIPanel {
       ]));
     }
     window.requestAnimationFrame(() => {
-      this.log.scrollTop = this.log.scrollHeight;
+      this.log.scrollTop = wasStick ? this.log.scrollHeight : keepTop;
+      this.updateBackBottom();
     });
   }
 
@@ -657,6 +828,7 @@ export class AIPanel {
     state.pushHistory(prompt);
     this.historyAt = state.promptHistory.length;
     this.input.value = '';
+    this.stickBottom = true;
     state.add('user', prompt);
     state.add('ai', 'AI 正在思考…');
     state.busy = true;
@@ -665,8 +837,11 @@ export class AIPanel {
     state.notify();
 
     try {
-      const reply = await api.aiChat(this.opts.termId, prompt, context, this.allowExec.checked, history);
+      const reply = await api.aiChat(this.opts.termId, prompt, context, this.permission, history);
       state.setLast(reply.content, reply.execs);
+      if (Array.isArray(reply.todos) && reply.todos.length) {
+        this.opts.onTodos?.(reply.todos);
+      }
     } catch (e) {
       state.setLast(`调用失败：${String(e)}`);
     } finally {

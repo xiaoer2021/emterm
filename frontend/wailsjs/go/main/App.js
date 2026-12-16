@@ -86,6 +86,10 @@ export function DropUpload(arg1, arg2, arg3) {
   return window['go']['main']['App']['DropUpload'](arg1, arg2, arg3);
 }
 
+export function DuplicateSession(arg1) {
+  return window['go']['main']['App']['DuplicateSession'](arg1);
+}
+
 export function FirewallAction(arg1, arg2, arg3) {
   return window['go']['main']['App']['FirewallAction'](arg1, arg2, arg3);
 }

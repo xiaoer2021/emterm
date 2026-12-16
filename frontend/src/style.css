@@ -6086,12 +6086,14 @@ body.resizing-h .term-area { pointer-events: none; }
 .ai-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 6px; padding: 6px; }
 /* 侧边栏：标题 → 历史 → 输入框；弹窗：只有搜索栏 → 结果卡片 */
 .ai-pane .ai-head { order: 0; flex: none; }
-.ai-pane .ai-log { order: 1; }
+.ai-pane .ai-log-wrap { order: 1; position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ai-pane .ai-log { order: initial; flex: 1; min-height: 0; }
 .ai-pane .ai-target { order: 2; }
 .ai-pane .ai-query { order: 3; }
 .ai-pane.dialog-mode .ai-target { order: 0; }
 .ai-pane.dialog-mode .ai-query { order: 1; }
-.ai-pane.dialog-mode .ai-log { order: 2; }
+.ai-pane.dialog-mode .ai-log-wrap { order: 2; flex: none; min-height: 0; }
+.ai-pane.dialog-mode .ai-log { max-height: 56vh; flex: none; }
 /* 输入框上方的「当前会话」：备注 + IP，一眼看出在问哪台机器 */
 .ai-target { flex: none; display: flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%; align-self: flex-start; padding: 5px 11px; border: 1px solid var(--border-soft); border-radius: 999px; background: var(--bg-2); box-shadow: 0 2px 10px rgba(0, 0, 0, .16); font-size: 11.5px; line-height: 1.5; }
 .ai-target[hidden] { display: none; }
@@ -6266,3 +6268,66 @@ body.resizing-h .term-area { pointer-events: none; }
 .ai-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; max-width: 460px; margin-top: 10px; }
 .ai-quick-item { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); color: var(--text-dim); font-size: 11px; line-height: 1.4; text-align: left; padding: 7px 9px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
 .ai-quick-item:hover { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+
+/* ---------- 页签拖拽排序 ---------- */
+.tab[draggable='true'] { cursor: grab; }
+.tab.dragging { opacity: .5; cursor: grabbing; }
+.tab.drop-before::before, .tab.drop-after::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+}
+.tab.drop-before::before { left: -1px; }
+.tab.drop-after::before { right: -1px; }
+
+/* ---------- AI 四档权限 / 回到底部 / 历史会话 ---------- */
+.ai-perm-sel { height: 26px; max-width: 158px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 11px; padding: 0 5px; outline: none; cursor: pointer; }
+.ai-perm-sel:focus { border-color: var(--accent); }
+.ai-perm-sel.plan { border-color: #e6c07b; color: #e6c07b; }
+.ai-perm-sel.full { border-color: var(--danger); color: var(--danger); }
+.ai-back-bottom { position: absolute; right: 14px; bottom: 12px; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--border); background: var(--bg-3); color: var(--text); box-shadow: 0 3px 10px rgba(0, 0, 0, .28); cursor: pointer; display: none; z-index: 2; font-size: 14px; line-height: 1; padding: 0; }
+.ai-back-bottom.show { display: block; }
+.ai-back-bottom:hover { border-color: var(--accent); color: var(--accent); }
+.ai-sess-hist { height: 24px; padding: 0 8px; font-size: 10px; flex: none; }
+.ai-hist { display: flex; flex-direction: column; gap: 8px; }
+.ai-hist-tip { font-size: 11px; color: var(--text-dim); }
+.ai-hist-search { width: 100%; }
+.ai-hist-list { display: flex; flex-direction: column; gap: 5px; max-height: 52vh; overflow: auto; }
+.ai-hist-item { text-align: left; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); padding: 8px 10px; color: var(--text); cursor: pointer; font: inherit; }
+.ai-hist-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.ai-hist-item.active { border-color: var(--accent); }
+.ai-hist-top { display: flex; align-items: center; gap: 8px; width: 100%; }
+.ai-hist-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-hist-count { flex: none; font-size: 10px; color: var(--text-dim); }
+.ai-hist-preview { font-size: 11px; color: var(--text-dim); line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ai-hist-empty { padding: 16px; text-align: center; font-size: 11px; color: var(--text-dim); }
+.ai-exec-kind { flex: none; font-size: 9px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-dim); }
+.ai-exec-kind.kind-risk { color: #e6c07b; border-color: rgba(230, 192, 123, .4); }
+.ai-exec-kind.kind-write, .ai-exec-kind.kind-edit { color: var(--accent-2); border-color: rgba(91, 157, 255, .35); }
+.ai-exec-badge.fail { color: var(--danger); border-color: rgba(255, 107, 107, .35); }
+.ai-code-ran { font-size: 10px; color: var(--accent-2); padding: 2px 6px; border: 1px solid rgba(91, 157, 255, .35); border-radius: 5px; white-space: nowrap; }
+
+/* ---------- 右侧 Todo 面板 ---------- */
+.tools-view[data-view='todo'] { height: 100%; overflow: auto; }
+.todo-card { display: flex; flex-direction: column; gap: 8px; }
+.todo-summary { font-size: 10px; color: var(--text-dim); margin-left: auto; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo-hint { font-size: 11px; color: var(--text-dim); line-height: 1.6; }
+.todo-list { display: flex; flex-direction: column; gap: 6px; }
+.todo-empty { padding: 18px 8px; text-align: center; font-size: 11px; color: var(--text-dim); line-height: 1.7; border: 1px dashed var(--border); border-radius: 8px; }
+.todo-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2); }
+.todo-step { flex: none; min-width: 16px; font-size: 10px; color: var(--text-dim); font-family: var(--mono, ui-monospace, Consolas, monospace); padding-top: 2px; }
+.todo-icon { flex: none; width: 17px; height: 17px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; border: 1px solid var(--border); color: var(--text-dim); }
+.todo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.todo-text { font-size: 12px; line-height: 1.55; color: var(--text); overflow-wrap: anywhere; }
+.todo-state { font-size: 10px; color: var(--text-dim); }
+.todo-row.doing { border-color: var(--accent); }
+.todo-row.doing .todo-icon { color: var(--accent); border-color: var(--accent); animation: aiSpin 1.2s linear infinite; }
+.todo-row.done .todo-icon { color: #3ecf8e; border-color: rgba(62, 207, 142, .5); }
+.todo-row.failed { border-color: rgba(255, 107, 107, .45); }
+.todo-row.failed .todo-icon { color: var(--danger); border-color: rgba(255, 107, 107, .5); }
+.todo-row.failed .todo-state { color: var(--danger); }

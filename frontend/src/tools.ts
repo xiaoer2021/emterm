@@ -1,5 +1,6 @@
 import {
   api,
+  type AITodo,
   type Container,
   type FirewallInfo,
   type LogInsight,
@@ -18,7 +19,7 @@ import type { AIPanel } from './ai';
 import { confirmDialog, openModal, promptText, toast } from './modal';
 import { openNginxEditor, TEMPLATES } from './nginx-editor';
 
-type ViewKey = 'all' | 'ai' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'proc' | 'route' | 'fw' | 'logs';
+type ViewKey = 'all' | 'ai' | 'cpu' | 'mem' | 'disk' | 'net' | 'docker' | 'nginx' | 'k8s' | 'proc' | 'route' | 'fw' | 'logs' | 'todo';
 type GroupKey = 'res' | 'net' | 'services';
 type TabId = ViewKey | GroupKey;
 type TabGroup = 'top' | GroupKey;
@@ -47,6 +48,7 @@ const TOOL_TABS: ToolTabMeta[] = [
   { id: 'route', label: '路由', group: 'net' },
   { id: 'fw', label: '防火墙', group: 'net' },
   { id: 'logs', label: '日志', group: 'top' },
+  { id: 'todo', label: 'Todo', group: 'top' },
 ];
 
 interface ToolLayoutItem {
@@ -175,6 +177,7 @@ const ACCENT: Record<Exclude<ViewKey, 'all'>, string> = {
   route: '#7fd88f',
   fw: '#f07178',
   logs: '#e6c07b',
+  todo: '#a78bfa',
 };
 
 const RING_R = 34;
@@ -307,6 +310,9 @@ export class ToolsPanel {
   private fwHistory: string[] = [];
 
   private aiPanel?: AIPanel;
+  private todos: AITodo[] = [];
+  private todoSummary!: HTMLElement;
+  private todoList!: HTMLElement;
 
   constructor(
     termId: string,
@@ -333,6 +339,7 @@ export class ToolsPanel {
       route: this.buildRoute(),
       fw: this.buildFw(),
       logs: this.buildLogs(),
+      todo: this.buildTodo(),
     };
     this.tabBar = h('div', { class: 'tools-tabs' });
     this.viewHost = h('div', { class: 'tools-content' });
@@ -716,6 +723,60 @@ export class ToolsPanel {
     const t = r.el.querySelector('.ring-title');
     if (t) t.textContent = title;
     r.sub.textContent = sub;
+  }
+
+  /** 右侧最末尾的 Todo 面板：展示 AI 归纳的任务步骤和每一步成功/失败。 */
+  setTodos(todos: AITodo[]): void {
+    this.todos = Array.isArray(todos) ? todos.slice() : [];
+    this.renderTodos();
+  }
+
+  private buildTodo(): HTMLElement {
+    this.todoSummary = h('div', { class: 'todo-summary' }, '等待 AI 归纳任务步骤');
+    this.todoList = h('div', { class: 'todo-list' });
+    const view = this.makeView('todo', [
+      h('section', { class: 'tcard full todo-card' }, [
+        h('div', { class: 'tcard-head' }, [
+          h('span', { class: 'tcard-title' }, [h('span', null, '任务 Todo')]),
+          this.todoSummary,
+        ]),
+        h('div', { class: 'todo-hint' }, 'AI 会把全部任务和问题归纳成步骤列在这里，每一步的进行中、成功或失败会实时更新。'),
+        this.todoList,
+      ]),
+    ]);
+    this.renderTodos();
+    return view;
+  }
+
+  private renderTodos(): void {
+    if (!this.todoList) return;
+    clear(this.todoList);
+    const todos = this.todos;
+    const counts = { done: 0, failed: 0, doing: 0, pending: 0 } as Record<string, number>;
+    for (const t of todos) {
+      const st = ['done', 'failed', 'doing'].includes(t.status) ? t.status : 'pending';
+      counts[st] = (counts[st] ?? 0) + 1;
+    }
+    this.todoSummary.textContent = todos.length
+      ? `共 ${todos.length} 步 · 成功 ${counts.done} · 进行中 ${counts.doing} · 待处理 ${counts.pending} · 失败 ${counts.failed}`
+      : '等待 AI 归纳任务步骤';
+    if (!todos.length) {
+      this.todoList.append(h('div', { class: 'todo-empty' }, '还没有 Todo。在 AI 页签里说明要安装、配置或排查的问题，AI 会拆成步骤并同步到这里。'));
+      return;
+    }
+    const icons: Record<string, string> = { pending: '○', doing: '◐', done: '✓', failed: '✕' };
+    const labels: Record<string, string> = { pending: '待处理', doing: '进行中', done: '成功', failed: '失败' };
+    todos.forEach((t, i) => {
+      const st = ['done', 'failed', 'doing'].includes(t.status) ? t.status : 'pending';
+      this.todoList.append(h('div', { class: `todo-row ${st}`, 'data-status': st }, [
+        h('span', { class: 'todo-step' }, String(i + 1)),
+        h('span', { class: 'todo-icon' }, icons[st] ?? '○'),
+        h('div', { class: 'todo-main' }, [
+          h('div', { class: 'todo-text' }, t.text),
+          h('div', { class: 'todo-state' }, labels[st] ?? st),
+        ]),
+      ]));
+    });
   }
 
   private buildAll(label: string): HTMLElement {
