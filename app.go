@@ -16,7 +16,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.4.13"
+const appVersion = "0.4.14"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -260,6 +260,11 @@ func (a *App) SetWindowBounds(x, y, w, h int) {
 
 func (a *App) SaveWindowSize() {
 	if a.ctx == nil || a.store == nil {
+		return
+	}
+	// 最大化/全屏时的尺寸不能当成普通窗口尺寸存下来，
+	// 否则下次启动会开成一个占满屏幕却不能通过拖动标题栏缩小的普通窗口。
+	if runtime.WindowIsMaximised(a.ctx) || runtime.WindowIsFullscreen(a.ctx) {
 		return
 	}
 	w, h := runtime.WindowGetSize(a.ctx)

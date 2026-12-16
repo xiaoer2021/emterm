@@ -51,7 +51,7 @@ export function analyzeRisks(cmds: string[]): Risk[] {
   add('warn', /\b(docker|podman)\s+(rm|rmi|stop|kill|prune|system prune)/, '删除或停止容器/镜像，服务可能中断');
   add('warn', /\b(kill|pkill|killall)\s/, '终止进程，可能中断业务或连接');
   add('warn', /\b(chmod|chown|chgrp)\s/, '修改权限或属主，配置可能因此失效');
-  add('warn', /(>>?\s*\S|(^|\s)tee\s)/, '写入或覆盖文件，原内容可能被替换');
+  add('warn', /(>>?\s*(?!&[0-9-]|\/?dev\/(?:null|stdout|stderr|tty)\b)(?=[^\s>])\S|(^|\s)tee\s)/, '写入或覆盖文件，原内容可能被替换');
   add('warn', /\b(useradd|userdel|usermod|passwd|chpasswd)\b/, '变更系统账号或密码');
   add('info', /\b(mv|cp)\s/, '复制或移动文件，目标已存在会被覆盖');
 

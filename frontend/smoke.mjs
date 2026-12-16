@@ -228,6 +228,7 @@ const MOCK = `
     ListSessions: async () => SESSIONS,
     WindowHint: async () => ({ w: 0, h: 0 }), SetWindowSize: async () => {}, SaveWindowSize: async () => {},
     WindowBounds: async () => ({ x: 0, y: 0, w: 1200, h: 800 }), SetWindowBounds: async () => {},
+    StartWindowDrag: async () => { (window.__startWindowDragCalls = window.__startWindowDragCalls || []).push(1); },
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
     DuplicateSession: async (id) => {
       const src = SESSIONS.find((s) => s.id === id) || SESSIONS[0];
@@ -531,6 +532,14 @@ report.emptyVisible = await evaluate(`!document.querySelector('.empty').classLis
 report.overflowX = await evaluate(`document.documentElement.scrollWidth - window.innerWidth`);
 report.tabNewButtons = await evaluate(`document.querySelectorAll('.tab-new').length`);
 report.titlebar = await evaluate(`document.querySelectorAll('.titlebar').length`);
+report.titlebarDrag = await evaluate(`(() => {
+  const tb = document.querySelector('.titlebar');
+  const style = getComputedStyle(tb).getPropertyValue('--wails-draggable').trim();
+  tb.dispatchEvent(new MouseEvent('mousedown', { button: 0, detail: 1, bubbles: true, screenX: 100, screenY: 10 }));
+  window.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, bubbles: true, screenX: 104, screenY: 10 }));
+  window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  return 'css=' + style + ' calls=' + (window.__startWindowDragCalls || []).length;
+})()`);
 report.winButtons = await evaluate(`document.querySelectorAll('.win-btn').length`);
 report.toolbar = await evaluate(`document.querySelectorAll('.toolbar').length`);
 report.oldTopbar = await evaluate(`document.querySelectorAll('.topbar').length`);
@@ -804,6 +813,16 @@ report.aiSendBtnReady = await evaluate(`(() => {
   const b = document.querySelector('.ai-pane:not(.dialog-mode) .ai-send-btn');
   return b ? 'disabled=' + b.disabled + ' ready=' + b.classList.contains('ready') : 'none';
 })()`);
+report.aiSendBtnPos = await evaluate(`(() => {
+  const i = document.querySelector('.ai-pane:not(.dialog-mode) .ai-input');
+  const b = document.querySelector('.ai-pane:not(.dialog-mode) .ai-send-btn');
+  if (!i || !b) return 'none';
+  const ir = i.getBoundingClientRect(), br = b.getBoundingClientRect();
+  return 'in=' + (br.left >= ir.left && br.right <= ir.right && br.top >= ir.top && br.bottom <= ir.bottom)
+    + ' dy=' + Math.round(Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)))
+    + ' svg=' + !!b.querySelector('.ai-send-icon svg')
+    + ' arrow=' + ((b.querySelector('.ai-send-icon')?.textContent || '').includes('↑'));
+})()`);
 await evaluate(`(() => {
   const i = document.querySelector('.ai-pane:not(.dialog-mode) .ai-input');
   i.value = '';
@@ -930,6 +949,14 @@ report.aiBackBottomCenter = await evaluate(`(() => {
   const bg = getComputedStyle(btn).backgroundColor;
   return 'dx=' + Math.round(Math.abs((br.left + br.width / 2) - (lr.left + lr.width / 2)))
     + ' size=' + Math.round(br.width) + ' bg=' + bg;
+})()`);
+report.aiBackBottomIcon = await evaluate(`(() => {
+  const btn = document.querySelector('.ai-dialog .ai-back-bottom');
+  if (!btn) return 'none';
+  const svg = btn.querySelector('svg');
+  const glyph = (btn.textContent || '').trim();
+  const h = Math.round(svg?.getBoundingClientRect().height || 0);
+  return 'svg=' + !!svg + ' h=' + h + ' glyph="' + glyph + '"';
 })()`);
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
 await sleep(200);
@@ -1095,6 +1122,15 @@ report.aiWaitingSpinner = await evaluate(`(() => {
 report.aiStopBtnBusy = await evaluate(`(() => {
   const b = document.querySelector('.ai-dialog .ai-send-btn');
   return b ? 'busy=' + b.classList.contains('busy') + ' title=' + b.title : 'none';
+})()`);
+report.aiStopBtnPos = await evaluate(`(() => {
+  const i = document.querySelector('.ai-dialog .ai-input');
+  const b = document.querySelector('.ai-dialog .ai-send-btn');
+  if (!i || !b) return 'none';
+  const ir = i.getBoundingClientRect(), br = b.getBoundingClientRect();
+  return 'in=' + (br.left >= ir.left && br.right <= ir.right && br.top >= ir.top && br.bottom <= ir.bottom)
+    + ' dy=' + Math.round(Math.abs((br.top + br.height / 2) - (ir.top + ir.height / 2)))
+    + ' inWrap=' + !!b.closest('.ai-input-wrap');
 })()`);
 await evaluate(`document.querySelector('.ai-dialog .ai-send-btn')?.click()`);
 await sleep(80);

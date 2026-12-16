@@ -438,7 +438,11 @@ export class AIPanel {
       'aria-label': '发送',
       onclick: () => this.onSendClick(),
     }, [
-      h('span', { class: 'ai-send-icon', 'aria-hidden': 'true' }, '↑'),
+      h('span', {
+        class: 'ai-send-icon',
+        'aria-hidden': 'true',
+        html: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 2 4.6 20.1a.6.6 0 0 0 .82.78L12 18.2l6.58 2.68a.6.6 0 0 0 .82-.78z"/></svg>',
+      }),
       h('span', { class: 'ai-stop-icon', 'aria-hidden': 'true' }),
     ]) as HTMLButtonElement;
 
@@ -454,7 +458,7 @@ export class AIPanel {
 
     // Ctrl+Space 弹窗复刻旧搜索框：只有输入框和右侧发送，没有配置/模型/上下文开关
     const bar: HTMLElement[] = opts.dialogMode
-      ? [this.permSel, h('div', { class: 'spacer' }), this.sendBtn]
+      ? [this.permSel]
       : [
           h('label', { class: 'ai-ctx-label' }, [this.withContext, h('span', null, '附带终端上下文')]),
           this.permSel,
@@ -465,7 +469,6 @@ export class AIPanel {
             title: '配置 AI 模型地址',
             onclick: () => this.opts.openConfig(),
           }, '配置'),
-          this.sendBtn,
         ];
     if (!opts.dialogMode && opts.onClose) {
       bar.push(h('button', { class: 'btn icon', title: '关闭', onclick: opts.onClose }, '✕'));
@@ -481,7 +484,13 @@ export class AIPanel {
         this.log.scrollTo({ top: this.log.scrollHeight, behavior: 'smooth' });
         window.setTimeout(() => this.updateBackBottom(), 260);
       },
-    }, '↓') as HTMLButtonElement;
+    }, [
+      h('span', {
+        class: 'ai-back-icon',
+        'aria-hidden': 'true',
+        html: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg>',
+      }),
+    ]) as HTMLButtonElement;
     this.log.addEventListener('scroll', () => {
       const dist = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight;
       this.stickBottom = dist <= 36;
@@ -496,7 +505,7 @@ export class AIPanel {
     children.push(
       this.targetEl,
       h('div', { class: 'ai-query' }, [
-        this.input,
+        h('div', { class: 'ai-input-wrap' }, [this.input, this.sendBtn]),
         h('div', { class: 'ai-query-bar' }, bar),
       ]),
       this.logWrap,

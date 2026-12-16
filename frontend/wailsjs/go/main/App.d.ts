@@ -156,6 +156,8 @@ export function StartForward(arg1:string,arg2:store.Forward):Promise<sshx.Forwar
 
 export function StartMonitor(arg1:string):Promise<void>;
 
+export function StartWindowDrag():Promise<void>;
+
 export function StopForward(arg1:string,arg2:string):Promise<void>;
 
 export function StopMonitor(arg1:string):Promise<void>;

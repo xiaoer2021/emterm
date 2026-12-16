@@ -221,7 +221,7 @@ function buildLayout(): void {
   const winBtn = (cls: string, title: string, icon: SVGElement, fn: () => void): HTMLElement =>
     h('button', { class: `win-btn ${cls}`, title, style: '--wails-draggable: no-drag', onclick: fn }, [icon]);
 
-  const titlebar = h('header', { class: 'titlebar', style: '--wails-draggable: drag' }, [
+  const titlebar = h('header', { class: 'titlebar', style: '--wails-draggable: no-drag' }, [
     h('div', { class: 'brand' }, [
       brandMark,
       h('span', { class: 'brand-name' }, 'EmTerm'),
@@ -248,6 +248,32 @@ function buildLayout(): void {
   titlebar.addEventListener('dblclick', (e) => {
     if ((e.target as HTMLElement).closest('.win-controls')) return;
     window.runtime.WindowToggleMaximise?.();
+  });
+  // 自己处理标题栏拖动：窗口最大化时由后端先恢复成正常大小再拖动
+  let titleDragAt: { x: number; y: number } | null = null;
+  titlebar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.detail !== 1) {
+      titleDragAt = null;
+      return;
+    }
+    if ((e.target as HTMLElement).closest('.win-controls, .ver, button, a, input, select')) {
+      titleDragAt = null;
+      return;
+    }
+    titleDragAt = { x: e.screenX, y: e.screenY };
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!titleDragAt) return;
+    if ((e.buttons & 1) === 0) {
+      titleDragAt = null;
+      return;
+    }
+    if (Math.abs(e.screenX - titleDragAt.x) + Math.abs(e.screenY - titleDragAt.y) < 4) return;
+    titleDragAt = null;
+    void api.startWindowDrag();
+  });
+  window.addEventListener('mouseup', () => {
+    titleDragAt = null;
   });
 
   const sidebarEl = h('aside', { class: 'sidebar' });
@@ -1762,11 +1788,15 @@ async function boot(): Promise<void> {
   // 先决定窗口大小：有记录就用记录，没有就按屏幕分辨率取一个合适的尺寸
   try {
     const hint = await api.windowHint();
-    if (hint && hint.w >= 600 && hint.h >= 400) {
+    const availW = window.screen.availWidth;
+    const availH = window.screen.availHeight;
+    const fullScreenHint =
+      hint && hint.w >= Math.round(availW * 0.98) && hint.h >= Math.round(availH * 0.98);
+    if (hint && hint.w >= 600 && hint.h >= 400 && !fullScreenHint) {
       await api.setWindowSize(hint.w, hint.h);
     } else {
-      const w = Math.round(Math.min(1600, Math.max(1024, window.screen.availWidth * 0.86)));
-      const h = Math.round(Math.min(980, Math.max(660, window.screen.availHeight * 0.86)));
+      const w = Math.round(Math.min(1600, Math.max(1024, availW * 0.86)));
+      const h = Math.round(Math.min(980, Math.max(660, availH * 0.86)));
       await api.setWindowSize(w, h);
     }
   } catch {

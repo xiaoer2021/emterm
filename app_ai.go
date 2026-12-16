@@ -1414,8 +1414,175 @@ func classifySegment(seg []shellTok) aiCmdClass {
 	return aiCmdClass{kind: "read"}
 }
 
+// readDollarSubst 从 s[i] == '$'、s[i+1] == '(' 开始读取 $(...) 内部命令。
+func readDollarSubst(s string, i int) (string, int, bool) {
+	start := i + 2
+	depth := 1
+	j := start
+	for j < len(s) {
+		c := s[j]
+		switch c {
+		case '\\':
+			j += 2
+		case '\'':
+			j++
+			for j < len(s) && s[j] != '\'' {
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+		case '"':
+			j++
+			for j < len(s) && s[j] != '"' {
+				if s[j] == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				j++
+			}
+			if j < len(s) {
+				j++
+			}
+		case '(':
+			depth++
+			j++
+		case ')':
+			depth--
+			j++
+			if depth == 0 {
+				return s[start : j-1], j, true
+			}
+		default:
+			j++
+		}
+	}
+	return "", len(s), false
+}
+
+// readBacktickSubst 从 s[i] == '`' 开始读取 `...` 内部命令。
+func readBacktickSubst(s string, i int) (string, int, bool) {
+	start := i + 1
+	j := start
+	for j < len(s) {
+		if s[j] == '\\' && j+1 < len(s) {
+			j += 2
+			continue
+		}
+		if s[j] == '`' {
+			return s[start:j], j + 1, true
+		}
+		j++
+	}
+	return "", len(s), false
+}
+
+// splitCommandSubstitutions 把 $(...) 和 `...` 命令替换换成占位词并收集内部命令，
+// 以便递归校验；进程替换 <(...) / >(...) 仍直接按风险处理。
+func splitCommandSubstitutions(s string) (string, []string, string) {
+	var out strings.Builder
+	var subs []string
+	i := 0
+	n := len(s)
+	for i < n {
+		c := s[i]
+		switch c {
+		case '\\':
+			out.WriteByte(c)
+			i++
+			if i < n {
+				out.WriteByte(s[i])
+				i++
+			}
+		case '\'':
+			out.WriteByte(c)
+			i++
+			for i < n && s[i] != '\'' {
+				out.WriteByte(s[i])
+				i++
+			}
+			if i < n {
+				out.WriteByte(s[i])
+				i++
+			}
+		case '"':
+			out.WriteByte(c)
+			i++
+			for i < n && s[i] != '"' {
+				if s[i] == '\\' && i+1 < n {
+					out.WriteByte(s[i])
+					out.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
+				if s[i] == '`' {
+					inner, next, ok := readBacktickSubst(s, i)
+					if !ok {
+						return "", nil, "包含未闭合的命令替换"
+					}
+					subs = append(subs, inner)
+					out.WriteString("__subst__")
+					i = next
+					continue
+				}
+				if s[i] == '$' && i+1 < n && s[i+1] == '(' {
+					inner, next, ok := readDollarSubst(s, i)
+					if !ok {
+						return "", nil, "包含未闭合的命令替换"
+					}
+					subs = append(subs, inner)
+					out.WriteString("__subst__")
+					i = next
+					continue
+				}
+				out.WriteByte(s[i])
+				i++
+			}
+			if i < n {
+				out.WriteByte(s[i])
+				i++
+			}
+		case '`':
+			inner, next, ok := readBacktickSubst(s, i)
+			if !ok {
+				return "", nil, "包含未闭合的命令替换"
+			}
+			subs = append(subs, inner)
+			out.WriteString("__subst__")
+			i = next
+		case '$':
+			if i+1 < n && s[i+1] == '(' {
+				inner, next, ok := readDollarSubst(s, i)
+				if !ok {
+					return "", nil, "包含未闭合的命令替换"
+				}
+				subs = append(subs, inner)
+				out.WriteString("__subst__")
+				i = next
+				continue
+			}
+			out.WriteByte(c)
+			i++
+		case '>', '<':
+			if i+1 < n && s[i+1] == '(' {
+				return "", nil, "包含进程替换"
+			}
+			out.WriteByte(c)
+			i++
+		default:
+			out.WriteByte(c)
+			i++
+		}
+	}
+	return out.String(), subs, ""
+}
+
 // classifyCommand 把命令分成 read（查看）/ edit（编辑）/ risk（删除或修改类风险操作）。
 func classifyCommand(cmd string) aiCmdClass {
+	return classifyCommandDepth(cmd, 0)
+}
+
+func classifyCommandDepth(cmd string, depth int) aiCmdClass {
 	c := strings.TrimSpace(cmd)
 	if c == "" {
 		return aiCmdClass{kind: "invalid", reason: "空命令"}
@@ -1423,7 +1590,27 @@ func classifyCommand(cmd string) aiCmdClass {
 	if len(c) > 8000 {
 		return aiCmdClass{kind: "risk", reason: "命令太长"}
 	}
+	if depth > 6 {
+		return aiCmdClass{kind: "risk", reason: "命令替换嵌套过深"}
+	}
 	scan := stripHeredocs(c)
+	scan, subs, subErr := splitCommandSubstitutions(scan)
+	if subErr != "" {
+		return aiCmdClass{kind: "risk", reason: subErr}
+	}
+	for _, sub := range subs {
+		if strings.TrimSpace(sub) == "" {
+			return aiCmdClass{kind: "risk", reason: "命令替换内容为空"}
+		}
+		cl := classifyCommandDepth(sub, depth+1)
+		if cl.kind != "read" {
+			reason := cl.reason
+			if reason == "" {
+				reason = "包含写入或修改操作"
+			}
+			return aiCmdClass{kind: "risk", reason: "命令替换中包含需要确认的操作：" + reason}
+		}
+	}
 	toks, subst, background := tokenizeShell(scan)
 	if subst {
 		return aiCmdClass{kind: "risk", reason: "包含命令替换或进程替换"}
@@ -1636,6 +1823,8 @@ var readOnlyGuards = map[string]func(args []string) string{
 	"gradle":       versionGuard("gradle", "-version", "--version", "-v"),
 	"go":           guardGo,
 	"dotnet":       guardDotnet,
+	"sar":          guardSar,
+	"command":      guardCommand,
 	"sort":         guardSort,
 	"uniq":         guardUniq,
 	"tree":         guardTree,
@@ -1814,7 +2003,7 @@ func guardContainer(name string) func(args []string) string {
 			sub = args[1]
 		}
 		if !inList(sub, "ps", "ls", "list", "images", "logs", "inspect", "version",
-			"info", "top", "port", "df", "du", "events", "diff", "history") {
+			"info", "top", "port", "df", "du", "events", "diff", "history", "stats") {
 			return name + " 只允许查看"
 		}
 		return ""
@@ -2089,6 +2278,31 @@ func guardGo(args []string) string {
 	default:
 		return "go 只允许查看（version/env/doc/list），构建/运行需要确认"
 	}
+}
+
+// guardSar：sar 只允许查看系统活动；-o/--output 会把数据写文件，按风险处理。
+func guardSar(args []string) string {
+	if len(args) == 0 {
+		return "sar 只允许查看（如 sar -q）"
+	}
+	for _, a := range args {
+		if a == "--output" || strings.HasPrefix(a, "--output=") ||
+			(a == "-o" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'o'))) {
+			return "sar 只允许查看，不允许 -o 写文件"
+		}
+	}
+	return ""
+}
+
+// guardCommand：command -v/-V 只查询命令路径；其它形式会执行后续命令，按风险处理。
+func guardCommand(args []string) string {
+	if len(args) == 0 {
+		return "command 需要参数"
+	}
+	if inList(args[0], "-v", "-V") {
+		return ""
+	}
+	return "command 会执行后续命令，需要确认"
 }
 
 func guardDotnet(args []string) string {

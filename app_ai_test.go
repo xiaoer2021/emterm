@@ -542,6 +542,14 @@ func TestCommandRiskTablesAndPseudoRiskRedirects(t *testing.T) {
 		"uniq -c",
 		"hostname",
 		"hostname -f",
+		"command -v sar >/dev/null && sar -q @image 2>&1",
+		`echo "sysstat/sar 未安装"`,
+		"sar -q",
+		"sar -r 1 1",
+		"docker stats --no-stream",
+		"docker inspect $(docker ps -q) 2>/dev/null",
+		"docker stats --no-stream $(docker ps -q)",
+		"echo $(date)",
 	}
 	for _, c := range read {
 		if cl := classifyCommand(c); cl.kind != "read" {
@@ -579,6 +587,16 @@ func TestCommandRiskTablesAndPseudoRiskRedirects(t *testing.T) {
 		"uniq /tmp/a /etc/y",
 		"hostname newname",
 		"sudo --version",
+		"sar -o /tmp/a 1 1",
+		"command",
+		"command -v sar && rm -rf /",
+		"command sh -c id",
+		"cat $(rm -rf /)",
+		"cat `rm -rf /`",
+		"docker inspect $(docker rm -f web)",
+		"echo $(echo hi > /tmp/a)",
+		"echo $(rm -rf /)",
+		"echo `rm -rf /`",
 	}
 	for _, c := range risk {
 		if cl := classifyCommand(c); cl.kind != "risk" {

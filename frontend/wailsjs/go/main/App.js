@@ -306,6 +306,10 @@ export function StartMonitor(arg1) {
   return window['go']['main']['App']['StartMonitor'](arg1);
 }
 
+export function StartWindowDrag() {
+  return window['go']['main']['App']['StartWindowDrag']();
+}
+
 export function StopForward(arg1, arg2) {
   return window['go']['main']['App']['StopForward'](arg1, arg2);
 }
