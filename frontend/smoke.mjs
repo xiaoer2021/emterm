@@ -297,6 +297,7 @@ const MOCK = `
     },
     AiTest: async () => '连接正常',
     AiModels: async () => ['gpt-4o-mini', 'deepseek-chat'],
+    AiStop: async (termId) => { (window.__aiStopCalls = window.__aiStopCalls || []).push(termId); },
     AiConfirm: async (id, allow) => { (window.__aiConfirmCalls = window.__aiConfirmCalls || []).push(id + ':' + allow); },
     Connect: async (id) => {
       if (id === 'fail') return { ok: false, termId: '', needTrust: false, host: '', fingerprint: '',
@@ -789,11 +790,47 @@ report.aiPermSelect = await evaluate(`(() => {
   return 'value=' + sel.value + ' options=' + [...sel.options].map(o => o.textContent).join('|');
 })()`);
 report.aiHistoryEntry = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess-hist').length`);
+report.aiSendBtnIdle = await evaluate(`(() => {
+  const b = document.querySelector('.ai-pane:not(.dialog-mode) .ai-send-btn');
+  return b ? 'disabled=' + b.disabled + ' ready=' + b.classList.contains('ready') : 'none';
+})()`);
+await evaluate(`(() => {
+  const i = document.querySelector('.ai-pane:not(.dialog-mode) .ai-input');
+  i.value = '测试发送按钮';
+  i.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+})()`);
+report.aiSendBtnReady = await evaluate(`(() => {
+  const b = document.querySelector('.ai-pane:not(.dialog-mode) .ai-send-btn');
+  return b ? 'disabled=' + b.disabled + ' ready=' + b.classList.contains('ready') : 'none';
+})()`);
+await evaluate(`(() => {
+  const i = document.querySelector('.ai-pane:not(.dialog-mode) .ai-input');
+  i.value = '';
+  i.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+})()`);
 await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-hist')?.click()`);
 await sleep(250);
-report.aiHistoryDialog = await evaluate(`document.querySelectorAll('.modal .ai-hist-item').length`);
-await evaluate(`document.querySelector('.modal-head .btn')?.click()`);
-await sleep(150);
+report.aiHistoryInline = await evaluate(`(() => {
+  const pane = document.querySelector('.ai-pane:not(.dialog-mode)');
+  const items = pane?.querySelectorAll('.ai-history-view .ai-hist-item') || [];
+  const when = pane?.querySelector('.ai-history-view .ai-hist-when')?.textContent || '';
+  return 'open=' + !!pane?.classList.contains('history-open')
+    + ' modal=' + document.querySelectorAll('.modal .ai-hist-item').length
+    + ' items=' + items.length
+    + ' when=' + /^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$/.test(when.trim())
+    + ' queryHidden=' + (getComputedStyle(pane.querySelector('.ai-query')).display === 'none');
+})()`);
+await shot('ui-11i-ai-history.png');
+await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-history-view .ai-hist-item')?.click()`);
+await sleep(200);
+report.aiHistoryOpenBack = await evaluate(`(() => {
+  const pane = document.querySelector('.ai-pane:not(.dialog-mode)');
+  const wrap = pane?.querySelector('.ai-log-wrap');
+  return 'open=' + !!pane?.classList.contains('history-open')
+    + ' logVisible=' + (wrap ? getComputedStyle(wrap).display !== 'none' : false);
+})()`);
 
 // AI 回复里的命令块：逐条拆分、按钮不重叠、配色、弹窗点完自动关闭
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
@@ -881,6 +918,18 @@ report.aiBackBottomAfter = await evaluate(`(() => {
   if (!log || !btn) return 'none';
   const dist = Math.round(log.scrollHeight - log.scrollTop - log.clientHeight);
   return 'dist=' + dist + ' shown=' + btn.classList.contains('show');
+})()`);
+report.aiBackBottomCenter = await evaluate(`(() => {
+  const log = document.querySelector('.ai-dialog .ai-log');
+  const btn = document.querySelector('.ai-dialog .ai-back-bottom');
+  if (!log || !btn) return 'none';
+  log.scrollTop = 0;
+  log.dispatchEvent(new Event('scroll'));
+  const lr = log.getBoundingClientRect();
+  const br = btn.getBoundingClientRect();
+  const bg = getComputedStyle(btn).backgroundColor;
+  return 'dx=' + Math.round(Math.abs((br.left + br.width / 2) - (lr.left + lr.width / 2)))
+    + ' size=' + Math.round(br.width) + ' bg=' + bg;
 })()`);
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
 await sleep(200);
@@ -1043,7 +1092,14 @@ report.aiWaitingSpinner = await evaluate(`(() => {
   if (!w) return 'none';
   return 'spinner=' + w.querySelectorAll('.ai-spinner').length + ' text=' + (w.querySelector('.ai-waiting-text')?.textContent || '');
 })()`);
-await sleep(600);
+report.aiStopBtnBusy = await evaluate(`(() => {
+  const b = document.querySelector('.ai-dialog .ai-send-btn');
+  return b ? 'busy=' + b.classList.contains('busy') + ' title=' + b.title : 'none';
+})()`);
+await evaluate(`document.querySelector('.ai-dialog .ai-send-btn')?.click()`);
+await sleep(80);
+report.aiStopCalled = await evaluate(`'calls=' + (window.__aiStopCalls || []).length + ' title=' + (document.querySelector('.ai-dialog .ai-send-btn')?.title || '')`);
+await sleep(500);
 await evaluate(`(() => { const i = document.querySelector('.ai-dialog .ai-input'); i.value = '第二问'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
 await sleep(650);
 report.aiHistorySent = await evaluate(`(() => {

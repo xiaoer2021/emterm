@@ -25,6 +25,8 @@ interface ChatSnapshot {
   title: string;
   messages: AIMessage[];
   promptHistory: string[];
+  /** 最后一次使用的时间戳（毫秒），旧数据可能没有 */
+  updatedAt?: number;
 }
 
 function newID(): string {
@@ -37,6 +39,7 @@ export class AIChatState {
   title = '新对话';
   messages: AIMessage[] = [];
   promptHistory: string[] = [];
+  updatedAt = Date.now();
   busy = false;
   private listeners = new Set<() => void>();
 
@@ -58,6 +61,7 @@ export class AIChatState {
       this.title = text.replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
     }
     this.messages.push({ role, text, execs });
+    this.updatedAt = Date.now();
     this.notify();
   }
 
@@ -66,6 +70,7 @@ export class AIChatState {
     const last = this.messages[this.messages.length - 1];
     last.text = text;
     last.execs = execs?.length ? execs : undefined;
+    this.updatedAt = Date.now();
     this.notify();
   }
 
@@ -85,7 +90,7 @@ export class AIChatState {
         })),
       };
     });
-    return { id: this.id, title: this.title, messages, promptHistory: this.promptHistory };
+    return { id: this.id, title: this.title, messages, promptHistory: this.promptHistory, updatedAt: this.updatedAt };
   }
 
   static fromJSON(data: ChatSnapshot): AIChatState {
@@ -93,8 +98,17 @@ export class AIChatState {
     s.title = data.title || '新对话';
     s.messages = Array.isArray(data.messages) ? data.messages : [];
     s.promptHistory = Array.isArray(data.promptHistory) ? data.promptHistory : [];
+    s.updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
     return s;
   }
+}
+
+/** 历史会话列表里的「最后使用」：完整日期 + 时间。 */
+function formatUsedAt(ts: number): string {
+  if (!ts) return '时间未记录';
+  const d = new Date(ts);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 /** 每个终端标签持有多段 AI 会话，侧边栏与 Ctrl+Space 弹窗共享当前那段。 */
@@ -228,7 +242,7 @@ export const AI_PERMISSIONS: Array<{ value: AIPermission; label: string; hint: s
   {
     value: 'auto',
     label: '自动接收编辑（默认）',
-    hint: '查看和编辑类操作直接执行；删除、清空、卸载、安装、启停服务等风险操作会先弹授权框',
+    hint: '查看和编辑类操作（含 2>&1 等描述符重定向）直接执行；删除、清空、卸载、安装、启停服务等真正风险操作才会先弹授权框',
   },
   {
     value: 'plan',
@@ -365,6 +379,11 @@ export class AIPanel {
   private targetName: HTMLElement;
   private targetHost: HTMLElement;
   private histEl: HTMLElement | null = null;
+  private histBtn: HTMLButtonElement | null = null;
+  private historyView: HTMLElement;
+  private historyOpen = false;
+  private histQuery = '';
+  private stopping = false;
   private unsubStore: () => void;
   private unsubChat: () => void;
   private activeChatID = '';
@@ -380,6 +399,7 @@ export class AIPanel {
       placeholder: '输入你要 AI 帮忙处理的事…  Enter 发送 / Shift+Enter 换行',
       onkeydown: (e) => this.onInputKey(e as KeyboardEvent),
     }) as HTMLTextAreaElement;
+    this.input.addEventListener('input', () => this.updateSendButton());
 
     this.withContext = h('input', {
       type: 'checkbox',
@@ -412,9 +432,15 @@ export class AIPanel {
     });
 
     this.sendBtn = h('button', {
-      class: 'btn primary ai-send',
-      onclick: () => void this.submit(),
-    }, '发送') as HTMLButtonElement;
+      class: 'ai-send-btn',
+      type: 'button',
+      title: '发送（Enter）',
+      'aria-label': '发送',
+      onclick: () => this.onSendClick(),
+    }, [
+      h('span', { class: 'ai-send-icon', 'aria-hidden': 'true' }, '↑'),
+      h('span', { class: 'ai-stop-icon', 'aria-hidden': 'true' }),
+    ]) as HTMLButtonElement;
 
     // 输入框上方那一条「当前会话」：备注 + IP，像悬浮工具栏一样贴着输入框
     this.targetName = h('span', { class: 'ai-target-name' });
@@ -462,6 +488,7 @@ export class AIPanel {
       this.updateBackBottom();
     });
     this.logWrap = h('div', { class: 'ai-log-wrap' }, [this.log, this.backBottomBtn]);
+    this.historyView = h('div', { class: 'ai-history-view' });
     const children: HTMLElement[] = [];
     if (!opts.dialogMode) {
       children.push(this.buildHeader());
@@ -473,6 +500,7 @@ export class AIPanel {
         h('div', { class: 'ai-query-bar' }, bar),
       ]),
       this.logWrap,
+      this.historyView,
     );
     this.el = h('div', { class: `ai-pane${opts.dialogMode ? ' dialog-mode' : ''}` }, children);
 
@@ -561,24 +589,50 @@ export class AIPanel {
     this.backBottomBtn.classList.toggle('show', show);
   }
 
-  /** 历史会话：列出当前终端标签保存过的所有 AI 对话，点一条即可切回去。 */
-  private openHistoryDialog(): void {
+  /** 历史会话：点右上角按钮把 AI 会话区切换成内嵌历史列表，再点条目打开。 */
+  private toggleHistory(): void {
+    if (this.historyOpen) {
+      this.closeHistory();
+      return;
+    }
+    this.historyOpen = true;
+    this.el.classList.add('history-open');
+    this.histBtn?.classList.add('active');
+    this.renderHistory();
+    this.updateSendButton();
+  }
+
+  private closeHistory(): void {
+    if (!this.historyOpen) return;
+    this.historyOpen = false;
+    this.el.classList.remove('history-open');
+    this.histBtn?.classList.remove('active');
+    this.input.focus();
+    this.render();
+  }
+
+  /** 绘制内嵌历史列表：显示最后使用日期+时间，点一条直接打开该会话。 */
+  private renderHistory(): void {
     const store = this.opts.store;
+    clear(this.historyView);
     const search = h('input', {
       class: 'input ai-hist-search',
       placeholder: '搜索历史会话…',
       autocomplete: 'off',
     }) as HTMLInputElement;
+    search.value = this.histQuery;
     const list = h('div', { class: 'ai-hist-list' });
-    let m: ReturnType<typeof openModal>;
     const paint = (): void => {
       clear(list);
-      const q = search.value.trim().toLowerCase();
-      const items = store.sessions.filter((x) => {
-        if (!q) return true;
-        if (x.title.toLowerCase().includes(q)) return true;
-        return x.messages.some((msg) => msg.text.toLowerCase().includes(q));
-      });
+      const q = this.histQuery.trim().toLowerCase();
+      const items = store.sessions
+        .filter((x) => {
+          if (!q) return true;
+          if (x.title.toLowerCase().includes(q)) return true;
+          return x.messages.some((msg) => msg.text.toLowerCase().includes(q));
+        })
+        .slice()
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       if (!items.length) {
         list.append(h('div', { class: 'ai-hist-empty' }, q ? '没有匹配的历史会话' : '还没有历史会话'));
         return;
@@ -591,46 +645,62 @@ export class AIPanel {
           class: `ai-hist-item${item.id === store.active.id ? ' active' : ''}`,
           type: 'button',
           onclick: () => {
+            this.historyOpen = false;
+            this.el.classList.remove('history-open');
+            this.histBtn?.classList.remove('active');
             store.select(item.id);
-            m.close();
+            this.input.focus();
+            this.render();
           },
         }, [
           h('div', { class: 'ai-hist-top' }, [
             h('span', { class: 'ai-hist-title' }, item.title || '新对话'),
             h('span', { class: 'ai-hist-count' }, `${item.messages.length} 条消息`),
+            h('span', { class: 'ai-hist-when', title: '最后使用时间' }, formatUsedAt(item.updatedAt)),
           ]),
           h('div', { class: 'ai-hist-preview' }, preview ? (preview.length > 90 ? `${preview.slice(0, 90)}…` : preview) : '还没有消息'),
         ]));
       }
     };
-    search.addEventListener('input', paint);
-    paint();
-    m = openModal({
-      title: '历史 AI 会话',
-      body: h('div', { class: 'ai-hist' }, [
-        h('div', { class: 'ai-hist-tip' }, '点一条即可回到那段对话；对话按终端标签分别保存在本机。'),
-        search,
-        list,
-      ]),
-      width: 480,
+    search.addEventListener('input', () => {
+      this.histQuery = search.value;
+      paint();
     });
-    window.setTimeout(() => search.focus(), 30);
+    paint();
+    this.historyView.append(
+      h('div', { class: 'ai-hist-bar' }, [
+        h('button', {
+          class: 'btn ai-hist-back',
+          title: '返回当前对话',
+          onclick: () => this.closeHistory(),
+        }, '← 返回对话'),
+        h('div', { class: 'ai-hist-heading' }, '历史会话'),
+      ]),
+      h('div', { class: 'ai-hist-tip' }, '点一条即可打开那段对话；对话按终端标签分别保存在本机。'),
+      search,
+      list,
+    );
+    window.setTimeout(() => search.focus(), 20);
   }
 
   private buildHeader(): HTMLElement {
     this.histEl = h('div', { class: 'ai-sess-list' });
+    this.histBtn = h('button', {
+      class: 'btn ai-sess-hist',
+      title: '历史会话：查看并快速回到之前的对话',
+      onclick: () => this.toggleHistory(),
+    }, '历史会话') as HTMLButtonElement;
     return h('div', { class: 'ai-head' }, [
       this.histEl,
       h('button', {
         class: 'btn icon ai-sess-add',
         title: '新建 AI 会话',
-        onclick: () => this.opts.store.newSession(),
+        onclick: () => {
+          this.opts.store.newSession();
+          if (this.historyOpen) this.closeHistory();
+        },
       }, '＋'),
-      h('button', {
-        class: 'btn ai-sess-hist',
-        title: '历史会话：查看并快速回到之前的对话',
-        onclick: () => this.openHistoryDialog(),
-      }, '历史会话'),
+      this.histBtn,
     ]);
   }
 
@@ -683,7 +753,10 @@ export class AIPanel {
         h('button', {
           class: 'ai-sess-name',
           title: s.title,
-          onclick: () => store.select(s.id),
+          onclick: () => {
+            store.select(s.id);
+            if (this.historyOpen) this.closeHistory();
+          },
         }, s.title || '新对话'),
         h('button', {
           class: 'ai-sess-x',
@@ -722,6 +795,11 @@ export class AIPanel {
   private render(): void {
     this.renderTarget();
     this.renderHeader();
+    this.updateSendButton();
+    if (this.historyOpen) {
+      this.renderHistory();
+      return;
+    }
     const state = this.opts.store.active;
     const keepTop = this.log.scrollTop;
     const wasStick = this.stickBottom;
@@ -800,6 +878,46 @@ export class AIPanel {
     });
   }
 
+  /** 输入框右侧按钮：空闲时发送，AI 处理中切成停止。 */
+  private onSendClick(): void {
+    if (this.opts.store.active.busy) {
+      void this.stopCurrent();
+      return;
+    }
+    void this.submit();
+  }
+
+  /** 发送按钮状态：没输入内容时置灰，输入后高亮；处理中显示停止图标。 */
+  private updateSendButton(): void {
+    const busy = this.opts.store.active.busy;
+    const stopping = busy && this.stopping;
+    const hasText = this.input.value.trim().length > 0;
+    this.sendBtn.classList.toggle('busy', busy);
+    this.sendBtn.classList.toggle('ready', !busy && hasText);
+    this.sendBtn.disabled = stopping || (!busy && !hasText);
+    this.sendBtn.title = stopping ? '正在停止…' : busy ? '停止当前 AI 处理' : '发送（Enter）';
+    this.sendBtn.setAttribute('aria-label', stopping ? '正在停止' : busy ? '停止' : '发送');
+  }
+
+  /** 停止当前会话正在进行的 AI 请求。 */
+  private async stopCurrent(): Promise<void> {
+    const state = this.opts.store.active;
+    if (!state.busy || this.stopping) return;
+    this.stopping = true;
+    this.sendBtn.disabled = true;
+    this.sendBtn.title = '正在停止…';
+    const last = state.messages[state.messages.length - 1];
+    if (last?.role === 'ai' && last.text.startsWith('AI ')) {
+      last.text = '正在停止当前处理…';
+      state.notify();
+    }
+    try {
+      await api.aiStop(this.opts.termId);
+    } catch {
+      /* 后端可能已经结束，忽略 */
+    }
+  }
+
   private async submit(preset?: string): Promise<void> {
     const state = this.opts.store.active;
     if (state.busy) return;
@@ -832,8 +950,8 @@ export class AIPanel {
     state.add('user', prompt);
     state.add('ai', 'AI 正在思考…');
     state.busy = true;
-    this.sendBtn.disabled = true;
-    this.sendBtn.textContent = '思考中';
+    this.stopping = false;
+    this.updateSendButton();
     state.notify();
 
     try {
@@ -843,11 +961,11 @@ export class AIPanel {
         this.opts.onTodos?.(reply.todos);
       }
     } catch (e) {
-      state.setLast(`调用失败：${String(e)}`);
+      state.setLast(this.stopping ? '已停止当前处理。' : `调用失败：${String(e)}`);
     } finally {
       state.busy = false;
-      this.sendBtn.disabled = false;
-      this.sendBtn.textContent = '发送';
+      this.stopping = false;
+      this.updateSendButton();
       state.notify();
       this.input.focus();
     }

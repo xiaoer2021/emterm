@@ -507,6 +507,138 @@ func TestClassifyCommandTiers(t *testing.T) {
 	}
 }
 
+// 风险命令表与伪风险重定向：可控命令和 2>&1 / 2>/dev/null 等不申请授权，
+// 真正风险的操作仍然归为 risk，默认 auto 模式下会弹授权框。
+func TestCommandRiskTablesAndPseudoRiskRedirects(t *testing.T) {
+	read := []string{
+		"java -version 2>&1",
+		`java -version 2>&1; echo "---"; which java 2>&1`,
+		"which java 2>&1",
+		"systemctl status nginx 2>/dev/null",
+		"nginx -t 2>&1",
+		"cat /etc/os-release 2>/dev/null",
+		"ls -l /etc/nginx >/dev/null 2>&1",
+		"ls -l /etc/nginx 2>&1 | grep conf",
+		"python3 --version",
+		"python -V",
+		"node -v",
+		"bash --version",
+		"mvn -version",
+		"npm --version",
+		"dpkg -l",
+		"rpm -qa",
+		"go version",
+		"dotnet --info",
+		"git status",
+		"git log --oneline -5",
+		"git config --get user.name",
+		"git branch -a",
+		"git remote -v",
+		"kubectl get pods -A",
+		"firewall-cmd --list-all",
+		"iptables -nvL",
+		"apt list --installed",
+		"sort -u /etc/hosts",
+		"uniq -c",
+		"hostname",
+		"hostname -f",
+	}
+	for _, c := range read {
+		if cl := classifyCommand(c); cl.kind != "read" {
+			t.Errorf("应归类为 read: %q -> %+v", c, cl)
+		}
+	}
+	edit := []string{
+		"echo hi > /tmp/a.txt 2>&1",
+		"mkdir -p /opt/app 2>&1",
+		"cp /tmp/a /tmp/b 2>/dev/null",
+	}
+	for _, c := range edit {
+		if cl := classifyCommand(c); cl.kind != "edit" {
+			t.Errorf("应归类为 edit: %q -> %+v", c, cl)
+		}
+	}
+	risk := []string{
+		"java -jar app.jar",
+		"python3 -c 'print(1)'",
+		"python -v",
+		"node -e '1'",
+		"rm -f /tmp/a 2>&1",
+		"systemctl restart nginx 2>&1",
+		"apt install nginx",
+		"curl -X POST http://a/b",
+		"cat /etc/shadow 2>/dev/null",
+		"chmod 777 /",
+		"docker rm -f web",
+		"git push",
+		"git commit -m x",
+		"kubectl delete pod x",
+		"firewall-cmd --reload",
+		"iptables -F",
+		"sort -o /etc/x /tmp/y",
+		"uniq /tmp/a /etc/y",
+		"hostname newname",
+		"sudo --version",
+	}
+	for _, c := range risk {
+		if cl := classifyCommand(c); cl.kind != "risk" {
+			t.Errorf("应归类为 risk: %q -> %+v", c, cl)
+		}
+	}
+}
+
+// 点「停止」时 AiStop 要立刻取消正在等待的模型请求，并返回已停止提示。
+func TestAiStopCancelsInFlightChat(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+	}))
+	defer srv.Close()
+
+	app := &App{}
+	ctx, finish := app.beginAIRun("term-1")
+	defer finish()
+
+	type result struct {
+		reply AIReply
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		reply, err := app.aiChatRunCtx(ctx, "term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret",
+			nil, "auto", "帮我看下磁盘", "", nil)
+		done <- result{reply, err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("请求没有发到模型服务")
+	}
+	if err := app.AiStop("term-1"); err != nil {
+		t.Fatalf("AiStop: %v", err)
+	}
+	select {
+	case got := <-done:
+		close(release)
+		if got.err != nil {
+			t.Fatalf("停止后不应报错: %v", got.err)
+		}
+		if !strings.Contains(got.reply.Content, "已停止当前处理") {
+			t.Fatalf("unexpected reply: %+v", got.reply)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("AiStop 没有取消请求")
+	}
+}
+
 // 写文件走 base64 直写，绝不把 EOF / heredoc 标记写进文件。
 func TestWriteFileCommandUsesBase64(t *testing.T) {
 	body := "server {\n  listen 80;\n}\n>>EOF\nEOF\n"

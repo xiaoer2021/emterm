@@ -16,7 +16,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.4.12"
+const appVersion = "0.4.13"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -53,6 +53,10 @@ type App struct {
 	mu       sync.Mutex
 	terms    map[string]*termEntry
 	monitors map[string]*sshx.Monitor
+
+	// AI 请求取消：同一终端只保留最近一次进行中的请求
+	aiMu   sync.Mutex
+	aiRuns map[string]*aiRun
 
 	// 图形桌面（VNC over SSH）
 	deskMu   sync.Mutex

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -255,8 +256,8 @@ func (a *App) aiSettings() (endpoint, model, key string, err error) {
 	return endpoint, model, strings.TrimSpace(s.AIKey), nil
 }
 
-// aiComplete 发一次 chat completions，返回模型原文。
-func aiComplete(endpoint, model, key string, msgs []aiMessage, timeout time.Duration) (string, error) {
+// aiComplete 发一次 chat completions，返回模型原文；ctx 取消时立刻中断。
+func aiComplete(ctx context.Context, endpoint, model, key string, msgs []aiMessage, timeout time.Duration) (string, error) {
 	payload, err := json.Marshal(aiChatRequest{
 		Model:       model,
 		Messages:    msgs,
@@ -267,7 +268,7 @@ func aiComplete(endpoint, model, key string, msgs []aiMessage, timeout time.Dura
 		return "", fmt.Errorf("构造 AI 请求失败：%w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return "", fmt.Errorf("模型地址不正确：%w", err)
 	}
@@ -279,12 +280,18 @@ func aiComplete(endpoint, model, key string, msgs []aiMessage, timeout time.Dura
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("请求 AI 服务失败：%w（请检查地址、网络与代理）", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("读取 AI 响应失败：%w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -340,7 +347,52 @@ func (a *App) AiChat(termID, prompt, context, permission string, history []AIHis
 			run = client.ExecTimeout
 		}
 	}
-	return a.aiChatRun(termID, endpoint, model, key, run, perm, prompt, context, history)
+	ctx, finish := a.beginAIRun(termID)
+	defer finish()
+	return a.aiChatRunCtx(ctx, termID, endpoint, model, key, run, perm, prompt, context, history)
+}
+
+// aiRun 记录某个终端当前正在进行的 AI 请求，供 AiStop 取消。
+type aiRun struct {
+	cancel context.CancelFunc
+}
+
+// beginAIRun 为一次 AI 请求注册可取消的上下文；同一终端只保留最新一次请求。
+func (a *App) beginAIRun(termID string) (context.Context, func()) {
+	termID = strings.TrimSpace(termID)
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &aiRun{cancel: cancel}
+	a.aiMu.Lock()
+	if a.aiRuns == nil {
+		a.aiRuns = map[string]*aiRun{}
+	}
+	prev := a.aiRuns[termID]
+	a.aiRuns[termID] = run
+	a.aiMu.Unlock()
+	if prev != nil {
+		prev.cancel()
+	}
+	finish := func() {
+		cancel()
+		a.aiMu.Lock()
+		if a.aiRuns[termID] == run {
+			delete(a.aiRuns, termID)
+		}
+		a.aiMu.Unlock()
+	}
+	return ctx, finish
+}
+
+// AiStop 立刻停止指定终端正在进行的 AI 请求（前端点停止按钮时调用）。
+func (a *App) AiStop(termID string) error {
+	termID = strings.TrimSpace(termID)
+	a.aiMu.Lock()
+	run := a.aiRuns[termID]
+	a.aiMu.Unlock()
+	if run != nil {
+		run.cancel()
+	}
+	return nil
 }
 
 const (
@@ -350,8 +402,13 @@ const (
 	aiExecTimeout = 300 * time.Second
 )
 
-// aiChatRun 是 AiChat 的主体：run 为 nil 表示本次不允许执行任何操作。
-func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, permission, prompt, context string, history []AIHistoryTurn) (AIReply, error) {
+// aiChatRun 是 AiChat 的主体（不可取消的包装，测试使用）。
+func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn) (AIReply, error) {
+	return a.aiChatRunCtx(context.Background(), termID, endpoint, model, key, run, permission, prompt, contextText, history)
+}
+
+// aiChatRunCtx 与 aiChatRun 相同，但支持通过 ctx 停止当前处理。
+func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn) (AIReply, error) {
 	perm := normalizePermission(permission)
 	canExec := run != nil && perm != permPlan
 	prompt = strings.TrimSpace(prompt)
@@ -360,8 +417,8 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, per
 	}
 
 	userText := "用户事项：\n" + prompt
-	if strings.TrimSpace(context) != "" {
-		userText = "终端上下文：\n" + strings.TrimSpace(context) + "\n\n" + userText
+	if strings.TrimSpace(contextText) != "" {
+		userText = "终端上下文：\n" + strings.TrimSpace(contextText) + "\n\n" + userText
 	} else {
 		userText = "（没有拿到终端上下文）\n\n" + userText
 	}
@@ -391,6 +448,10 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, per
 	var todos []AITodo
 	lastTodoSig := ""
 
+	stopped := func() (AIReply, error) {
+		return AIReply{Content: "已停止当前处理。", Execs: execs, Todos: todos}, nil
+	}
+
 	applyTodos := func(reply string) {
 		parsed := parseTodoMarkers(reply)
 		if len(parsed) == 0 {
@@ -406,8 +467,14 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, per
 	}
 
 	for round := 0; round < aiMaxRounds; round++ {
-		reply, err := aiComplete(endpoint, model, key, msgs, 120*time.Second)
+		if ctx.Err() != nil {
+			return stopped()
+		}
+		reply, err := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
 		if err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
 			if round > 0 && len(execs) > 0 {
 				// 已经有真实执行结果时，别把整段工作丢掉：保留已有结果并说明后续失败
 				return AIReply{
@@ -492,7 +559,10 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, per
 			for _, i := range needIdx {
 				labels = append(labels, plans[i].label)
 			}
-			allow, denyReason := a.askAIExec(termID, aiTitle(prompt), clean, labels)
+			allow, denyReason := a.askAIExec(ctx, termID, aiTitle(prompt), clean, labels)
+			if ctx.Err() != nil {
+				return stopped()
+			}
 			if !allow {
 				if denyReason == "" {
 					denyReason = "你拒绝了这条操作"
@@ -505,6 +575,9 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, per
 
 		var results []string
 		for i := range plans {
+			if ctx.Err() != nil {
+				return stopped()
+			}
 			p := &plans[i]
 			if p.denied != "" {
 				reason := p.denied
@@ -558,8 +631,11 @@ func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, per
 
 	// 理论上到不了这里（最后一轮一定会返回），兜底再要一次结论
 	msgs = append(msgs, aiMessage{Role: "user", Content: "不要再请求执行操作，直接根据已有真实结果给出结论，并更新 Todo。"})
-	reply, err := aiComplete(endpoint, model, key, msgs, 120*time.Second)
+	reply, err := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
 	if err != nil {
+		if ctx.Err() != nil {
+			return stopped()
+		}
 		return AIReply{}, err
 	}
 	applyTodos(reply)
@@ -576,7 +652,7 @@ func (a *App) AiTest() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	reply, err := aiComplete(endpoint, model, key, []aiMessage{
+	reply, err := aiComplete(context.Background(), endpoint, model, key, []aiMessage{
 		{Role: "user", Content: "只回复 OK 两个字母，不要其他内容。"},
 	}, 60*time.Second)
 	if err != nil {
@@ -1311,9 +1387,9 @@ func classifySegment(seg []shellTok) aiCmdClass {
 	head := words[0]
 	args := words[1:]
 
-	// 编辑类：新建/写入/复制文件、sed -i 等，默认自动接收编辑
-	switch head {
-	case "mkdir", "touch", "cp", "ln", "tee", "install":
+	// 编辑类：新建/写入/复制文件、sed -i 等，默认自动接收编辑；
+	// 只有涉及敏感文件或系统关键路径时才升级为 risk
+	if editHeads[head] || (head == "sed" && hasInPlace(args)) {
 		if r := sensitiveTokenReason(words); r != "" {
 			return aiCmdClass{kind: "risk", reason: r}
 		}
@@ -1321,16 +1397,6 @@ func classifySegment(seg []shellTok) aiCmdClass {
 			return aiCmdClass{kind: "risk", reason: r}
 		}
 		return aiCmdClass{kind: "edit"}
-	case "sed":
-		if hasInPlace(args) {
-			if r := sensitiveTokenReason(words); r != "" {
-				return aiCmdClass{kind: "risk", reason: r}
-			}
-			if r := editTokenRisk(words); r != "" {
-				return aiCmdClass{kind: "risk", reason: r}
-			}
-			return aiCmdClass{kind: "edit"}
-		}
 	}
 	if hasOutputRedirect {
 		if r := sensitiveTokenReason(words); r != "" {
@@ -1340,14 +1406,6 @@ func classifySegment(seg []shellTok) aiCmdClass {
 			return aiCmdClass{kind: "risk", reason: r}
 		}
 		return aiCmdClass{kind: "edit"}
-	}
-
-	// 解释器/提权/包装类命令一律需要确认
-	if inList(head, "sudo", "su", "doas", "pkexec", "sh", "bash", "zsh", "dash", "ksh",
-		"fish", "csh", "tcsh", "python", "python2", "python3", "perl", "ruby", "node",
-		"nodejs", "php", "lua", "env", "xargs", "eval", "exec", "nohup", "watch",
-		"timeout", "setsid", "script") || strings.HasPrefix(head, "python3.") {
-		return aiCmdClass{kind: "risk", reason: "会执行任意代码或提权，需要确认"}
 	}
 
 	if reason := readOnlyWords(words); reason != "" {
@@ -1404,22 +1462,185 @@ func classifyCommand(cmd string) aiCmdClass {
 	return aiCmdClass{kind: overall}
 }
 
-// 只读命令白名单。写操作一律拒绝——checkReadOnly 只用于纯查看判断。
+// ============ 命令分类表（维护入口） ============
+//
+// 分类规则按下面的表查：
+//   editHeads        只修改普通文件的命令，默认自动接收编辑（写系统关键文件/敏感文件才升级为 risk）
+//   riskHeads        真正有风险的命令 -> 原因，命中即归为 risk（默认 auto 下会申请授权）
+//   riskPrefixes     带前缀的风险命令（如 mkfs.ext4、python3.11）
+//   versionOnlyHeads 解释器/运行环境：只有纯版本/帮助查询放行，其余按风险处理
+//   readOnlyGuards   需要按子命令/参数校验的查看类命令 -> 校验函数（返回空串放行，否则是原因）
+//   readOnlyHeads    参数无副作用的纯查看/版本命令，直接放行
+//
+// 伪风险写法（如 2>&1、>&2、>&-、2>/dev/null、&>/dev/null）在 classifySegment 里按描述符
+// 复制或丢弃处理，不会升级为 edit/risk，也不需要在表里额外维护。
+// 不在任何表里的命令默认按 risk 处理，宁可多问一次。
+
+var editHeads = map[string]bool{
+	"mkdir": true, "touch": true, "cp": true, "ln": true, "tee": true, "install": true,
+}
+
+// 真正有风险、必须申请授权的命令。新增危险命令时直接在这里加一行。
+var riskHeads = map[string]string{
+	// 提权 / 切换身份 / 进入其它环境
+	"sudo": "涉及提权执行，需要确认", "su": "涉及提权或切换用户，需要确认",
+	"doas": "涉及提权执行，需要确认", "pkexec": "涉及提权执行，需要确认",
+	"chroot": "会切换根环境执行命令，需要确认", "nsenter": "会进入其它命名空间执行命令，需要确认",
+	"unshare": "会创建新的命名空间执行命令，需要确认",
+	// 解释器 / 包装执行（纯版本查询由 versionOnlyHeads 放行）
+	"sh": "会执行任意代码，需要确认", "bash": "会执行任意代码，需要确认",
+	"zsh": "会执行任意代码，需要确认", "dash": "会执行任意代码，需要确认",
+	"ksh": "会执行任意代码，需要确认", "fish": "会执行任意代码，需要确认",
+	"csh": "会执行任意代码，需要确认", "tcsh": "会执行任意代码，需要确认",
+	"python": "会执行任意代码，需要确认", "python2": "会执行任意代码，需要确认",
+	"python3": "会执行任意代码，需要确认", "perl": "会执行任意代码，需要确认",
+	"ruby": "会执行任意代码，需要确认", "node": "会执行任意代码，需要确认",
+	"nodejs": "会执行任意代码，需要确认", "php": "会执行任意代码，需要确认",
+	"lua": "会执行任意代码，需要确认", "env": "会包装并执行任意命令，需要确认",
+	"xargs": "会把输入当作命令执行，需要确认", "eval": "会执行拼接出来的命令，需要确认",
+	"exec": "会用新命令替换当前进程，需要确认", "nohup": "会后台执行命令，需要确认",
+	"watch": "会反复执行命令，需要确认", "timeout": "会包装执行命令，需要确认",
+	"setsid": "会脱离会话执行命令，需要确认", "script": "会记录交互终端并执行命令，需要确认",
+	"expect": "会执行交互脚本，需要确认",
+	// 删除 / 覆盖 / 磁盘与文件系统
+	"rm": "会删除文件，需要确认", "rmdir": "会删除目录，需要确认",
+	"unlink": "会删除文件，需要确认", "mv": "会移动或覆盖文件，需要确认",
+	"dd": "会底层写入数据，需要确认", "shred": "会擦除文件，需要确认",
+	"truncate": "会截断文件，需要确认", "wipefs": "会清除文件系统签名，需要确认",
+	"mkfs": "会格式化文件系统，需要确认", "fdisk": "会修改分区表，需要确认",
+	"parted": "会修改分区表，需要确认", "sfdisk": "会修改分区表，需要确认",
+	"gdisk": "会修改分区表，需要确认", "sgdisk": "会修改分区表，需要确认",
+	"fsck": "会检查并可能修复文件系统，需要确认", "umount": "会卸载文件系统，需要确认",
+	"swapon": "会启用交换分区，需要确认", "swapoff": "会关闭交换分区，需要确认",
+	// 权限 / 属主 / 安全属性
+	"chmod": "会修改文件权限，需要确认", "chown": "会修改文件属主，需要确认",
+	"chgrp": "会修改文件属组，需要确认", "setfacl": "会修改访问控制列表，需要确认",
+	"setcap": "会修改程序能力，需要确认", "chattr": "会修改文件属性，需要确认",
+	// 进程 / 服务 / 关机重启 / 内核
+	"kill": "会结束进程，需要确认", "killall": "会结束进程，需要确认",
+	"pkill": "会结束进程，需要确认", "xkill": "会结束进程，需要确认",
+	"shutdown": "会关机或重启，需要确认", "reboot": "会重启系统，需要确认",
+	"halt": "会关闭系统，需要确认", "poweroff": "会关闭系统，需要确认",
+	"init": "会切换系统运行级别，需要确认", "telinit": "会切换系统运行级别，需要确认",
+	"modprobe": "会加载/卸载内核模块，需要确认", "insmod": "会加载内核模块，需要确认",
+	"rmmod": "会卸载内核模块，需要确认", "sysctl": "会修改内核参数，需要确认",
+	"systemd-run": "会创建并启动临时服务，需要确认",
+	"update-grub": "会更新启动引导配置，需要确认", "grub-install": "会写入启动引导，需要确认",
+	// 用户 / 组
+	"useradd": "会新增用户，需要确认", "usermod": "会修改用户，需要确认",
+	"userdel": "会删除用户，需要确认", "groupadd": "会新增用户组，需要确认",
+	"groupmod": "会修改用户组，需要确认", "groupdel": "会删除用户组，需要确认",
+	"passwd": "会修改密码，需要确认", "chpasswd": "会修改密码，需要确认",
+	"gpasswd": "会修改用户组密码/成员，需要确认", "visudo": "会修改 sudoers，需要确认",
+	// 远程 / 网络配置 / 传输
+	"ssh": "会远程登录或执行命令，需要确认", "scp": "会远程传输文件，需要确认",
+	"sftp": "会远程传输文件，需要确认", "rsync": "会同步或覆盖文件，需要确认",
+	"nc": "会建立网络连接，需要确认", "netcat": "会建立网络连接，需要确认",
+	"ncat": "会建立网络连接，需要确认", "socat": "会建立网络转发，需要确认",
+	"nft": "会修改防火墙规则，需要确认", "ifconfig": "会修改网卡配置，需要确认",
+	"route": "会修改路由表，需要确认",
+	// 下载 / 定时 / 其它
+	"wget": "wget 会下载并写文件，需要确认", "at": "会创建定时任务，需要确认",
+	"batch": "会创建定时任务，需要确认",
+}
+
+// 带前缀的风险命令（如 mkfs.ext4、python3.11）。
+var riskPrefixes = map[string]string{
+	"mkfs.":    "会格式化文件系统，需要确认",
+	"python3.": "会执行任意代码，需要确认",
+	"python2.": "会执行任意代码，需要确认",
+}
+
+// 解释器/运行环境：只允许纯版本/帮助查询，其它参数（-c、脚本、-jar 等）走风险表。
+var versionOnlyHeads = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
+	"csh": true, "tcsh": true, "python": true, "python2": true, "python3": true,
+	"perl": true, "ruby": true, "node": true, "nodejs": true, "php": true, "lua": true,
+}
+
+// 参数无副作用的纯查看/版本命令（有参数约束的命令放 readOnlyGuards）。
 var readOnlyHeads = map[string]bool{
 	"cat": true, "head": true, "tail": true, "less": true, "more": true, "ls": true,
-	"stat": true, "file": true, "du": true, "df": true, "free": true, "uptime": true,
-	"uname": true, "hostname": true, "hostnamectl": true, "id": true, "whoami": true,
-	"who": true, "w": true, "last": true, "lastb": true, "date": true, "cal": true,
-	"ps": true, "ss": true, "netstat": true, "nproc": true, "lscpu": true, "lspci": true,
-	"lsusb": true, "lsblk": true, "blkid": true, "mount": true, "lsmod": true, "dmesg": true,
-	"grep": true, "egrep": true, "wc": true, "sort": true, "uniq": true, "cut": true,
-	"paste": true, "column": true, "rev": true, "tr": true, "basename": true, "dirname": true,
-	"realpath": true, "readlink": true, "md5sum": true, "sha256sum": true, "base64": true,
-	"getent": true, "dig": true, "nslookup": true, "ping": true, "traceroute": true,
-	"systemd-analyze": true, "crontab": true, "lsattr": true, "getfacl": true,
+	"stat": true, "du": true, "df": true, "free": true, "uptime": true,
+	"uname": true, "id": true, "whoami": true, "who": true, "w": true,
+	"last": true, "lastb": true, "cal": true, "ps": true, "ss": true, "netstat": true,
+	"nproc": true, "lscpu": true, "lspci": true, "lsusb": true, "lsblk": true, "blkid": true,
+	"lsmod": true, "dmesg": true, "grep": true, "egrep": true, "fgrep": true, "wc": true,
+	"cut": true, "paste": true, "column": true, "rev": true, "tr": true,
+	"basename": true, "dirname": true, "realpath": true, "readlink": true,
+	"md5sum": true, "sha1sum": true, "sha256sum": true, "sha512sum": true, "cksum": true,
+	"base64": true, "getent": true, "dig": true, "nslookup": true, "ping": true,
+	"traceroute": true, "systemd-analyze": true, "lsattr": true,
 	"cd": true, "pwd": true, "echo": true, "printf": true, "true": true, "false": true,
-	"test": true, "[": true, "sleep": true, "sed": true, "awk": true, "gawk": true,
-	"mawk": true, "which": true, "type": true, "whereis": true, "find": true,
+	"test": true, "[": true, "sleep": true, "which": true, "type": true, "whereis": true,
+	"jq": true, "diff": true, "cmp": true, "comm": true, "strings": true, "od": true,
+	"hexdump": true, "nl": true, "fold": true, "fmt": true, "expand": true, "unexpand": true,
+	"seq": true, "lsb_release": true, "arch": true, "pidof": true, "pgrep": true,
+	"pstree": true, "vmstat": true, "iostat": true, "mpstat": true, "lsns": true,
+	"findmnt": true, "lslocks": true, "getenforce": true, "sestatus": true,
+	"groups": true, "users": true, "logname": true, "tty": true,
+}
+
+// 需要按子命令/参数校验的查看类命令，校验函数返回空串放行，否则返回拒绝原因。
+var readOnlyGuards = map[string]func(args []string) string{
+	"systemctl":    guardSystemctl,
+	"service":      guardService,
+	"journalctl":   guardJournalctl,
+	"docker":       guardContainer("docker"),
+	"podman":       guardContainer("podman"),
+	"nginx":        guardNginx,
+	"openssl":      guardOpenssl,
+	"curl":         guardCurl,
+	"find":         guardFind,
+	"certbot":      guardCertbot,
+	"ip":           guardIP,
+	"hostnamectl":  guardHostnamectl,
+	"timedatectl":  guardTimedatectl,
+	"hostname":     guardHostname,
+	"date":         guardDate,
+	"mount":        guardMount,
+	"crontab":      guardCrontab,
+	"getfacl":      guardGetfacl,
+	"sed":          guardSed,
+	"awk":          guardAwk,
+	"gawk":         guardAwk,
+	"mawk":         guardAwk,
+	"apt":          packageGuard("apt"),
+	"apt-get":      packageGuard("apt-get"),
+	"yum":          packageGuard("yum"),
+	"dnf":          packageGuard("dnf"),
+	"apk":          packageGuard("apk"),
+	"zypper":       packageGuard("zypper"),
+	"pacman":       packageGuard("pacman"),
+	"pip":          packageGuard("pip"),
+	"pip3":         packageGuard("pip3"),
+	"npm":          packageGuard("npm"),
+	"yarn":         packageGuard("yarn"),
+	"pnpm":         packageGuard("pnpm"),
+	"gem":          packageGuard("gem"),
+	"composer":     packageGuard("composer"),
+	"snap":         packageGuard("snap"),
+	"flatpak":      packageGuard("flatpak"),
+	"dpkg":         guardDpkg,
+	"rpm":          guardRpm,
+	"apt-cache":    func(args []string) string { return "" },
+	"firewall-cmd": guardFirewallCmd,
+	"ufw":          guardUfw,
+	"iptables":     guardIptables("iptables"),
+	"ip6tables":    guardIptables("ip6tables"),
+	"git":          guardGit,
+	"kubectl":      guardKubectl,
+	"java":         versionGuard("java", "-version", "--version", "-showversion", "-help", "-h", "--help"),
+	"javac":        versionGuard("javac", "-version", "--version", "-help", "--help"),
+	"mvn":          versionGuard("mvn", "-version", "--version", "-v"),
+	"gradle":       versionGuard("gradle", "-version", "--version", "-v"),
+	"go":           guardGo,
+	"dotnet":       guardDotnet,
+	"sort":         guardSort,
+	"uniq":         guardUniq,
+	"tree":         guardTree,
+	"iconv":        guardIconv,
+	"file":         guardFile,
 }
 
 // 敏感文件不允许读：私钥、密码文件、本程序的加密配置。
@@ -1478,6 +1699,45 @@ func firstNonFlag(args []string) string {
 	return ""
 }
 
+// isVersionOnlyHead 判断命令是否属于「只允许纯版本/帮助查询」的运行环境。
+func isVersionOnlyHead(head string) bool {
+	if versionOnlyHeads[head] {
+		return true
+	}
+	return strings.HasPrefix(head, "python3.") || strings.HasPrefix(head, "python2.")
+}
+
+// isVersionOnlyArgs 判断参数是否只是一次纯版本/帮助查询（java -version、python --version、node -v 等）。
+func isVersionOnlyArgs(head string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for _, a := range args {
+		if a == "-v" && (head == "node" || head == "nodejs") {
+			continue
+		}
+		switch a {
+		case "-version", "--version", "-V", "version", "--help", "-help", "help":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// riskCommandReason 查风险表，命中返回原因；否则返回空串。
+func riskCommandReason(head string) string {
+	if reason, ok := riskHeads[head]; ok {
+		return reason
+	}
+	for prefix, reason := range riskPrefixes {
+		if strings.HasPrefix(head, prefix) {
+			return reason
+		}
+	}
+	return ""
+}
+
 // readOnlyWords 判定一段命令是否允许只读执行；返回空串表示允许。
 func readOnlyWords(toks []string) string {
 	if len(toks) == 0 {
@@ -1485,162 +1745,19 @@ func readOnlyWords(toks []string) string {
 	}
 	head, args := toks[0], toks[1:]
 
-	// sudo 会提权，一律拒绝；写操作类命令也靠白名单兜住
-	if inList(head, "sudo", "su", "doas", "pkexec", "sh", "bash", "zsh", "dash",
-		"env", "printenv", "xargs", "eval", "exec", "nohup", "watch") {
-		return "只能执行查看类命令"
+	// 纯版本/帮助查询（java -version、python --version、node -v）属于可控只读
+	if isVersionOnlyHead(head) && isVersionOnlyArgs(head, args) {
+		return ""
 	}
-
-	switch head {
-	case "systemctl":
-		if len(args) == 0 {
-			return "systemctl 需要子命令"
+	if reason := riskCommandReason(head); reason != "" {
+		return reason
+	}
+	if guard, ok := readOnlyGuards[head]; ok {
+		if reason := guard(args); reason != "" {
+			return reason
 		}
-		if !inList(args[0], "status", "is-active", "is-enabled", "is-failed", "show",
-			"list-units", "list-unit-files", "list-timers", "list-sockets", "cat", "help") {
-			return "systemctl 只允许查看状态（重启/停止/启用等请手动执行）"
-		}
-	case "service":
-		if len(args) < 2 || args[1] != "status" {
-			return "service 只允许查看 status"
-		}
-	case "journalctl":
-		for _, a := range args {
-			if strings.HasPrefix(a, "--vacuum") || strings.HasPrefix(a, "--rotate") ||
-				strings.HasPrefix(a, "--flush") || strings.HasPrefix(a, "--sync") {
-				return "journalctl 只允许查看日志"
-			}
-		}
-	case "docker", "podman":
-		if len(args) == 0 {
-			return head + " 需要子命令"
-		}
-		sub := args[0]
-		if inList(sub, "container", "image", "volume", "network", "compose") {
-			if len(args) < 2 {
-				return head + " 需要子命令"
-			}
-			sub = args[1]
-		}
-		if !inList(sub, "ps", "ls", "list", "images", "logs", "inspect", "version",
-			"info", "top", "port", "df", "du", "events", "diff", "history") {
-			return head + " 只允许查看"
-		}
-	case "nginx":
-		if len(args) == 0 {
-			return "nginx 只允许 -t/-T/-v"
-		}
-		for _, a := range args {
-			if !inList(a, "-t", "-T", "-v", "-V") {
-				return "nginx 只允许 -t/-T/-v/-V 检查配置"
-			}
-		}
-	case "openssl":
-		if len(args) == 0 || !inList(args[0], "x509", "version", "s_client", "ciphers", "verify", "list") {
-			return "openssl 只允许查看证书/版本"
-		}
-		for _, a := range args {
-			if inList(a, "-out", "-keyout", "-signkey", "-CAcreateserial", "-extfile") {
-				return "openssl 不允许写文件"
-			}
-		}
-	case "curl":
-		for _, a := range args {
-			if inList(a, "-X", "--request", "-d", "--data", "--data-raw", "--data-binary",
-				"--data-urlencode", "--json", "-o", "--output", "-O", "--remote-name",
-				"--remote-name-all", "-J", "--remote-header-name", "-T", "--upload-file",
-				"-F", "--form", "-c", "--cookie-jar", "-K", "--config") {
-				return "curl 只允许查看响应（不允许发数据/写文件）"
-			}
-		}
-	case "wget":
-		return "wget 会写文件，不允许执行"
-	case "find":
-		for _, a := range args {
-			if inList(a, "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls") {
-				return "find 只允许查找，不允许 -delete/-exec"
-			}
-		}
-	case "certbot":
-		if len(args) == 0 || !inList(args[0], "certificates") {
-			return "certbot 只允许查看 certificates"
-		}
-	case "ip":
-		sub := firstNonFlag(args)
-		if !inList(sub, "addr", "address", "a", "route", "r", "neigh", "n", "link", "l",
-			"maddr", "mroute", "tunnel", "rule", "mrule", "mq") {
-			return "ip 只允许查看地址/路由"
-		}
-		for _, a := range args {
-			if inList(a, "add", "del", "delete", "set", "change", "replace", "flush",
-				"append", "prepend", "save", "restore", "up", "down") {
-				return "ip 只允许查看地址/路由，不允许修改"
-			}
-		}
-	case "hostnamectl":
-		if len(args) > 0 && !inList(args[0], "status", "show") {
-			return "hostnamectl 只允许查看状态"
-		}
-	case "timedatectl":
-		if len(args) > 0 && !inList(args[0], "status", "show", "list-timezones") {
-			return "timedatectl 只允许查看时间状态"
-		}
-	case "date":
-		for _, a := range args {
-			if a == "-s" || strings.HasPrefix(a, "--set") {
-				return "date 只允许查看时间，不允许修改"
-			}
-		}
-	case "mount":
-		for _, a := range args {
-			if a == "-a" || a == "--all" || strings.Contains(a, "remount") || strings.HasPrefix(a, "/") {
-				return "mount 只允许查看挂载表"
-			}
-		}
-	case "crontab":
-		if len(args) == 0 || !inList(args[0], "-l") {
-			return "crontab 只允许 -l"
-		}
-	case "getfacl":
-		for _, a := range args {
-			if inList(a, "-m", "--modify", "-x", "--remove") {
-				return "getfacl 只允许查看"
-			}
-		}
-	case "sed":
-		for _, a := range args {
-			if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
-				return "sed 只允许查看，不允许 -i 原地修改"
-			}
-		}
-	case "awk", "gawk", "mawk":
-		for _, a := range args {
-			if strings.Contains(a, "system(") || strings.Contains(a, "|") || strings.Contains(a, "getline") {
-				return "awk 只允许简单文本处理"
-			}
-		}
-	case "apt", "apt-get", "yum", "dnf", "apk", "zypper", "pacman", "pip", "pip3", "npm", "yarn", "pnpm", "gem", "composer", "snap", "flatpak":
-		sub := firstNonFlag(args)
-		if !inList(sub, "list", "search", "show", "policy", "info", "depends", "rdepends",
-			"madison", "version", "help", "query") {
-			return "包管理命令只允许查看（安装/卸载/升级请先确认）"
-		}
-	case "apt-cache":
-		// apt-cache 都是查询
-	case "dpkg":
-		sub := firstNonFlag(args)
-		if !inList(sub, "-l", "--list", "-s", "--status", "-L", "-S", "--get-selections") {
-			return "dpkg 只允许查询"
-		}
-	case "rpm":
-		sub := firstNonFlag(args)
-		if !inList(sub, "-qa", "-q", "-qi", "-ql", "-qf", "-qR", "--query", "-V", "--verify") {
-			return "rpm 只允许查询"
-		}
-	default:
-		if !readOnlyHeads[head] {
-			return "「" + head + "」不在只读白名单里，请让用户手动执行"
-		}
+	} else if !readOnlyHeads[head] {
+		return "「" + head + "」不在可控命令表中，需要确认"
 	}
 
 	for _, tok := range toks {
@@ -1652,6 +1769,553 @@ func readOnlyWords(toks []string) string {
 		}
 	}
 	return ""
+}
+
+/* ---------------- 只读命令参数校验（readOnlyGuards 的实现） ---------------- */
+
+func guardSystemctl(args []string) string {
+	if len(args) == 0 {
+		return "systemctl 需要子命令"
+	}
+	if !inList(args[0], "status", "is-active", "is-enabled", "is-failed", "show",
+		"list-units", "list-unit-files", "list-timers", "list-sockets", "cat", "help") {
+		return "systemctl 只允许查看状态（重启/停止/启用等请手动执行）"
+	}
+	return ""
+}
+
+func guardService(args []string) string {
+	if len(args) < 2 || args[1] != "status" {
+		return "service 只允许查看 status"
+	}
+	return ""
+}
+
+func guardJournalctl(args []string) string {
+	for _, a := range args {
+		if strings.HasPrefix(a, "--vacuum") || strings.HasPrefix(a, "--rotate") ||
+			strings.HasPrefix(a, "--flush") || strings.HasPrefix(a, "--sync") {
+			return "journalctl 只允许查看日志"
+		}
+	}
+	return ""
+}
+
+func guardContainer(name string) func(args []string) string {
+	return func(args []string) string {
+		if len(args) == 0 {
+			return name + " 需要子命令"
+		}
+		sub := args[0]
+		if inList(sub, "container", "image", "volume", "network", "compose") {
+			if len(args) < 2 {
+				return name + " 需要子命令"
+			}
+			sub = args[1]
+		}
+		if !inList(sub, "ps", "ls", "list", "images", "logs", "inspect", "version",
+			"info", "top", "port", "df", "du", "events", "diff", "history") {
+			return name + " 只允许查看"
+		}
+		return ""
+	}
+}
+
+func guardNginx(args []string) string {
+	if len(args) == 0 {
+		return "nginx 只允许 -t/-T/-v"
+	}
+	for _, a := range args {
+		if !inList(a, "-t", "-T", "-v", "-V") {
+			return "nginx 只允许 -t/-T/-v/-V 检查配置"
+		}
+	}
+	return ""
+}
+
+func guardOpenssl(args []string) string {
+	if len(args) == 0 || !inList(args[0], "x509", "version", "s_client", "ciphers", "verify", "list") {
+		return "openssl 只允许查看证书/版本"
+	}
+	for _, a := range args {
+		if inList(a, "-out", "-keyout", "-signkey", "-CAcreateserial", "-extfile") {
+			return "openssl 不允许写文件"
+		}
+	}
+	return ""
+}
+
+func guardCurl(args []string) string {
+	for _, a := range args {
+		if inList(a, "-X", "--request", "-d", "--data", "--data-raw", "--data-binary",
+			"--data-urlencode", "--json", "-o", "--output", "-O", "--remote-name",
+			"--remote-name-all", "-J", "--remote-header-name", "-T", "--upload-file",
+			"-F", "--form", "-c", "--cookie-jar", "-K", "--config") {
+			return "curl 只允许查看响应（不允许发数据/写文件）"
+		}
+	}
+	return ""
+}
+
+func guardFind(args []string) string {
+	for _, a := range args {
+		if inList(a, "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls") {
+			return "find 只允许查找，不允许 -delete/-exec"
+		}
+	}
+	return ""
+}
+
+func guardCertbot(args []string) string {
+	if len(args) == 0 || !inList(args[0], "certificates") {
+		return "certbot 只允许查看 certificates"
+	}
+	return ""
+}
+
+func guardIP(args []string) string {
+	sub := firstNonFlag(args)
+	if !inList(sub, "addr", "address", "a", "route", "r", "neigh", "n", "link", "l",
+		"maddr", "mroute", "tunnel", "rule", "mrule", "mq") {
+		return "ip 只允许查看地址/路由"
+	}
+	for _, a := range args {
+		if inList(a, "add", "del", "delete", "set", "change", "replace", "flush",
+			"append", "prepend", "save", "restore", "up", "down") {
+			return "ip 只允许查看地址/路由，不允许修改"
+		}
+	}
+	return ""
+}
+
+func guardHostnamectl(args []string) string {
+	if len(args) > 0 && !inList(args[0], "status", "show") {
+		return "hostnamectl 只允许查看状态"
+	}
+	return ""
+}
+
+func guardTimedatectl(args []string) string {
+	if len(args) > 0 && !inList(args[0], "status", "show", "list-timezones") {
+		return "timedatectl 只允许查看时间状态"
+	}
+	return ""
+}
+
+func guardHostname(args []string) string {
+	for _, a := range args {
+		switch a {
+		case "-s", "--short", "-f", "--fqdn", "--long", "-i", "--ip-address",
+			"-I", "--all-ip-addresses", "-d", "--domain", "-A", "--all-fqdns",
+			"-y", "--yp", "--nis", "-a", "--alias":
+		default:
+			return "hostname 只允许查看，不允许修改主机名"
+		}
+	}
+	return ""
+}
+
+func guardDate(args []string) string {
+	for _, a := range args {
+		if a == "-s" || strings.HasPrefix(a, "--set") {
+			return "date 只允许查看时间，不允许修改"
+		}
+	}
+	return ""
+}
+
+func guardMount(args []string) string {
+	for _, a := range args {
+		if a == "-a" || a == "--all" || strings.Contains(a, "remount") || strings.HasPrefix(a, "/") {
+			return "mount 只允许查看挂载表"
+		}
+	}
+	return ""
+}
+
+func guardCrontab(args []string) string {
+	if len(args) == 0 || !inList(args[0], "-l") {
+		return "crontab 只允许 -l"
+	}
+	return ""
+}
+
+func guardGetfacl(args []string) string {
+	for _, a := range args {
+		if inList(a, "-m", "--modify", "-x", "--remove") {
+			return "getfacl 只允许查看"
+		}
+	}
+	return ""
+}
+
+func guardSed(args []string) string {
+	for _, a := range args {
+		if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" || strings.HasPrefix(a, "--in-place=") {
+			return "sed 只允许查看，不允许 -i 原地修改"
+		}
+	}
+	return ""
+}
+
+func guardAwk(args []string) string {
+	for _, a := range args {
+		if strings.Contains(a, "system(") || strings.Contains(a, "|") || strings.Contains(a, "getline") {
+			return "awk 只允许简单文本处理"
+		}
+	}
+	return ""
+}
+
+func packageGuard(name string) func(args []string) string {
+	return func(args []string) string {
+		if len(args) == 0 {
+			return name + " 需要子命令"
+		}
+		// 仅查版本（npm -v、pip --version 等）属于可控只读
+		if len(args) == 1 && inList(args[0], "-v", "-V", "--version", "-version", "version") {
+			return ""
+		}
+		sub := firstNonFlag(args)
+		if !inList(sub, "list", "search", "show", "policy", "info", "depends", "rdepends",
+			"madison", "version", "help", "query") {
+			return "包管理命令只允许查看（安装/卸载/升级请先确认）"
+		}
+		return ""
+	}
+}
+
+func guardDpkg(args []string) string {
+	if len(args) == 0 {
+		return "dpkg 只允许查询"
+	}
+	a := args[0]
+	if inList(a, "-l", "--list", "-s", "--status", "-L", "-S", "--get-selections") ||
+		strings.HasPrefix(a, "--list") || strings.HasPrefix(a, "--status") ||
+		strings.HasPrefix(a, "-l") || strings.HasPrefix(a, "-s") ||
+		strings.HasPrefix(a, "-L") || strings.HasPrefix(a, "-S") {
+		return ""
+	}
+	return "dpkg 只允许查询"
+}
+
+func guardRpm(args []string) string {
+	if len(args) == 0 {
+		return "rpm 只允许查询"
+	}
+	a := args[0]
+	if inList(a, "-qa", "-q", "-qi", "-ql", "-qf", "-qR", "--query", "-V", "--verify") ||
+		strings.HasPrefix(a, "-q") || strings.HasPrefix(a, "--query") ||
+		strings.HasPrefix(a, "--verify") || strings.HasPrefix(a, "-V") {
+		return ""
+	}
+	return "rpm 只允许查询"
+}
+
+func guardFirewallCmd(args []string) string {
+	if len(args) == 0 {
+		return "firewall-cmd 只允许查询规则"
+	}
+	for _, a := range args {
+		if strings.HasPrefix(a, "--zone=") || strings.HasPrefix(a, "--list-") ||
+			strings.HasPrefix(a, "--get-") || strings.HasPrefix(a, "--query-") ||
+			strings.HasPrefix(a, "--info-") || a == "--state" || a == "--permanent" {
+			continue
+		}
+		return "firewall-cmd 只允许查看规则（新增/删除/重载请先确认）"
+	}
+	return ""
+}
+
+func guardUfw(args []string) string {
+	if len(args) == 0 {
+		return "ufw 只允许查看 status"
+	}
+	if inList(args[0], "status", "version", "--version") {
+		return ""
+	}
+	return "ufw 只允许查看状态（启用/放行/删除规则请先确认）"
+}
+
+func guardIptables(name string) func(args []string) string {
+	return func(args []string) string {
+		if len(args) == 0 {
+			return name + " 只允许查看规则（-L/-S）"
+		}
+		hasList := false
+		for _, a := range args {
+			if inList(a, "-A", "-I", "-D", "-R", "-F", "-X", "-P", "-N", "-E", "-Z",
+				"--append", "--insert", "--delete", "--flush", "--policy",
+				"--new-chain", "--delete-chain", "--zero") ||
+				strings.HasPrefix(a, "--append") || strings.HasPrefix(a, "--insert") ||
+				strings.HasPrefix(a, "--delete") || strings.HasPrefix(a, "--flush") ||
+				strings.HasPrefix(a, "--new-chain") || strings.HasPrefix(a, "--policy") ||
+				strings.HasPrefix(a, "--zero") {
+				return name + " 只允许查看规则（不允许修改/清空）"
+			}
+			if inList(a, "-L", "--list", "-S", "--list-rules") ||
+				(strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsAny(a[1:], "LS")) {
+				hasList = true
+			}
+		}
+		if !hasList {
+			return name + " 只允许查看规则（-L/-S）"
+		}
+		return ""
+	}
+}
+
+func guardGo(args []string) string {
+	if len(args) == 0 {
+		return "go 只允许查看（version/env/doc/list），构建/运行需要确认"
+	}
+	switch args[0] {
+	case "version", "help", "doc":
+		return ""
+	case "env":
+		for _, a := range args[1:] {
+			if a == "-w" || a == "-u" {
+				return "go env 不允许 -w/-u 修改配置"
+			}
+		}
+		return ""
+	case "list":
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "-") && !inList(a, "-m", "-f", "-json", "-deps", "-e", "-u", "-versions") {
+				return "go list 只允许查看"
+			}
+		}
+		return ""
+	default:
+		return "go 只允许查看（version/env/doc/list），构建/运行需要确认"
+	}
+}
+
+func guardDotnet(args []string) string {
+	if len(args) == 0 {
+		return "dotnet 只允许查看版本/信息，运行/构建需要确认"
+	}
+	for _, a := range args {
+		if !inList(a, "--info", "--version", "--list-sdks", "--list-runtimes", "--help", "-h") {
+			return "dotnet 只允许查看版本/信息，运行/构建需要确认"
+		}
+	}
+	return ""
+}
+
+func guardSort(args []string) string {
+	for _, a := range args {
+		if a == "-o" || a == "--output" || strings.HasPrefix(a, "--output=") ||
+			a == "-T" || a == "--temporary-directory" || strings.HasPrefix(a, "--temporary-directory=") ||
+			strings.HasPrefix(a, "--compress-program") {
+			return "sort 只允许查看，不允许 -o/--output 写文件"
+		}
+	}
+	return ""
+}
+
+func guardUniq(args []string) string {
+	// uniq 的第二个位置参数是输出文件，只允许读取单个输入
+	operands := 0
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			operands++
+		}
+	}
+	if operands > 1 {
+		return "uniq 只允许查看，不允许写输出文件"
+	}
+	return ""
+}
+
+func guardTree(args []string) string {
+	for _, a := range args {
+		if a == "-o" || strings.HasPrefix(a, "--output") {
+			return "tree 只允许查看，不允许 -o 写文件"
+		}
+	}
+	return ""
+}
+
+func guardIconv(args []string) string {
+	for _, a := range args {
+		if a == "-o" || strings.HasPrefix(a, "--output") {
+			return "iconv 只允许查看，不允许 -o 写文件"
+		}
+	}
+	return ""
+}
+
+func guardFile(args []string) string {
+	for _, a := range args {
+		if a == "-C" || a == "--compile" {
+			return "file 只允许查看，不允许 -C 写文件"
+		}
+	}
+	return ""
+}
+
+func versionGuard(name string, flags ...string) func(args []string) string {
+	return func(args []string) string {
+		if len(args) == 0 {
+			return name + " 只允许查看版本/帮助（执行或构建程序需要确认）"
+		}
+		for _, a := range args {
+			if !inList(a, flags...) {
+				return name + " 只允许查看版本/帮助（执行或构建程序需要确认）"
+			}
+		}
+		return ""
+	}
+}
+
+func guardGit(args []string) string {
+	const deny = "git 只允许查看（status/log/diff/show 等），修改/提交/推送需要确认"
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		switch {
+		case a == "--no-pager" || a == "--no-color" || a == "-p" || a == "--paginate":
+			i++
+		case a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree":
+			i += 2
+		case strings.HasPrefix(a, "--git-dir=") || strings.HasPrefix(a, "--work-tree=") ||
+			strings.HasPrefix(a, "--namespace="):
+			i++
+		default:
+			goto subFound
+		}
+	}
+subFound:
+	if i >= len(args) {
+		return deny
+	}
+	sub := args[i]
+	rest := args[i+1:]
+	switch sub {
+	case "status", "log", "diff", "show", "rev-parse", "describe", "blame",
+		"ls-files", "ls-remote", "cat-file", "grep", "show-ref", "shortlog",
+		"whatchanged", "name-rev", "merge-base", "rev-list", "check-ignore", "count-objects":
+		return ""
+	case "branch":
+		for _, a := range rest {
+			if inList(a, "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move",
+				"--copy", "--force", "--set-upstream-to", "-u", "--unset-upstream", "--edit-description") {
+				return deny
+			}
+		}
+		return ""
+	case "remote":
+		for _, a := range rest {
+			if a == "-v" || a == "--verbose" || a == "show" || a == "get-url" || strings.HasPrefix(a, "-") {
+				continue
+			}
+			return "git remote 只允许查看（-v/show/get-url）"
+		}
+		return ""
+	case "tag":
+		listed := false
+		for _, a := range rest {
+			if a == "-l" || a == "--list" || a == "-n" || strings.HasPrefix(a, "-n") ||
+				strings.HasPrefix(a, "--sort") || strings.HasPrefix(a, "--contains") ||
+				strings.HasPrefix(a, "--points-at") || strings.HasPrefix(a, "--merged") ||
+				strings.HasPrefix(a, "--no-merged") || strings.HasPrefix(a, "--format") ||
+				strings.HasPrefix(a, "--exclude") {
+				if a == "-l" || a == "--list" || a == "-n" || strings.HasPrefix(a, "-n") {
+					listed = true
+				}
+				continue
+			}
+			if !listed {
+				return "git tag 只允许查看（-l/--list）"
+			}
+		}
+		if len(rest) == 0 || !listed {
+			return "git tag 只允许查看（-l/--list）"
+		}
+		return ""
+	case "config":
+		readFlag := false
+		keys := 0
+		for _, a := range rest {
+			if a == "-l" || a == "--list" || a == "--get" || a == "--get-all" || a == "--get-regexp" {
+				readFlag = true
+				continue
+			}
+			if inList(a, "--show-origin", "--show-scope", "--null", "-z", "--global", "--system", "--local", "--worktree") {
+				continue
+			}
+			if strings.HasPrefix(a, "--unset") || strings.HasPrefix(a, "--add") ||
+				strings.HasPrefix(a, "--replace-all") || strings.HasPrefix(a, "--remove-section") ||
+				strings.HasPrefix(a, "--rename-section") || a == "-e" || a == "--edit" {
+				return deny
+			}
+			if strings.HasPrefix(a, "-") {
+				return deny
+			}
+			keys++
+		}
+		if !readFlag || keys > 1 {
+			return deny
+		}
+		return ""
+	case "reflog":
+		if len(rest) == 0 || rest[0] == "show" {
+			return ""
+		}
+		return deny
+	case "stash":
+		if len(rest) > 0 && inList(rest[0], "list", "show") {
+			return ""
+		}
+		return deny
+	default:
+		return deny
+	}
+}
+
+func kubectlSubcommand(args []string) (string, []string) {
+	valueFlags := map[string]bool{
+		"-n": true, "--namespace": true, "--context": true, "--kubeconfig": true,
+		"--cluster": true, "--user": true, "-l": true, "--selector": true,
+		"-o": true, "--output": true, "-c": true, "--container": true,
+		"--since": true, "--tail": true, "-f": true, "--filename": true,
+		"--field-selector": true,
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			if valueFlags[a] {
+				i++
+			}
+			continue
+		}
+		return a, args[i+1:]
+	}
+	return "", nil
+}
+
+func guardKubectl(args []string) string {
+	sub, rest := kubectlSubcommand(args)
+	deny := "kubectl 只允许查看（get/describe/logs/top 等），修改集群资源需要确认"
+	switch sub {
+	case "get", "describe", "logs", "version", "cluster-info", "top", "explain",
+		"api-resources", "api-versions", "diff":
+		return ""
+	case "auth":
+		if len(rest) > 0 && rest[0] == "can-i" {
+			return ""
+		}
+		return deny
+	case "config":
+		if len(rest) > 0 && inList(rest[0], "view", "get-contexts", "current-context",
+			"get-clusters", "get-users", "get-namespaces") {
+			return ""
+		}
+		return deny
+	default:
+		return deny
+	}
 }
 
 // aiClient 返回某个终端对应的 SSH 客户端；没有活动连接时返回错误。
@@ -1733,7 +2397,7 @@ func (a *App) AiConfirm(id string, allow bool) error {
 var aiAskExecHook func(a *App, termID, title, summary string, cmds []string) (bool, string)
 
 // askAIExec 弹前端授权框并等用户决定；没有界面、超时都按拒绝处理。
-func (a *App) askAIExec(termID, title, summary string, cmds []string) (bool, string) {
+func (a *App) askAIExec(ctx context.Context, termID, title, summary string, cmds []string) (bool, string) {
 	if aiAskExecHook != nil {
 		return aiAskExecHook(a, termID, title, summary, cmds)
 	}
@@ -1755,6 +2419,8 @@ func (a *App) askAIExec(termID, title, summary string, cmds []string) (bool, str
 			return true, ""
 		}
 		return false, "你拒绝了这条操作"
+	case <-ctx.Done():
+		return false, "已停止当前 AI 处理"
 	case <-time.After(aiConfirmTimeout):
 		return false, "等你确认超时了，命令没有执行"
 	}

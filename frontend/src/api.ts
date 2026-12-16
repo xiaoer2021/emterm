@@ -697,6 +697,8 @@ export const api = {
   /** permission 是四档权限（ask / auto / plan / full）。history 是同一段会话里的最近问答。 */
   aiChat: (termId: string, prompt: string, context: string, permission: AIPermission, history: AIHistoryTurn[] = []) =>
     app().AiChat(termId, prompt, context, permission, history as never) as Promise<AIReply>,
+  /** 停止指定终端正在处理的 AI 请求 */
+  aiStop: (termId: string) => app().AiStop(termId) as Promise<void>,
   /** 回给后端：AI 请求的写操作是否放行 */
   aiConfirm: (id: string, allow: boolean) => app().AiConfirm(id, allow) as Promise<void>,
   aiTest: () => app().AiTest() as Promise<string>,

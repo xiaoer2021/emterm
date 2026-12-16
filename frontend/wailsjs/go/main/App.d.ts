@@ -12,6 +12,8 @@ export function AiConfirm(arg1:string,arg2:boolean):Promise<void>;
 
 export function AiModels(arg1:string,arg2:string):Promise<Array<string>>;
 
+export function AiStop(arg1:string):Promise<void>;
+
 export function AiTest():Promise<string>;
 
 export function AllowService(arg1:string,arg2:string,arg3:boolean):Promise<string>;

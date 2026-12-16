@@ -18,6 +18,10 @@ export function AiModels(arg1, arg2) {
   return window['go']['main']['App']['AiModels'](arg1, arg2);
 }
 
+export function AiStop(arg1) {
+  return window['go']['main']['App']['AiStop'](arg1);
+}
+
 export function AiTest() {
   return window['go']['main']['App']['AiTest']();
 }
