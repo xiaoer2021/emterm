@@ -27,6 +27,8 @@ interface ChatSnapshot {
   promptHistory: string[];
   /** 最后一次使用的时间戳（毫秒），旧数据可能没有 */
   updatedAt?: number;
+  /** 这个会话里 AI 最近一次归纳的 Todo（跟随会话保存，重连 / 重启后还在） */
+  todos?: AITodo[];
 }
 
 function newID(): string {
@@ -41,6 +43,8 @@ export class AIChatState {
   promptHistory: string[] = [];
   updatedAt = Date.now();
   busy = false;
+  /** AI 最近一次归纳的 Todo：跟着会话走，切换会话 / 重连后还能看到 */
+  todos: AITodo[] = [];
   private listeners = new Set<() => void>();
 
   constructor(id?: string) {
@@ -90,7 +94,14 @@ export class AIChatState {
         })),
       };
     });
-    return { id: this.id, title: this.title, messages, promptHistory: this.promptHistory, updatedAt: this.updatedAt };
+    return {
+      id: this.id,
+      title: this.title,
+      messages,
+      promptHistory: this.promptHistory,
+      updatedAt: this.updatedAt,
+      todos: this.todos.length ? this.todos : undefined,
+    };
   }
 
   static fromJSON(data: ChatSnapshot): AIChatState {
@@ -99,6 +110,7 @@ export class AIChatState {
     s.messages = Array.isArray(data.messages) ? data.messages : [];
     s.promptHistory = Array.isArray(data.promptHistory) ? data.promptHistory : [];
     s.updatedAt = typeof data.updatedAt === 'number' ? data.updatedAt : 0;
+    s.todos = Array.isArray(data.todos) ? data.todos.filter((t) => !!t && typeof t.text === 'string') : [];
     return s;
   }
 }
@@ -329,6 +341,13 @@ function bindExecBus(panel: AIPanel): void {
       const cmd = String(args[0] ?? '').trim();
       for (const p of livePanels) p.hintExec(cmd);
     });
+    // 这次 AI 处理已经结束：Todo 里不该再有转圈的步骤
+    window.runtime?.EventsOn?.('ai:todo-done', (...args) => {
+      const termId = String((args[0] as { termId?: string } | undefined)?.termId ?? '');
+      for (const p of livePanels) {
+        if (!termId || p.ownsTerm(termId)) p.markTodoIdle();
+      }
+    });
     // AI 请求执行写操作：只有对应终端的那个面板出来弹授权框
     window.runtime?.EventsOn?.('ai:confirm', (...args) => {
       const req = (args[0] ?? null) as AIConfirmRequest | null;
@@ -390,7 +409,6 @@ export class AIPanel {
   private unsubChat: () => void;
   private activeChatID = '';
   private historyAt = 0;
-  private todos: AITodo[] = [];
   private todoOpen = false;
   private todoFloat: HTMLElement;
   private todoHead: HTMLButtonElement;
@@ -554,10 +572,26 @@ export class AIPanel {
     this.render();
   }
 
-  /** 更新 AI 归纳的 Todo：悬浮列表默认收起只显示进度，点开显示全部步骤。 */
+  private get todos(): AITodo[] {
+    return this.opts.store.active.todos;
+  }
+
+  /** 更新 AI 归纳的 Todo：悬浮列表默认收起只显示进度，点开显示全部步骤。
+   *  Todo 跟着当前 AI 会话保存，切换会话、断开重连、重启软件后还在。 */
   setTodos(todos: AITodo[]): void {
-    this.todos = Array.isArray(todos) ? todos.slice() : [];
+    this.opts.store.active.todos = Array.isArray(todos) ? todos.filter((t) => !!t && typeof t.text === 'string') : [];
     if (!this.todos.length) this.todoOpen = false;
+    this.opts.store.notify();
+    this.renderTodos();
+  }
+
+  /** 后端通知这次 AI 处理已经结束：即使 Todo 没变化，转圈也必须停下来。 */
+  markTodoIdle(): void {
+    const state = this.opts.store.active;
+    // 兜底：后端已经落实过状态，这里再保险一次，列表里不该残留「进行中」
+    if (state.busy || !state.todos.some((t) => t.status === 'doing')) return;
+    state.todos = state.todos.map((t) => (t.status === 'doing' ? { ...t, status: 'pending' } : t));
+    this.opts.store.notify();
     this.renderTodos();
   }
 
@@ -575,6 +609,7 @@ export class AIPanel {
   }
 
   private renderTodos(): void {
+    if (!this.todoList) return;
     clear(this.todoList);
     const todos = this.todos;
     if (!todos.length) {
@@ -585,6 +620,9 @@ export class AIPanel {
       return;
     }
     this.todoFloat.hidden = false;
+    // AI 已经不在处理时，「进行中」的步骤不再转圈（显示成未完成），避免一直加载的假象
+    const running = this.opts.store.active.busy;
+    this.todoFloat.classList.toggle('idle', !running);
     const counts = { done: 0, failed: 0, doing: 0, pending: 0 } as Record<string, number>;
     const statusOf = (t: AITodo): string => (['done', 'failed', 'doing'].includes(t.status) ? t.status : 'pending');
     for (const t of todos) {
@@ -592,7 +630,7 @@ export class AIPanel {
       counts[st] = (counts[st] ?? 0) + 1;
     }
     const parts = [`${counts.done}/${todos.length} 完成`];
-    if (counts.doing) parts.push(`进行中 ${counts.doing}`);
+    if (counts.doing) parts.push(running ? `进行中 ${counts.doing}` : `未完成 ${counts.doing}`);
     if (counts.pending) parts.push(`待处理 ${counts.pending}`);
     if (counts.failed) parts.push(`失败 ${counts.failed}`);
     const summary = parts.join(' · ');
@@ -607,7 +645,7 @@ export class AIPanel {
         h('span', { class: 'todo-icon' }, icons[st] ?? '○'),
         h('div', { class: 'todo-main' }, [
           h('div', { class: 'todo-text' }, t.text),
-          h('div', { class: 'todo-state' }, labels[st] ?? st),
+          h('div', { class: 'todo-state' }, st === 'doing' && !running ? '未完成' : (labels[st] ?? st)),
         ]),
       ]));
     });
@@ -897,6 +935,8 @@ export class AIPanel {
     this.renderTarget();
     this.renderHeader();
     this.updateSendButton();
+    // Todo 跟着当前会话走：切换会话、处理开始/结束时都同步刷新
+    this.renderTodos();
     if (this.historyOpen) {
       this.renderHistory();
       return;
@@ -1069,6 +1109,8 @@ export class AIPanel {
       this.stopping = false;
       this.updateSendButton();
       state.notify();
+      // 处理已结束：转圈必须停下来（后端已落实状态，这里兜底刷新）
+      this.markTodoIdle();
       this.input.focus();
     }
   }
@@ -1253,6 +1295,11 @@ export function isAIDialogOpen(): boolean {
 /** 把最新的 Todo 同步给当前打开的 Ctrl+Space 弹窗。 */
 export function setAIDialogTodos(todos: AITodo[]): void {
   dialog?.panel.setTodos(todos);
+}
+
+/** 后端通知 AI 处理已结束：让弹窗里的转圈停下来。 */
+export function markAIDialogTodoIdle(): void {
+  dialog?.panel.markTodoIdle();
 }
 
 /** 复刻旧搜索窗口：默认只有搜索栏，发送后下方出现问答卡片。 */

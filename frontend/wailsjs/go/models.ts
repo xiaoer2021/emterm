@@ -88,6 +88,8 @@ export namespace main {
 	    configPath: string;
 	    knownHostsPath: string;
 	    bootError: string;
+	    migratedFrom?: string;
+	    dataPath: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new AppInfo(source);
@@ -99,6 +101,8 @@ export namespace main {
 	        this.configPath = source["configPath"];
 	        this.knownHostsPath = source["knownHostsPath"];
 	        this.bootError = source["bootError"];
+	        this.migratedFrom = source["migratedFrom"];
+	        this.dataPath = source["dataPath"];
 	    }
 	}
 	export class ConnectResult {

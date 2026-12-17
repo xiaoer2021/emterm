@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -885,5 +886,72 @@ func TestAiChatAskAsksReadCommand(t *testing.T) {
 	}
 	if len(ran) != 1 || reply.Execs[0].Kind != "read" {
 		t.Fatalf("ran=%v execs=%+v", ran, reply.Execs)
+	}
+}
+
+// AI 处理结束后，Todo 里不能残留「进行中」（否则前端一直转圈）。
+func TestFinishAITodo(t *testing.T) {
+	app := &App{}
+	mk := func(statuses ...string) []AITodo {
+		out := make([]AITodo, len(statuses))
+		for i, s := range statuses {
+			out[i] = AITodo{Status: s, Text: "步骤" + strconv.Itoa(i+1)}
+		}
+		return out
+	}
+	ok := AIExec{Cmd: "a", Kind: "read"}
+	bad := AIExec{Cmd: "b", Err: "exit status 1"}
+
+	// 没执行任何操作（等用户确认 / 被拒绝 / 被停止）：doing 回到 pending
+	got := app.finishAITodo("t", mk("done", "doing", "doing", "pending"), []AIExec{{Cmd: "x", Denied: "用户拒绝"}})
+	if got[1].Status != "pending" || got[2].Status != "pending" || got[0].Status != "done" {
+		t.Fatalf("没执行操作时应回到 pending: %+v", got)
+	}
+
+	// 执行过且都成功：进行中的全部完成
+	got = app.finishAITodo("t", mk("done", "doing", "doing", "pending"), []AIExec{ok, ok})
+	if got[1].Status != "done" || got[2].Status != "done" || got[3].Status != "pending" {
+		t.Fatalf("全部成功时应标 done: %+v", got)
+	}
+
+	// 最后一条操作失败：最后一个 doing 标 failed，它前面的标 done，后面的不动
+	got = app.finishAITodo("t", mk("done", "doing", "doing", "pending"), []AIExec{ok, bad})
+	if got[1].Status != "done" || got[2].Status != "failed" || got[3].Status != "pending" {
+		t.Fatalf("最后一步失败时应标 failed: %+v", got)
+	}
+
+	// 模型自己标好的状态不动
+	got = app.finishAITodo("t", mk("done", "failed", "pending"), []AIExec{ok})
+	if got[1].Status != "failed" || got[2].Status != "pending" {
+		t.Fatalf("模型已标定的状态不应被改: %+v", got)
+	}
+
+	// 没有 Todo 时原样返回
+	if got := app.finishAITodo("t", nil, []AIExec{ok}); got != nil {
+		t.Fatalf("空列表应原样返回: %+v", got)
+	}
+}
+
+// 一次完整的 AI 处理：模型最后一轮不带 Todo 标记就结束，残留的 doing 必须被落实。
+func TestAiChatSettlesTodoOnFinish(t *testing.T) {
+	srv := aiFakeServer(t, []string{
+		"先看一下。\n[[todo: done| 检查环境]]\n[[todo: doing| 安装 Docker]]\n[[todo: pending| 启动服务]]\n[[exec: cat /etc/os-release]]",
+		"系统信息拿到了，接下来安装 Docker 需要你确认。", // 没带 Todo 标记就结束了
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	run := func(cmd string, d time.Duration) (string, error) {
+		return "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\"", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "装 Docker", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(reply.Todos) != 3 {
+		t.Fatalf("todos = %+v", reply.Todos)
+	}
+	// 执行过的只读命令成功了：进行中的「安装 Docker」应标 done，没轮到的「启动服务」保持 pending
+	if reply.Todos[0].Status != "done" || reply.Todos[1].Status != "done" || reply.Todos[2].Status != "pending" {
+		t.Fatalf("处理结束后不应残留 doing: %+v", reply.Todos)
 	}
 }

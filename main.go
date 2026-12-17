@@ -34,6 +34,18 @@ func main() {
 		app.autoConnect = os.Args[1]
 	}
 
+	// WebView2 数据目录固定下来，换 exe 文件名 / 升级版本后 AI 历史、命令历史、界面设置还在
+	webviewDir, werr := webviewDataDir()
+	if werr != nil {
+		println("Error: 无法创建数据目录:", werr.Error())
+		return
+	}
+	if migrated, merr := migrateWebViewData(appDataDir()); merr != nil {
+		println("Warning:", merr.Error())
+	} else if migrated != "" {
+		app.migratedFrom = migrated
+	}
+
 	err := wails.Run(&options.App{
 		Title:     "EmTerm",
 		Width:     1280,
@@ -60,6 +72,7 @@ func main() {
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			Theme:                windows.Dark,
+			WebviewUserDataPath:  webviewDir,
 		},
 	})
 

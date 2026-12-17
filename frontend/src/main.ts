@@ -21,6 +21,7 @@ import {
   openAIDialog,
   openAIConfig,
   setAIDialogTodos,
+  markAIDialogTodoIdle,
   AIPanel,
   type AIPanelOptions,
   type AISessionInfo,
@@ -995,7 +996,7 @@ function aiOptions(tab: Tab): AIPanelOptions {
     },
     context: () => collectAIContext(tab),
     session: () => aiSessionInfo(tab),
-    initialTodos: tab.todos ?? [],
+    initialTodos: tab.aiStore?.active.todos ?? [],
     onTodos: (todos) => {
       const tb = t(tab.termId);
       if (!tb) return;
@@ -1813,6 +1814,14 @@ async function boot(): Promise<void> {
     setAIDialogTodos(todos);
   });
 
+  // 后端通知这次 AI 处理已经结束：Todo 里不能再有转圈的步骤
+  onEvent<AITodoEvent>('ai:todo-done', (p) => {
+    const tab = t(p.termId);
+    if (!tab) return;
+    tab.ai?.markTodoIdle();
+    markAIDialogTodoIdle();
+  });
+
   onEvent<TermExitEvent>('term:exit', (p) => {
     const tab = t(p.termId);
     if (!tab) return;
@@ -1902,6 +1911,10 @@ async function boot(): Promise<void> {
 
   if (state.info.bootError) {
     toast(`配置加载失败：${state.info.bootError}`, 'error', 12000);
+  }
+  // 旧版本（按 exe 文件名命名）的本地数据已搬到固定目录：告诉用户一声，旧历史找回来了
+  if (state.info.migratedFrom) {
+    toast('已找回旧版本的 AI 会话、命令历史和界面设置，以后升级不会再丢', 'ok', 9000);
   }
 
   updateStatus();

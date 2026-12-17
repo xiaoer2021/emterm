@@ -147,6 +147,10 @@ export interface AppInfo {
   configPath: string;
   knownHostsPath: string;
   bootError: string;
+  /** 非空表示这次启动把旧版本的数据目录搬到了固定目录（旧数据已找回） */
+  migratedFrom?: string;
+  /** AI 历史、命令历史、界面布局等本地数据的目录 */
+  dataPath?: string;
 }
 
 export interface XferItem {

@@ -240,12 +240,19 @@ const MOCK = `
     AiChat: async (termId, prompt, context, permission, history) => {
       (window.__aiCalls = window.__aiCalls || []).push({ prompt, permission, history });
       await new Promise((r) => setTimeout(r, 250));
+      // 处理过程中推一次（含进行中），结束时推落实后的最终状态 + ai:todo-done，和真实后端一致
       const todos = [
         { status: 'done', text: '检查系统版本' },
         { status: 'doing', text: '安装 Docker' },
         { status: 'failed', text: '启动 Docker 服务（演示失败步骤）' },
       ];
-      setTimeout(() => emit('ai:todo', { termId, todos }), 20);
+      const final = [
+        { status: 'done', text: '检查系统版本' },
+        { status: 'done', text: '安装 Docker' },
+        { status: 'failed', text: '启动 Docker 服务（演示失败步骤）' },
+      ];
+      setTimeout(() => emit('ai:todo', { termId, todos: final }), 20);
+      setTimeout(() => emit('ai:todo-done', { termId }), 30);
       return ({
       content: [
         '安装 Docker 分三步，逐条执行：',
@@ -944,6 +951,29 @@ report.todoCollapsedAgain = await evaluate(`(() => {
   return 'open=' + f.classList.contains('open')
     + ' listShown=' + (getComputedStyle(f.querySelector('.todo-list')).display !== 'none');
 })()`);
+// AI 已经回复完：Todo 里不能再有转圈的「进行中」（用户反馈过一直加载的问题）
+report.todoNoSpinnerAfterDone = await evaluate(`(() => {
+  const f = document.querySelector('.ai-dialog .ai-todo-float');
+  if (!f) return 'none';
+  const doing = [...f.querySelectorAll('.todo-row.doing')];
+  return 'idle=' + f.classList.contains('idle')
+    + ' doing=' + doing.length
+    + ' spinning=' + doing.filter(r => getComputedStyle(r.querySelector('.todo-icon')).animationName !== 'none').length
+    + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
+})()`);
+// Todo 跟随 AI 会话保存：从 localStorage 能读回来（重启 / 重连不丢）
+report.todoPersisted = await evaluate(`(() => {
+  let hit = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k.startsWith('emterm.ai.history.')) continue;
+    try {
+      const arr = JSON.parse(localStorage.getItem(k) || '[]');
+      if (arr.some(c => Array.isArray(c.todos) && c.todos.length)) hit++;
+    } catch { /* ignore */ }
+  }
+  return 'keysWithTodos=' + hit;
+})()`);
 // 上翻后出现回到底部箭头，点击回到底部
 report.aiBackBottom = await evaluate(`(() => {
   const log = document.querySelector('.ai-dialog .ai-log');
@@ -1161,6 +1191,23 @@ await evaluate(`document.querySelector('.ai-dialog .ai-send-btn')?.click()`);
 await sleep(80);
 report.aiStopCalled = await evaluate(`'calls=' + (window.__aiStopCalls || []).length + ' title=' + (document.querySelector('.ai-dialog .ai-send-btn')?.title || '')`);
 await sleep(500);
+// 兜底场景：后端只推了带「进行中」的 Todo、没发 ai:todo-done（旧版后端 / 事件丢失）。
+// AI 已经不在处理，界面不能一直转圈。
+await evaluate(`window.__emit('ai:todo', { termId: ${JSON.stringify(confirmTerm)}, todos: [
+  { status: 'done', text: '检查配置' },
+  { status: 'doing', text: '补全配置' },
+  { status: 'doing', text: '启动服务' },
+] })`);
+await sleep(200);
+report.todoFallbackNoDoneEvent = await evaluate(`(() => {
+  const f = document.querySelector('.ai-dialog .ai-todo-float');
+  if (!f) return 'none';
+  const doing = [...f.querySelectorAll('.todo-row.doing')];
+  return 'busy=' + f.classList.contains('idle')
+    + ' spinning=' + doing.filter(r => getComputedStyle(r.querySelector('.todo-icon')).animationName !== 'none').length
+    + ' states=' + [...f.querySelectorAll('.todo-row.doing .todo-state')].map(x => x.textContent).join('/')
+    + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
+})()`);
 await evaluate(`(() => { const i = document.querySelector('.ai-dialog .ai-input'); i.value = '第二问'; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
 await sleep(650);
 report.aiHistorySent = await evaluate(`(() => {

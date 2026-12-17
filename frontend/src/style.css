@@ -6365,6 +6365,10 @@ body.resizing-h .term-area { pointer-events: none; }
 .todo-state { font-size: 10px; color: var(--text-dim); }
 .todo-row.doing { border-color: var(--accent); }
 .todo-row.doing .todo-icon { color: var(--accent); border-color: var(--accent); animation: aiSpin 1.2s linear infinite; }
+/* AI 已经不在处理：残留的「进行中」不转圈，显示成未完成，避免一直加载的假象 */
+.ai-todo-float.idle .todo-row.doing { border-color: rgba(230, 192, 123, .45); }
+.ai-todo-float.idle .todo-row.doing .todo-icon { animation: none; color: #e6c07b; border-color: rgba(230, 192, 123, .6); }
+.ai-todo-float.idle .todo-row.doing .todo-state { color: #e6c07b; }
 .todo-row.done .todo-icon { color: #3ecf8e; border-color: rgba(62, 207, 142, .5); }
 .todo-row.failed { border-color: rgba(255, 107, 107, .45); }
 .todo-row.failed .todo-icon { color: var(--danger); border-color: rgba(255, 107, 107, .5); }

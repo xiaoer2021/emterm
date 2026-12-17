@@ -449,7 +449,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 	lastTodoSig := ""
 
 	stopped := func() (AIReply, error) {
-		return AIReply{Content: "已停止当前处理。", Execs: execs, Todos: todos}, nil
+		return AIReply{Content: "已停止当前处理。", Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
 	}
 
 	applyTodos := func(reply string) {
@@ -480,7 +480,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 				return AIReply{
 					Content: fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", err.Error()),
 					Execs:   execs,
-					Todos:   todos,
+					Todos:   a.finishAITodo(termID, todos, execs),
 				}, nil
 			}
 			return AIReply{}, err
@@ -491,7 +491,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 			if strings.TrimSpace(clean) == "" && len(todos) > 0 {
 				clean = "已更新任务清单。"
 			}
-			return AIReply{Content: clean, Execs: execs, Todos: todos}, nil
+			return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
 		}
 
 		assistantContent := clean
@@ -643,7 +643,82 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 	if strings.TrimSpace(clean) == "" && len(todos) > 0 {
 		clean = "已更新任务清单。"
 	}
-	return AIReply{Content: clean, Execs: execs, Todos: todos}, nil
+	return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
+}
+
+// finishAITodo 在一次 AI 处理结束时落实 Todo 状态：AI 已经不在处理了，
+// 列表里就不能再有「进行中」（否则前端会一直转圈）。
+//
+// 模型自己已经标成 done / failed / pending 的步骤不动，只处理残留的 doing。
+// 残留的 doing 按「这次处理里真实执行过的操作」推算：
+//   - 一条操作都没执行（只是给方案、等用户确认、被拒绝、被停止）→ 全部回到 pending
+//   - 执行过且有失败的 → 最后一个 doing 对应失败的那条，标 failed；它前面的 doing 标 done
+//   - 执行过且都成功   → 最后一个 doing 拿到最后一条操作的结果（done）；前面的 doing 标 done
+//
+// AI 是按列表顺序往下走的，所以「最后一个进行中」就是刚执行到的那一步，
+// 它前面的进行中步骤都已经走过。failed 之后的步骤保持原状。
+// 有变化时把最终列表推给前端；无论如何都发 ai:todo-done，让界面知道处理已结束。
+func (a *App) finishAITodo(termID string, todos []AITodo, execs []AIExec) []AITodo {
+	if len(todos) == 0 {
+		return todos
+	}
+	// 这次处理里真正跑过的操作（被拒绝/没执行的不算）
+	ran, failed := 0, 0
+	for _, e := range execs {
+		if e.Denied != "" {
+			continue
+		}
+		ran++
+		if e.Err != "" {
+			failed++
+		}
+	}
+
+	out := make([]AITodo, len(todos))
+	copy(out, todos)
+	changed := false
+	last := -1
+	for i := range out {
+		if normalizeTodoStatus(out[i].Status) == "doing" {
+			last = i
+		}
+	}
+	if last >= 0 && ran > 0 {
+		for i := 0; i <= last; i++ {
+			if normalizeTodoStatus(out[i].Status) != "doing" {
+				continue
+			}
+			st := "done"
+			if i == last && failed > 0 {
+				st = "failed"
+			}
+			out[i].Status = st
+			changed = true
+		}
+	} else if last >= 0 {
+		// 没执行任何操作：这些步骤其实还没开始，回到待处理
+		for i := range out {
+			if normalizeTodoStatus(out[i].Status) != "doing" {
+				continue
+			}
+			out[i].Status = "pending"
+			changed = true
+		}
+	}
+	if changed {
+		a.emitAITodo(termID, out)
+	}
+	a.emitAITodoDone(termID)
+	return out
+}
+
+// emitAITodoDone 告诉前端这次 AI 处理已经结束：界面上的转圈应该停下来，
+// 即使 Todo 列表本身没有变化。
+func (a *App) emitAITodoDone(termID string) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "ai:todo-done", AITodoEvent{TermID: termID})
 }
 
 // AiTest 用一句最短的问答验证地址、模型和 Key 是否填对。
