@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
@@ -49,7 +48,7 @@ func writeLog(t *testing.T, path string, seq uint32, entries ...ldbEntry) {
 		}
 	}
 	rec := body.Bytes()
-	rec[0] = byte(seq)
+	binary.LittleEndian.PutUint64(rec[:8], uint64(seq))
 	out := make([]byte, 7)
 	binary.LittleEndian.PutUint16(out[4:6], uint16(len(rec)))
 	out[6] = 1
@@ -233,13 +232,11 @@ func TestCollectLocalDataMergesAllDirs(t *testing.T) {
 	c := mkWebViewDir(t, appData, "other-app.exe")
 	writeLog(t, filepath.Join(c, "000003.log"), 1, ldbEntry{key: []byte("other.key"), value: []byte("1")})
 
-	// b 比 a 晚写
-	now := timeNow()
-	setFileTime(t, filepath.Join(a, "000003.log"), now.Add(-time.Hour))
-	setFileTime(t, filepath.Join(b, "000005.log"), now)
+	// b 是最后在用的目录：用得多，序列号高
+	setSeq(t, filepath.Join(b, "000005.log"), 200)
 
 	devA := "root@10.0.0.1:22"
-	got := collectLocalData(appData, func(id string) (string, bool) {
+	got := collectLocalData(findLocalSources(appData), func(id string) (string, bool) {
 		if id == uuidA {
 			return devA, true
 		}
@@ -249,7 +246,7 @@ func TestCollectLocalDataMergesAllDirs(t *testing.T) {
 		t.Fatalf("Sources = %d, want 2", got.Sources)
 	}
 	if got.Values["emterm.tools.w"] != "418" {
-		t.Fatalf("普通设置应取后写的目录，got %q", got.Values["emterm.tools.w"])
+		t.Fatalf("界面设置应取最后写入的目录，got %q", got.Values["emterm.tools.w"])
 	}
 	// 旧键逐条带设备放进 Legacy（前端再拆成每段对话一个 v2 键）
 	if len(got.Legacy) != 2 {
@@ -285,20 +282,107 @@ func TestCollectLocalDataAIHistoryPrefersLonger(t *testing.T) {
 	writeLog(t, filepath.Join(b, "000003.log"), 1,
 		ldbEntry{key: []byte("emterm.ai.v2.dev." + uuidA), value: []byte(`[{"id":"x"},{"id":"y"}]`)},
 	)
-	// a 写得更晚，但内容更短：对话只增不减，应取更长的那份
-	setFileTime(t, filepath.Join(a, "000003.log"), timeNow())
-	setFileTime(t, filepath.Join(b, "000003.log"), timeNow().Add(-time.Hour))
-	got := collectLocalData(appData, func(string) (string, bool) { return "", false })
+	// a 是最后在用的目录（序列号更高），但这段对话内容更短：对话只增不减，应取更长的那份
+	setSeq(t, filepath.Join(a, "000003.log"), 300)
+	got := collectLocalData(findLocalSources(appData), func(string) (string, bool) { return "", false })
 	if got.Values["emterm.ai.v2.dev."+uuidA] != `[{"id":"x"},{"id":"y"}]` {
 		t.Fatalf("应取更长的历史，got %q", got.Values["emterm.ai.v2.dev."+uuidA])
 	}
 }
 
-func setFileTime(t *testing.T, path string, ts time.Time) {
-	t.Helper()
-	if err := os.Chtimes(path, ts, ts); err != nil {
-		t.Fatal(err)
+// 用户反馈过的真实问题：12 月初只开过一次的旧目录里存着当时的界面状态（侧栏 242、工具面板一排卡片），
+// 用户后来早就收掉了；如果把这些旧设置合并进来，界面会被撑乱。界面设置只认最后在用的那个目录。
+func TestCollectLocalDataSettingsOnlyFromLastUsedDir(t *testing.T) {
+	appData := t.TempDir()
+	// 很早的目录：一堆过时的界面设置
+	old := mkWebViewDir(t, appData, "emterm-v0.2.5-windows-amd64.exe")
+	writeLog(t, filepath.Join(old, "000003.log"), 1,
+		ldbEntry{key: []byte("emterm.sidebar.w"), value: []byte("242")},
+		ldbEntry{key: []byte("emterm.tools.layout"), value: []byte(`[{"id":"all","group":"top"}]`)},
+		ldbEntry{key: []byte("emterm.tools.w"), value: []byte("418")},
+		ldbEntry{key: []byte("emterm.openTabs"), value: []byte(`["a","b","c","d"]`)},
+		ldbEntry{key: []byte("emterm.ai.permission"), value: []byte("plan")},
+		ldbEntry{key: []byte("emterm.ai.history." + uuidC), value: []byte(`[{"id":"z","messages":[{}]}]`)},
+	)
+	setSeq(t, filepath.Join(old, "000003.log"), 5)
+	// 最后在用的目录：只有自己现在的设置
+	cur := mkWebViewDir(t, appData, "whatever.exe")
+	writeLog(t, filepath.Join(cur, "000003.log"), 1,
+		ldbEntry{key: []byte("emterm.tools.w"), value: []byte("541")},
+		ldbEntry{key: []byte("emterm.openTabs"), value: []byte(`["a"]`)},
+		ldbEntry{key: []byte("emterm.ai.permission"), value: []byte("full")},
+	)
+	setSeq(t, filepath.Join(cur, "000003.log"), 290)
+
+	got := collectLocalData(findLocalSources(appData), func(string) (string, bool) { return "", false })
+	// 当前目录的设置原样保留
+	if got.Values["emterm.tools.w"] != "541" || got.Values["emterm.openTabs"] != `["a"]` {
+		t.Fatalf("界面设置应以最后在用的目录为准: %v", got.Values)
+	}
+	// AI 权限每次打开都用默认档：不管哪个目录里存了什么档位，都不带进来
+	if _, exists := got.Values["emterm.ai.permission"]; exists {
+		t.Fatalf("AI 权限档位不该被迁移: %q", got.Values["emterm.ai.permission"])
+	}
+	// 旧目录里独有的设置绝不能翻出来
+	for _, k := range []string{"emterm.sidebar.w", "emterm.tools.layout"} {
+		if _, exists := got.Values[k]; exists {
+			t.Fatalf("旧目录里的界面设置 %s 不该被合并进来", k)
+		}
+	}
+	// 但旧目录里的 AI 历史照样要保留
+	if len(got.Legacy) != 1 {
+		t.Fatalf("旧目录的 AI 历史应保留，got %d", len(got.Legacy))
 	}
 }
 
-func timeNow() time.Time { return time.Now() }
+// 最后在用的目录里被删掉的键，不能从旧目录里复活。
+func TestCollectLocalDataDeletedSettingStaysDeleted(t *testing.T) {
+	appData := t.TempDir()
+	old := mkWebViewDir(t, appData, "old.exe")
+	writeLog(t, filepath.Join(old, "000003.log"), 1,
+		ldbEntry{key: []byte("emterm.tools.layout"), value: []byte(`[{"id":"all"}]`)},
+	)
+	cur := mkWebViewDir(t, appData, "cur.exe")
+	writeLog(t, filepath.Join(cur, "000003.log"), 100,
+		ldbEntry{key: []byte("emterm.tools.w"), value: []byte("300")},
+		ldbEntry{key: []byte("emterm.tools.layout"), value: []byte(`[{"id":"all"}]`)},
+	)
+	writeLog(t, filepath.Join(cur, "000004.log"), 150,
+		ldbEntry{key: []byte("emterm.tools.layout"), value: nil},
+	)
+
+	got := collectLocalData(findLocalSources(appData), func(string) (string, bool) { return "", false })
+	if _, exists := got.Values["emterm.tools.layout"]; exists {
+		t.Fatal("最后在用的目录里已删除的设置不该从旧目录复活")
+	}
+}
+
+// 命令历史：同键在多个目录里都有时取条数更多的那份（只增不减）。
+func TestCollectLocalDataCommandHistoryTakesLonger(t *testing.T) {
+	appData := t.TempDir()
+	a := mkWebViewDir(t, appData, "a.exe")
+	writeLog(t, filepath.Join(a, "000003.log"), 1,
+		ldbEntry{key: []byte("emterm.history.root@10.0.0.1:22"), value: []byte(`["ll","df -h","top"]`)},
+	)
+	b := mkWebViewDir(t, appData, "b.exe")
+	writeLog(t, filepath.Join(b, "000003.log"), 50,
+		ldbEntry{key: []byte("emterm.history.root@10.0.0.1:22"), value: []byte(`["ll"]`)},
+	)
+	got := collectLocalData(findLocalSources(appData), func(string) (string, bool) { return "", false })
+	if got.Values["emterm.history.root@10.0.0.1:22"] != `["ll","df -h","top"]` {
+		t.Fatalf("命令历史应取条数更多的那份，got %q", got.Values["emterm.history.root@10.0.0.1:22"])
+	}
+}
+
+// setSeq 把一个测试日志文件里写批的序列号改成 seq（模拟「这个目录被用了很多次」）。
+func setSeq(t *testing.T, path string, seq uint32) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.LittleEndian.PutUint64(data[7:15], uint64(seq))
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

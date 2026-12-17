@@ -226,7 +226,12 @@ const MOCK = `
     Info: async () => ({ version: '0.1.0', configPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.json', knownHostsPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
     // 后端从各旧数据目录合并出来的本地数据：旧版 AI 历史（一个键里多段对话，带设备）+ 普通设置
     LocalData: async () => ({
-      values: { 'emterm.hl.rules.v1': '[{"id":"smoke-merged","pattern":"MERGED","color":"#ff0000"}]' },
+      // 界面设置来自「最后在用的目录」：合并进来后必须在首屏就生效
+      values: {
+        'emterm.hl.rules.v1': '[{"id":"smoke-merged","pattern":"MERGED","color":"#ff0000"}]',
+        'emterm.sidebar.w': '311',
+        'emterm.tools.w': '477',
+      },
       // 同一个保存会话在两个旧目录里各有一段独立对话：两段都要保留；空白对话不搬
       legacy: [
         { device: 'root@10.0.0.11:22', json: JSON.stringify([
@@ -819,6 +824,38 @@ report.aiPermSelect = await evaluate(`(() => {
   return 'value=' + sel.value + ' options=' + [...sel.options].map(o => o.textContent).join('|');
 })()`);
 report.aiHistoryEntry = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess-hist').length`);
+// AI 权限：每次打开都是「自动接收编辑」，不记住上次的档位，也不往 localStorage 里写；
+// 只有用户亲手改下拉框才在这次运行里生效（浏览器自动恢复表单值触发的 change 不能把权限改掉）。
+// 1) 启动时：默认档，且 localStorage 里没有权限键；
+// 2) 真实键盘输入：焦点给下拉框，按「下」从「自动」走到「计划模式」→ 生效，但不落盘；
+// 3) 脚本派发一个 change 改成「完全访问」→ 不是用户操作，不该生效，下拉框也要弹回原值。
+const permSel = `.ai-pane:not(.dialog-mode) .ai-perm-sel`;
+const permState = `(() => {
+  const sel = document.querySelector('${permSel}');
+  return 'select=' + sel.value + ' stored=' + localStorage.getItem('emterm.ai.permission');
+})()`;
+report.aiPermDefault = await evaluate(permState);
+// 上面的用例把工具面板切到了「全部」标签，AI 面板是隐藏的（隐藏的元素拿不到焦点），先切回来
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
+await sleep(200);
+await evaluate(`document.querySelector('${permSel}').focus()`);
+await sleep(100);
+report.aiPermFocus = await evaluate(`document.activeElement === document.querySelector('${permSel}')`);
+const pressKey = async (key, code, vk) => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+  await sleep(200);
+};
+await pressKey('ArrowDown', 'ArrowDown', 40);
+report.aiPermUserChange = await evaluate(permState);
+await evaluate(`(() => {
+  const sel = document.querySelector('${permSel}');
+  sel.value = 'full';
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(100);
+report.aiPermTrustedOnly = await evaluate(permState);
 report.aiSendBtnIdle = await evaluate(`(() => {
   const b = document.querySelector('.ai-pane:not(.dialog-mode) .ai-send-btn');
   return b ? 'disabled=' + b.disabled + ' ready=' + b.classList.contains('ready') : 'none';
@@ -867,12 +904,16 @@ report.localMerged = await evaluate(`(() => {
   const pane = document.querySelector('.ai-pane:not(.dialog-mode)');
   const titles = [...pane.querySelectorAll('.ai-history-view .ai-hist-title')].map((e) => e.textContent);
   const keys = [];
-  let legacy = 0, transitional = 0;
+  let legacy = 0;
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
     if (k.startsWith('emterm.ai.history.')) legacy++;
     else if (k.startsWith('emterm.ai.v2.')) keys.push(k);
   }
+  // 界面设置是模块顶层读 localStorage 的：合并必须在主程序加载之前完成，首屏就要生效
+  const sb = document.querySelector('.sidebar');
+  const sidebarW = sb ? Math.round(sb.getBoundingClientRect().width) : 0;
+  const toolsW = getComputedStyle(document.documentElement).getPropertyValue('--tools-w').trim();
   const v2ok = keys.every((k) => /^emterm\.ai\.v2\..+\.[0-9a-f-]{36}$/.test(k));
   const onThisDevice = keys.filter((k) => k.startsWith('emterm.ai.v2.root@10.0.0.11:22.'));
   const otherDevice = keys.filter((k) => k.startsWith('emterm.ai.v2.dba@10.0.0.12:2222.'));
@@ -883,7 +924,8 @@ report.localMerged = await evaluate(`(() => {
     + ' thisDevice=' + onThisDevice.length
     + ' otherDevice=' + otherDevice.length
     + ' legacyKeys=' + legacy
-    + ' transitionalKeys=' + transitional
+    + ' sidebarW=' + sidebarW
+    + ' toolsW=' + toolsW
     + ' hlRules=' + (localStorage.getItem('emterm.hl.rules.v1') || '').includes('smoke-merged')
     + ' titles=' + titles.join('|');
 })()`);
@@ -1789,6 +1831,62 @@ report.aiSidebarTodo = await evaluate(`(() => {
     + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
 })()`);
 await shot('ui-11d-ai-sidebar-code.png');
+
+// 重启软件后 Todo 不能转圈：会话存盘时某一步可能停在「进行中」（比如软件被关掉、SSH 断了），
+// 下次打开这段会话，后端并没有在处理，残留的「进行中」必须显示成「未完成」、不转圈。
+// 做法仿照真实场景：往当前设备的键下写一段带 doing 的对话，整页重载，再打开 AI 面板看。
+const staleChatID = '0f0e0d0c-0b0a-4908-8706-050403020100';
+const staleDevice = 'root@10.0.0.11:22';
+await evaluate(`(() => {
+  localStorage.setItem('emterm.ai.v2.${staleDevice}.${staleChatID}', JSON.stringify({
+    id: '${staleChatID}', title: '装 Nginx 装到一半断了', updatedAt: Date.now(),
+    messages: [{ role: 'user', text: '帮我安装 Nginx' }, { role: 'ai', text: 'AI 正在思考…' }],
+    promptHistory: ['帮我安装 Nginx'],
+    todos: [
+      { status: 'done', text: '检查 yum 源' },
+      { status: 'doing', text: '安装 Nginx' },
+      { status: 'pending', text: '启动服务' },
+    ],
+  }));
+  return true;
+})()`);
+await send('Page.reload');
+let reloaded = false;
+for (let i = 0; i < 100; i++) {
+  await sleep(200);
+  try {
+    if ((await evaluate(`document.querySelectorAll('.session-item').length`)) >= 3) {
+      reloaded = true;
+      break;
+    }
+  } catch {
+    /* 页面还没准备好 */
+  }
+}
+report.todoAfterReloadBoot = reloaded;
+// 连上当前设备，AI 面板才会出现；打开工具侧栏、切到 AI 标签、展开 Todo
+await evaluate(`document.querySelector('.rail-btn[title*="工具"]')?.click()`);
+await sleep(300);
+await evaluate(
+  `[...document.querySelectorAll('.session-item')].find(e => e.textContent.includes('生产 Web')).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`,
+);
+await sleep(600);
+await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'ai')?.click()`);
+await sleep(500);
+report.todoAfterReloadTitle = await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-title-current')?.textContent || ''`);
+await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-todo-head')?.click()`);
+await sleep(250);
+report.todoAfterReload = await evaluate(`(() => {
+  const f = document.querySelector('.ai-pane:not(.dialog-mode) .ai-todo-float');
+  if (!f) return 'none';
+  const doing = [...f.querySelectorAll('.todo-row.doing')];
+  return 'shown=' + !f.hidden
+    + ' idle=' + f.classList.contains('idle')
+    + ' doing=' + doing.length
+    + ' spinning=' + doing.filter(r => getComputedStyle(r.querySelector('.todo-icon')).animationName !== 'none').length
+    + ' states=' + [...f.querySelectorAll('.todo-row.doing .todo-state')].map(x => x.textContent).join('/')
+    + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
+})()`);
 
 console.log(JSON.stringify({ report, errors }, null, 2));
 

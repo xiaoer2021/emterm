@@ -6,7 +6,6 @@ import {
   type AITodo,
   type AITodoEvent,
   type AppInfo,
-  type LocalData,
   type MonitorEvent,
   type SessionInput,
   type SessionView,
@@ -17,10 +16,7 @@ import {
 } from './api';
 import { clear, h } from './dom';
 import {
-  AIChatState,
-  AI_HISTORY_PREFIX,
   AIStore,
-  aiHistoryKey,
   isAIDialogOpen,
   openAIDialog,
   openAIConfig,
@@ -29,7 +25,6 @@ import {
   AIPanel,
   type AIPanelOptions,
   type AISessionInfo,
-  type ChatSnapshot,
 } from './ai';
 import { DesktopView } from './desktop';
 import { confirmAndRun } from './cmd-run';
@@ -1039,7 +1034,9 @@ function aiOptions(tab: Tab): AIPanelOptions {
 function ensureAI(tab: Tab): AIPanel {
   if (!tab.ai) {
     tab.ai = new AIPanel(aiOptions(tab));
-    tab.ai.setTodos(tab.todos ?? []);
+    // 面板已经从当前会话里读到了保存的 Todo；只有标签页手里确实有更新的（后端刚推过来的）才覆盖，
+    // 否则会把会话里存的 Todo 清空（从历史列表切回一段对话后 Todo 就不见了）
+    if (tab.todos?.length) tab.ai.setTodos(tab.todos);
   }
   return tab.ai;
 }
@@ -1778,60 +1775,6 @@ function bindShortcuts(): void {
 
 /* ---------------- bootstrap ---------------- */
 
-/** 把后端合并好的本地数据写进 localStorage。
- *
- * 旧版本按 exe 文件名分目录，AI 历史又按「保存的会话 ID」分键，换个文件名就看不到以前的历史。
- * 现在统一成：键名 = emterm.ai.v2.<设备>.<对话ID>，设备 = user@host:port。
- *  - 普通设置：本目录已有的不覆盖（那是更新的）。
- *  - 旧版 AI 历史：后端逐条带回（设备 + 同一个保存会话下的多段对话）。同一个保存会话在不同目录里
- *    是各自独立发生的对话（对话 ID 不重复），所以全部按对话 ID 去重，拆成每段对话一个键。
- *  - 旧键（emterm.ai.history.*）在数据都搬过来之后删掉，以后不再出现。 */
-async function mergeLocalData(): Promise<{ imported: number }> {
-  let data: LocalData | null = null;
-  try {
-    data = await api.localData();
-  } catch {
-    return { imported: 0 };
-  }
-  if (!data || !data.values) return { imported: 0 };
-  let imported = 0;
-  for (const [key, text] of Object.entries(data.values)) {
-    if (!key.startsWith('emterm.') || typeof text !== 'string') continue;
-    // 已经是 v2 键的 AI 历史（上次启动搬过来的）由 AIStore 自己读，这里不用重复写
-    if (key.startsWith(AI_HISTORY_PREFIX)) continue;
-    if (localStorage.getItem(key) === null) localStorage.setItem(key, text);
-  }
-  for (const item of data.legacy ?? []) {
-    let arr: unknown;
-    try {
-      arr = JSON.parse(item.json);
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(arr)) continue;
-    for (const raw of arr) {
-      if (!raw || typeof raw !== 'object' || !Array.isArray((raw as ChatSnapshot).messages)) continue;
-      const chat = AIChatState.fromJSON(raw as ChatSnapshot);
-      // 空白的「新对话」不搬
-      if (!chat.messages.length && !chat.todos.length && !chat.promptHistory.length) continue;
-      const key = aiHistoryKey(item.device, chat.id);
-      const text = JSON.stringify(chat.toJSON());
-      // 已有的取更长的那份（对话只增不减，更长 = 更新）
-      const old = localStorage.getItem(key);
-      if (old === null || old.length < text.length) {
-        localStorage.setItem(key, text);
-        imported++;
-      }
-    }
-  }
-  // 数据都搬到新键名下了，旧键删掉（以后前端不再读写它们）
-  for (let i = localStorage.length - 1; i >= 0; i--) {
-    const k = localStorage.key(i);
-    if (k && k.startsWith('emterm.ai.history.')) localStorage.removeItem(k);
-  }
-  return { imported };
-}
-
 async function boot(): Promise<void> {
   // 先决定窗口大小：有记录就用记录，没有就按屏幕分辨率取一个合适的尺寸
   try {
@@ -1857,10 +1800,6 @@ async function boot(): Promise<void> {
   applyChrome();
   state.sessions = await api.listSessions();
   for (const s of state.sessions) s.color = normalizeColor(s.color);
-
-  // 把历次版本散落在各个数据目录里的本地数据（AI 历史、命令历史、界面设置）合并进来。
-  // 只认我们自己的键前缀，exe 叫什么、数据放在哪个目录都无所谓；旧键名在这里改成新规范。
-  const merged = await mergeLocalData();
 
   buildLayout();
   sidebar.setSessions(state.sessions);
@@ -1984,9 +1923,10 @@ async function boot(): Promise<void> {
   if (state.info.bootError) {
     toast(`配置加载失败：${state.info.bootError}`, 'error', 12000);
   }
-  // 旧版本散落在各个目录里的本地数据已合并进来：告诉用户一声，旧历史找回来了
-  if (merged.imported > 0) {
-    toast('已把旧版本的 AI 会话、命令历史和界面设置归并到新规范，以后按「连接的设备」自动保存，升级不会再丢', 'ok', 9000);
+  // 入口处把历次版本散落在各个数据目录里的 AI 历史合并了进来（见 bootstrap.ts）：告诉用户一声
+  const imported = (window as unknown as { __emtermImported?: number }).__emtermImported ?? 0;
+  if (imported > 0) {
+    toast(`已找回 ${imported} 段旧版本的 AI 对话，以后按「连接的设备」自动保存，换版本、改程序名都不会丢`, 'ok', 9000);
   }
 
   updateStatus();

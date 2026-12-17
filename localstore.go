@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -495,13 +496,25 @@ type LegacyAIHistory struct {
 
 // localSource 是一个含本程序数据的 WebView2 数据目录。
 type localSource struct {
-	// 目录最后写入时间，用来决定覆盖顺序
+	// 目录最后写入时间；只在序列号分不出先后时用来兜底
 	written time.Time
 	snap    ldbSnapshot
 }
 
+// sourceLess 比较两个数据目录谁「更早」。
+//
+// 主要看 leveldb 的序列号：localStorage 每写一次 +1，是「这个目录被用了多少次」的可靠记录，
+// 不受文件复制 / 还原 / 杀毒软件改动修改时间的影响。只开过一两次的旧目录序列号很小（个位数），
+// 天天在用的那个会一直涨到几百。序列号相同（都没怎么用）再看文件修改时间。
+func sourceLess(a, b localSource) bool {
+	if a.snap.maxSeq != b.snap.maxSeq {
+		return a.snap.maxSeq < b.snap.maxSeq
+	}
+	return a.written.Before(b.written)
+}
+
 // findLocalSources 扫描 appData 下所有目录，找出 localStorage 里有 emterm. 键的，
-// 按最后写入时间从旧到新排序。不按目录名判断，exe 叫什么、数据放在哪都无所谓。
+// 按用得多少从少到多排序（最后在用的那个排在末尾）。不按目录名判断，exe 叫什么、数据放在哪都无所谓。
 func findLocalSources(appData string) []localSource {
 	ents, err := os.ReadDir(appData)
 	if err != nil {
@@ -537,23 +550,61 @@ func findLocalSources(appData string) []localSource {
 		}
 		out = append(out, localSource{written: written, snap: snap})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].written.Before(out[j].written) })
+	sort.Slice(out, func(i, j int) bool { return sourceLess(out[i], out[j]) })
 	return out
 }
 
-// collectLocalData 把所有目录里的本程序数据合并成一份。
+// 三类本地数据的合并规则不一样，不能一概而论：
 //
-//   - 普通设置（布局、宽度、命令历史…）：同键冲突时后写的目录覆盖先写的。
-//   - v2 AI 会话历史：同一段对话在多个目录里都有时取内容更长的（对话只增不减，更长 = 更新）；
-//     不同的对话是不同的键，互不冲突。
-//   - 旧版键（emterm.ai.history.<保存的会话ID>）不在这里合并，逐条放进 Legacy 交给前端：
-//     同一个保存会话在不同目录里是各自独立的对话（对话 ID 不重复），全部保留。设备用
-//     deviceOf 查，查不到的放进「未归类设备」，照样显示，不丢。
-func collectLocalData(appData string, deviceOf func(savedID string) (string, bool)) LocalData {
+//   - AI 会话历史：只增不减的追加型数据，所有目录里的对话全部保留（按对话 ID 去重）。
+//   - 命令历史（emterm.history*）：同样只增不减，值是「新的在前」的列表，同键取条数更多的那份。
+//   - 界面设置（面板宽度、布局、打开的标签、AI 权限…）：只认「最后一次在用的那个目录」里的值，
+//     其他目录的一律不碰。旧目录里往往是用户早就收掉 / 改掉的过时状态，合并进来会把界面弄乱
+//     （面板被撑开、侧栏被拉宽、关掉的标签被翻出来）。
+type localKind int
+
+const (
+	localIgnored localKind = iota
+	localAIHistory
+	localCommandHistory
+	localSettings
+)
+
+// AI 权限档位（四档下拉的当前值，以及更早的「允许 AI 执行命令」复选框）。
+// 每次打开都用默认档，这两个键不迁移。
+const (
+	aiPermissionKey    = "emterm.ai.permission"
+	legacyAllowExecKey = "emterm.ai.allowExec"
+)
+
+// classifyKey 判断一个 emterm. 键属于哪一类数据。
+func classifyKey(name string) localKind {
+	if name == aiPermissionKey || name == legacyAllowExecKey {
+		// AI 权限每次打开都是默认档，历次版本存的档位不再带进来
+		return localIgnored
+	}
+	if strings.HasPrefix(name, aiHistoryV2Prefix) || strings.HasPrefix(name, legacyAIHistoryPrefix) {
+		return localAIHistory
+	}
+	if strings.HasPrefix(name, "emterm.history") {
+		return localCommandHistory
+	}
+	return localSettings
+}
+
+// collectLocalData 把所有目录里的本程序数据合并成一份。srcs 需已按最后写入时间从旧到新排好。
+//
+//   - AI 历史：旧键逐条放进 Legacy（设备用 deviceOf 查，查不到的放进「未知设备」）；
+//     v2 键同一段对话取内容更长（更新）的那份。同一个保存会话在不同目录里是各自独立的
+//     对话（对话 ID 不重复），不能按「同键取一份」合并，那会丢对话。
+//   - 命令历史：同键取条数更多的那份。
+//   - 界面设置：只取最后一个目录里有值的那些键。最后那个目录里没有的键（包括被删掉的）
+//     就不输出——用户最后一次在用时没有的东西，不能从旧目录里翻出来。
+func collectLocalData(srcs []localSource, deviceOf func(savedID string) (string, bool)) LocalData {
 	out := LocalData{Values: map[string]string{}}
-	srcs := findLocalSources(appData)
 	out.Sources = len(srcs)
-	for _, s := range srcs {
+	for i, s := range srcs {
+		last := i == len(srcs)-1
 		for name, v := range s.snap.values {
 			if !strings.HasPrefix(name, emtermKeyPrefix) || v.raw == nil {
 				continue
@@ -562,25 +613,48 @@ func collectLocalData(appData string, deviceOf func(savedID string) (string, boo
 			if !ok {
 				continue
 			}
-			// 旧版 AI 历史键：值是「同一个保存会话下的多段对话」。这里只标注它属于哪台设备，
-			// 原样交给前端拆成每段对话一个 v2 键（前端知道对话的数据结构）。
-			if savedID := strings.TrimPrefix(name, legacyAIHistoryPrefix); savedID != name && isUUID(savedID) {
-				out.Rewritten++
-				device := unknownDevice
-				if d, ok := deviceOf(savedID); ok {
-					device = d
+			switch classifyKey(name) {
+			case localIgnored:
+				// AI 权限档位：每次打开都用默认档，哪个目录里存的都不带
+				continue
+			case localAIHistory:
+				// 旧键：值是「同一个保存会话下的多段对话」，原样交给前端拆成每段对话一个 v2 键
+				if savedID := strings.TrimPrefix(name, legacyAIHistoryPrefix); savedID != name && isUUID(savedID) {
+					out.Rewritten++
+					device := unknownDevice
+					if d, ok := deviceOf(savedID); ok {
+						device = d
+					}
+					out.Legacy = append(out.Legacy, LegacyAIHistory{Device: device, JSON: txt})
+					continue
 				}
-				out.Legacy = append(out.Legacy, LegacyAIHistory{Device: device, JSON: txt})
-				continue
+				if old, exists := out.Values[name]; exists && len(old) >= len(txt) {
+					continue
+				}
+				out.Values[name] = txt
+			case localCommandHistory:
+				if old, exists := out.Values[name]; exists && jsonItems(old) >= jsonItems(txt) {
+					continue
+				}
+				out.Values[name] = txt
+			case localSettings:
+				if !last {
+					continue
+				}
+				out.Values[name] = txt
 			}
-			// v2 AI 历史：同一段对话在多个目录里都有时取更长（更新）的那份；其余后写的覆盖先写的
-			if old, exists := out.Values[name]; exists && strings.HasPrefix(name, aiHistoryV2Prefix) && len(old) >= len(txt) {
-				continue
-			}
-			out.Values[name] = txt
 		}
 	}
 	return out
+}
+
+// jsonItems 数一个 JSON 数组里有几个元素；解析不了返回 -1（永远不占优）。
+func jsonItems(text string) int {
+	var arr []json.RawMessage
+	if err := json.Unmarshal([]byte(text), &arr); err != nil {
+		return -1
+	}
+	return len(arr)
 }
 
 // unknownDevice 是查不到对应设备时 AI 历史放进来的归档设备名。
@@ -599,5 +673,5 @@ func (a *App) LocalData() LocalData {
 		}
 		return aiDevice(s.User, s.Host, s.Port), true
 	}
-	return collectLocalData(appDataDir(), deviceOf)
+	return collectLocalData(findLocalSources(appDataDir()), deviceOf)
 }

@@ -20,7 +20,7 @@ export interface AIMessage {
   execs?: AIExec[];
 }
 
-export interface ChatSnapshot {
+interface ChatSnapshot {
   id: string;
   title: string;
   messages: AIMessage[];
@@ -124,15 +124,15 @@ function formatUsedAt(ts: number): string {
 }
 
 /** AI 会话历史在 localStorage 里的键前缀；完整键名 = 前缀 + 设备（user@host:port）+ 对话 ID。 */
-export const AI_HISTORY_PREFIX = 'emterm.ai.v2.';
+const AI_HISTORY_PREFIX = 'emterm.ai.v2.';
 
 /** 一段对话的键名。设备是 user@host:port，与 exe 文件名、数据目录都无关，只跟「连的是哪台机器」走。 */
-export function aiHistoryKey(device: string, chatID: string): string {
+function aiHistoryKey(device: string, chatID: string): string {
   return `${AI_HISTORY_PREFIX}${device}.${chatID}`;
 }
 
 /** 从键名里拆出设备与对话 ID；对话 ID 是 36 位的 UUID，从末尾定位不会有歧义。 */
-export function splitAIHistoryKey(key: string): { device: string; chatID: string } | null {
+function splitAIHistoryKey(key: string): { device: string; chatID: string } | null {
   if (!key.startsWith(AI_HISTORY_PREFIX)) return null;
   const rest = key.slice(AI_HISTORY_PREFIX.length);
   const chatID = rest.slice(-36);
@@ -318,23 +318,18 @@ function normalizePermission(raw: string | null): AIPermission {
   return 'auto';
 }
 
-function loadPermission(): AIPermission {
+// AI 权限每次打开都是「自动接收编辑」，不记住上次选的档位。
+// 权限决定 AI 能不能直接在设备上执行命令，不该因为上次选过就一直放开 / 一直锁着。
+// 运行期间用户临时切的档位只在这次运行里有效（所有 AI 面板共用），重启后回到默认。
+const DEFAULT_PERMISSION: AIPermission = 'auto';
+let currentPermission: AIPermission = DEFAULT_PERMISSION;
+
+// 清掉历次版本存下来的权限档位，免得旧值一直留在数据里
+for (const k of [PERM_KEY, LEGACY_ALLOW_KEY]) {
   try {
-    const saved = localStorage.getItem(PERM_KEY);
-    if (saved !== null) return normalizePermission(saved);
-    // 旧版本只有一个「允许 AI 执行命令」复选框：关掉过的用户映射成计划模式
-    if (localStorage.getItem(LEGACY_ALLOW_KEY) === '0') return 'plan';
+    if (localStorage.getItem(k) !== null) localStorage.removeItem(k);
   } catch {
     /* ignore */
-  }
-  return 'auto';
-}
-
-function savePermission(perm: AIPermission): void {
-  try {
-    localStorage.setItem(PERM_KEY, perm);
-  } catch {
-    /* ignore quota */
   }
 }
 
@@ -435,7 +430,7 @@ export class AIPanel {
   private modelSel: HTMLSelectElement;
   private withContext: HTMLInputElement;
   private permSel: HTMLSelectElement;
-  private permission: AIPermission = loadPermission();
+  private permission: AIPermission = currentPermission;
   private targetEl: HTMLElement;
   private targetName: HTMLElement;
   private targetHost: HTMLElement;
@@ -481,12 +476,26 @@ export class AIPanel {
     for (const p of AI_PERMISSIONS) {
       this.permSel.append(h('option', { value: p.value }, p.label));
     }
+    // 浏览器可能自动恢复上次的表单值 / 自动填充，这类非用户操作也会触发 change。
+    // 权限等级决定 AI 能不能直接在设备上执行命令，绝不能被这种「幽灵事件」改掉：
+    // 只有用户亲手改了下拉框才生效。
+    this.permSel.autocomplete = 'off';
+    this.permission = currentPermission;
     this.permSel.value = this.permission;
     this.applyPermTitle();
-    this.permSel.addEventListener('change', () => {
-      this.permission = normalizePermission(this.permSel.value);
-      savePermission(this.permission);
+    this.permSel.addEventListener('change', (e) => {
+      const next = normalizePermission(this.permSel.value);
+      if (!e.isTrusted || next === this.permission) {
+        this.permSel.value = this.permission;
+        return;
+      }
+      // 所有 AI 面板（侧栏、Ctrl+Space 弹窗）共用同一个档位
+      currentPermission = next;
+      this.permission = next;
       this.applyPermTitle();
+      for (const other of livePanels) {
+        if (other !== this) other.syncPermission();
+      }
       this.opts.toast(`AI 权限已切换为「${AI_PERMISSIONS.find((p) => p.value === this.permission)?.label ?? this.permission}」`, 'ok');
     });
 
@@ -760,6 +769,14 @@ export class AIPanel {
     this.permSel.title = p ? `${p.label}：${p.hint}` : 'AI 权限';
     this.permSel.classList.toggle('plan', this.permission === 'plan');
     this.permSel.classList.toggle('full', this.permission === 'full');
+  }
+
+  /** 别的面板改了权限档位，这里跟着变。 */
+  private syncPermission(): void {
+    if (this.permission === currentPermission) return;
+    this.permission = currentPermission;
+    this.permSel.value = currentPermission;
+    this.applyPermTitle();
   }
 
   private updateBackBottom(): void {
