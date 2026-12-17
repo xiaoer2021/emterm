@@ -66,6 +66,8 @@ export function K8sOverview(arg1:string):Promise<main.K8sInfo>;
 
 export function ListSessions():Promise<Array<store.SessionView>>;
 
+export function LocalData():Promise<main.LocalData>;
+
 export function LocalDownloads():Promise<string>;
 
 export function LocalHome():Promise<string>;

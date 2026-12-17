@@ -126,6 +126,10 @@ export function ListSessions() {
   return window['go']['main']['App']['ListSessions']();
 }
 
+export function LocalData() {
+  return window['go']['main']['App']['LocalData']();
+}
+
 export function LocalDownloads() {
   return window['go']['main']['App']['LocalDownloads']();
 }

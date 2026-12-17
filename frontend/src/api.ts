@@ -147,10 +147,20 @@ export interface AppInfo {
   configPath: string;
   knownHostsPath: string;
   bootError: string;
-  /** 非空表示这次启动把旧版本的数据目录搬到了固定目录（旧数据已找回） */
-  migratedFrom?: string;
   /** AI 历史、命令历史、界面布局等本地数据的目录 */
   dataPath?: string;
+}
+
+/** 后端从各个旧数据目录里合并出来的本地数据（localStorage）。 */
+export interface LocalData {
+  /** 键 → 文本内容；只含本程序的键（emterm. 前缀）：普通设置 + 已是新键名的 AI 历史 */
+  values: Record<string, string>;
+  /** 旧版 AI 历史，逐条原样带回（每条 = 设备 + 同一个保存会话下的多段对话） */
+  legacy: Array<{ device: string; json: string }>;
+  /** 合并了几个数据目录 */
+  sources: number;
+  /** 其中带回了多少个旧版 AI 历史键 */
+  rewritten: number;
 }
 
 export interface XferItem {
@@ -583,6 +593,7 @@ function app(): GoApp {
 
 export const api = {
   info: () => app().Info() as Promise<AppInfo>,
+  localData: () => app().LocalData() as Promise<LocalData>,
   openConfigDir: () => app().OpenConfigDir() as Promise<void>,
   takeAutoConnect: () => app().TakeAutoConnect() as Promise<string>,
   pickFile: (title: string) => app().PickFile(title) as Promise<string>,

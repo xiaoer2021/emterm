@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.4.16-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.17-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -234,8 +234,17 @@ go run ./cmd/devsshd -addr 127.0.0.1:2222 -user test -pass secret -root .\tmp
 %APPDATA%\EmTerm\WebView\      # AI 会话历史、命令历史、界面布局等本地数据（路径固定，升级不丢）
 ```
 
-> 旧版本把本地数据放在 `%APPDATA%\<exe 文件名>\`，换个文件名（带版本号的发布包、升级后改名）就成了一份空数据。
-> 现在统一放在 `%APPDATA%\EmTerm\WebView\`，首次启动会自动把旧目录里 **AI 历史最多** 的那份数据迁过来（旧目录原样保留，只复制不删除）。
+> 旧版本把本地数据放在 `%APPDATA%\<exe 文件名>\`，换个文件名（带版本号的发布包、升级后改名）就成了一份空数据，
+> AI 历史被切成好几份、窗口里只看得到其中一份。
+> 现在：
+>
+> - 数据统一放在 `%APPDATA%\EmTerm\WebView\`，与 exe 文件名无关。
+> - 只认我们自己的键前缀 `emterm.`：**不管存在哪个目录下**（哪怕目录名完全不认识），只要里面是我们的数据就算。
+> - 每次启动都会把所有旧目录里的数据**合并**进来（不是只挑一个）：AI 历史按对话 ID 去重，全部保留；
+>   命令历史、布局等设置后写的覆盖先写的。旧目录原样保留，只读不删。
+> - AI 会话历史的键名统一成 `emterm.ai.v2.<设备>.<对话ID>`，设备 = `user@host:port`，
+>   也就是「前缀 + 连接的设备 + 会话 ID」。旧的 `emterm.ai.history.<保存的会话ID>` 第一次启动时自动改写，
+>   以后新建的对话都按这个规范自动存。
 
 ```
 app.go / app_sftp.go / app_transfer.go / app_drop.go / app_forward.go

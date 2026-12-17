@@ -224,6 +224,23 @@ const MOCK = `
   };
   window.go = { main: { App: {
     Info: async () => ({ version: '0.1.0', configPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\config.json', knownHostsPath: 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\EmTerm\\\\known_hosts', bootError: '' }),
+    // 后端从各旧数据目录合并出来的本地数据：旧版 AI 历史（一个键里多段对话，带设备）+ 普通设置
+    LocalData: async () => ({
+      values: { 'emterm.hl.rules.v1': '[{"id":"smoke-merged","pattern":"MERGED","color":"#ff0000"}]' },
+      // 同一个保存会话在两个旧目录里各有一段独立对话：两段都要保留；空白对话不搬
+      legacy: [
+        { device: 'root@10.0.0.11:22', json: JSON.stringify([
+          { id: '5f0f6f1e-3333-4333-8333-444444444444', title: '新对话', messages: [], promptHistory: [], updatedAt: 1760000003000 },
+        ]) },
+        { device: 'root@10.0.0.11:22', json: JSON.stringify([
+          { id: '5f0f6f1e-1111-4111-8111-222222222222', title: '看看磁盘', messages: [{ role: 'user', text: '看看磁盘空间' }, { role: 'ai', text: '还剩 42G' }], promptHistory: ['看看磁盘空间'], updatedAt: 1760000002000 },
+        ]) },
+        { device: 'dba@10.0.0.12:2222', json: JSON.stringify([
+          { id: '5f0f6f1e-2222-4222-8222-333333333333', title: '慢查询', messages: [{ role: 'user', text: '查一下慢查询' }, { role: 'ai', text: '先看 slow log' }], promptHistory: [], updatedAt: 1760000001000 },
+        ]) },
+      ],
+      sources: 2, rewritten: 3,
+    }),
     TakeAutoConnect: async () => '',
     ListSessions: async () => SESSIONS,
     WindowHint: async () => ({ w: 0, h: 0 }), SetWindowSize: async () => {}, SaveWindowSize: async () => {},
@@ -844,6 +861,32 @@ report.aiHistoryInline = await evaluate(`(() => {
     + ' when=' + /^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$/.test(when.trim())
     + ' queryHidden=' + (getComputedStyle(pane.querySelector('.ai-query')).display === 'none');
 })()`);
+// 历史按「连接的设备」归档：合并进来的旧对话（设备 root@10.0.0.11:22）要出现在这台设备的历史列表里，
+// 另一台设备（dba@10.0.0.12:2222）的对话不能混进来；空白对话不搬；旧键 / 过渡键都已清理
+report.localMerged = await evaluate(`(() => {
+  const pane = document.querySelector('.ai-pane:not(.dialog-mode)');
+  const titles = [...pane.querySelectorAll('.ai-history-view .ai-hist-title')].map((e) => e.textContent);
+  const keys = [];
+  let legacy = 0, transitional = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k.startsWith('emterm.ai.history.')) legacy++;
+    else if (k.startsWith('emterm.ai.v2.')) keys.push(k);
+  }
+  const v2ok = keys.every((k) => /^emterm\.ai\.v2\..+\.[0-9a-f-]{36}$/.test(k));
+  const onThisDevice = keys.filter((k) => k.startsWith('emterm.ai.v2.root@10.0.0.11:22.'));
+  const otherDevice = keys.filter((k) => k.startsWith('emterm.ai.v2.dba@10.0.0.12:2222.'));
+  return 'hasMerged=' + titles.includes('看看磁盘')
+    + ' noOtherDevice=' + !titles.includes('慢查询')
+    + ' v2keys=' + keys.length
+    + ' v2ok=' + v2ok
+    + ' thisDevice=' + onThisDevice.length
+    + ' otherDevice=' + otherDevice.length
+    + ' legacyKeys=' + legacy
+    + ' transitionalKeys=' + transitional
+    + ' hlRules=' + (localStorage.getItem('emterm.hl.rules.v1') || '').includes('smoke-merged')
+    + ' titles=' + titles.join('|');
+})()`);
 await shot('ui-11i-ai-history.png');
 await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-history-view .ai-hist-item')?.click()`);
 await sleep(200);
@@ -963,16 +1006,19 @@ report.todoNoSpinnerAfterDone = await evaluate(`(() => {
 })()`);
 // Todo 跟随 AI 会话保存：从 localStorage 能读回来（重启 / 重连不丢）
 report.todoPersisted = await evaluate(`(() => {
+  // 新规范：每段对话一个键 emterm.ai.v2.<设备>.<对话ID>
   let hit = 0;
+  const keys = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (!k.startsWith('emterm.ai.history.')) continue;
+    if (!k.startsWith('emterm.ai.v2.')) continue;
+    keys.push(k);
     try {
-      const arr = JSON.parse(localStorage.getItem(k) || '[]');
-      if (arr.some(c => Array.isArray(c.todos) && c.todos.length)) hit++;
+      const c = JSON.parse(localStorage.getItem(k) || '{}');
+      if (Array.isArray(c.todos) && c.todos.length) hit++;
     } catch { /* ignore */ }
   }
-  return 'keysWithTodos=' + hit;
+  return 'keysWithTodos=' + hit + ' keys=' + keys.join(',');
 })()`);
 // 上翻后出现回到底部箭头，点击回到底部
 report.aiBackBottom = await evaluate(`(() => {

@@ -16,7 +16,7 @@ import (
 	"emterm/internal/store"
 )
 
-const appVersion = "0.4.16"
+const appVersion = "0.4.17"
 
 // 连接后发给 shell 的提示符设置：bash 用 PS1，zsh 用 PROMPT。
 // 后面两段是同一个目的的两种写法：每次出提示符时用 OSC 7 把当前目录报给前端，
@@ -42,9 +42,6 @@ type App struct {
 	store *store.Store
 	ssh   *sshx.Manager
 	boot  string
-
-	// 这次启动把旧版本（按 exe 文件名命名）的 WebView2 数据搬到了固定目录：记下来源，界面上提示一次
-	migratedFrom string
 
 	autoConnect string
 
@@ -106,8 +103,6 @@ type AppInfo struct {
 	ConfigPath     string `json:"configPath"`
 	KnownHostsPath string `json:"knownHostsPath"`
 	BootError      string `json:"bootError"`
-	// 非空表示这次启动把旧版本的数据目录搬到了固定目录（界面提示一次，让用户知道旧数据已找回）
-	MigratedFrom string `json:"migratedFrom,omitempty"`
 	// WebView2 本地数据（AI 历史、命令历史、界面布局）所在的目录
 	DataPath string `json:"dataPath"`
 }
@@ -184,7 +179,7 @@ func (a *App) shutdown(ctx context.Context) {
 }
 
 func (a *App) Info() AppInfo {
-	info := AppInfo{Version: appVersion, BootError: a.boot, MigratedFrom: a.migratedFrom}
+	info := AppInfo{Version: appVersion, BootError: a.boot}
 	if a.store != nil {
 		info.ConfigPath = a.store.Path()
 		if w := a.store.Warn(); w != "" {

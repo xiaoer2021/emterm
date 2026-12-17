@@ -20,7 +20,7 @@ export interface AIMessage {
   execs?: AIExec[];
 }
 
-interface ChatSnapshot {
+export interface ChatSnapshot {
   id: string;
   title: string;
   messages: AIMessage[];
@@ -123,26 +123,51 @@ function formatUsedAt(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 每个终端标签持有多段 AI 会话，侧边栏与 Ctrl+Space 弹窗共享当前那段。 */
+/** AI 会话历史在 localStorage 里的键前缀；完整键名 = 前缀 + 设备（user@host:port）+ 对话 ID。 */
+export const AI_HISTORY_PREFIX = 'emterm.ai.v2.';
+
+/** 一段对话的键名。设备是 user@host:port，与 exe 文件名、数据目录都无关，只跟「连的是哪台机器」走。 */
+export function aiHistoryKey(device: string, chatID: string): string {
+  return `${AI_HISTORY_PREFIX}${device}.${chatID}`;
+}
+
+/** 从键名里拆出设备与对话 ID；对话 ID 是 36 位的 UUID，从末尾定位不会有歧义。 */
+export function splitAIHistoryKey(key: string): { device: string; chatID: string } | null {
+  if (!key.startsWith(AI_HISTORY_PREFIX)) return null;
+  const rest = key.slice(AI_HISTORY_PREFIX.length);
+  const chatID = rest.slice(-36);
+  if (rest.length < 37 || rest[rest.length - 37] !== '.' || !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(chatID)) {
+    return null;
+  }
+  return { device: rest.slice(0, -37), chatID };
+}
+
+/** 每个终端标签持有多段 AI 会话，侧边栏与 Ctrl+Space 弹窗共享当前那段。
+ *  历史按「设备 + 对话 ID」逐条存：同一台机器的对话都在这里，换 exe 文件名、升级、改数据目录都不受影响。 */
 export class AIStore {
   sessions: AIChatState[] = [];
   activeId = '';
   private listeners = new Set<() => void>();
-  private key: string;
+  private device: string;
 
-  constructor(key: string) {
-    this.key = key;
-    try {
-      const raw = localStorage.getItem(key);
-      const arr: unknown = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(arr) && arr.length) {
-        this.sessions = arr
-          .filter((x): x is ChatSnapshot => !!x && typeof x === 'object' && Array.isArray((x as ChatSnapshot).messages))
-          .map((x) => AIChatState.fromJSON(x));
+  /** device 是这台设备的标识（user@host:port）；同一台设备的所有对话都归在它下面。 */
+  constructor(device: string) {
+    this.device = device;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      const parsed = splitAIHistoryKey(key);
+      if (!parsed || parsed.device !== device) continue;
+      try {
+        const data: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+        if (!data || typeof data !== 'object' || !Array.isArray((data as ChatSnapshot).messages)) continue;
+        this.sessions.push(AIChatState.fromJSON(data as ChatSnapshot));
+      } catch {
+        /* 坏数据跳过 */
       }
-    } catch {
-      /* ignore bad history */
     }
+    // 新的在前；没记录时间的排最后
+    this.sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     if (!this.sessions.length) this.sessions = [new AIChatState()];
     this.activeId = this.sessions[0].id;
   }
@@ -156,14 +181,24 @@ export class AIStore {
     return () => this.listeners.delete(fn);
   }
 
-  notify(save = true): void {
-    if (save) {
-      try {
-        localStorage.setItem(this.key, JSON.stringify(this.sessions.map((s) => s.toJSON())));
-      } catch {
-        /* ignore quota */
+  /** 把一段对话写进 localStorage（键 = 前缀 + 设备 + 对话 ID）。
+   *  还没有任何内容的新对话不落盘，免得 localStorage 里堆一堆空会话。 */
+  private save(s: AIChatState): void {
+    try {
+      const key = aiHistoryKey(this.device, s.id);
+      if (!s.messages.length && !s.todos.length && !s.promptHistory.length) {
+        localStorage.removeItem(key);
+        return;
       }
+      localStorage.setItem(key, JSON.stringify(s.toJSON()));
+    } catch {
+      /* ignore quota */
     }
+  }
+
+  /** 保存当前对话并通知订阅者。每段对话各存各的键，互不覆盖。 */
+  notify(save = true): void {
+    if (save) this.save(this.active);
     for (const fn of this.listeners) fn();
   }
 
@@ -191,6 +226,11 @@ export class AIStore {
       if (this.activeId === id) {
         this.activeId = this.sessions[Math.max(0, i - 1)].id;
       }
+    }
+    try {
+      localStorage.removeItem(aiHistoryKey(this.device, id));
+    } catch {
+      /* ignore */
     }
     this.notify();
   }
@@ -815,7 +855,7 @@ export class AIPanel {
         }, '← 返回对话'),
         h('div', { class: 'ai-hist-heading' }, '历史会话'),
       ]),
-      h('div', { class: 'ai-hist-tip' }, '点一条即可打开那段对话；对话按终端标签分别保存在本机。'),
+      h('div', { class: 'ai-hist-tip' }, '点一条即可打开那段对话；对话按「连接的设备」分别保存在本机，换版本、改程序名都不会丢。'),
       search,
       list,
     );
