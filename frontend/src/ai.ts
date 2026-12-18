@@ -342,10 +342,16 @@ const EXEC_KIND_LABEL: Record<string, string> = {
 };
 
 function renderExecs(execs: AIExec[]): HTMLElement {
+  const kindCounts: Record<string, number> = {};
+  let deniedCount = 0;
+  let failCount = 0;
   const rows = execs.map((e) => {
     const ran = !e.denied;
     const kind = EXEC_KIND_LABEL[e.kind ?? ''] ?? (ran ? '执行' : '操作');
+    kindCounts[kind] = (kindCounts[kind] ?? 0) + 1;
+    if (!ran) deniedCount++;
     const failed = !!e.err;
+    if (ran && failed) failCount++;
     const badgeText = ran ? (failed ? '失败' : '成功') : '未执行';
     const head = h('summary', { class: 'ai-exec-head' }, [
       h('span', { class: `ai-exec-kind kind-${e.kind ?? 'exec'}` }, kind),
@@ -358,9 +364,19 @@ function renderExecs(execs: AIExec[]): HTMLElement {
     if (e.err) body.push(h('div', { class: 'ai-exec-note' }, e.err));
     return h('details', { class: 'ai-exec' }, [head, ...body]);
   });
-  return h('div', { class: 'ai-exec-list' }, [
-    h('div', { class: 'ai-exec-title' }, `AI 实际操作了 ${execs.length} 条`),
-    ...rows,
+  const meta: HTMLElement[] = [];
+  for (const [label, n] of Object.entries(kindCounts)) {
+    meta.push(h('span', { class: 'ai-exec-meta-item' }, `${label} ${n}`));
+  }
+  if (deniedCount > 0) meta.push(h('span', { class: 'ai-exec-meta-item deny' }, `未执行 ${deniedCount}`));
+  if (failCount > 0) meta.push(h('span', { class: 'ai-exec-meta-item fail' }, `失败 ${failCount}`));
+  // 整组默认收起：命令多的时候不会把上面的结论挤出屏幕，点标题再展开看每条命令和真实输出
+  return h('details', { class: 'ai-exec-group' }, [
+    h('summary', { class: 'ai-exec-title' }, [
+      h('span', { class: 'ai-exec-summary' }, `AI 实际操作了 ${execs.length} 条`),
+      meta.length ? h('span', { class: 'ai-exec-meta' }, meta) : null,
+    ]),
+    h('div', { class: 'ai-exec-list' }, rows),
   ]);
 }
 

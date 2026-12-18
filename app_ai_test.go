@@ -955,3 +955,118 @@ func TestAiChatSettlesTodoOnFinish(t *testing.T) {
 		t.Fatalf("处理结束后不应残留 doing: %+v", reply.Todos)
 	}
 }
+
+// 模型只回计划/进度、没请求操作但 Todo 还没完成时，后端应自动催它继续，而不是停下来等用户。
+func TestAiChatAutoContinuesInsteadOfWaiting(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"先看下镜像。\n[[todo: doing| 拉取镜像]]\n[[exec: docker images]]",
+		"镜像未拉取完成，容器也未创建。先判断是网络慢还是被墙，再决定是否配置镜像加速。",
+		"[[exec: curl -sI --max-time 5 https://registry-1.docker.io/v2/]]",
+		"已完成：镜像拉取失败是网络问题。\n[[todo: done| 拉取镜像]]",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "ok", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "部署 nginx-proxy-manager", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(seen) != 4 {
+		t.Fatalf("期望自动继续一次，共 4 次请求，实际 %d 次", len(seen))
+	}
+	last := seen[2].Messages[len(seen[2].Messages)-1]
+	if last.Role != "user" || !strings.Contains(last.Content, "还有未完成的步骤") {
+		t.Fatalf("继续请求里没有自动继续提示: %+v", last)
+	}
+	if len(ran) != 2 || !strings.Contains(ran[1], "curl -sI") {
+		t.Fatalf("自动继续后应执行后续命令: %v", ran)
+	}
+	if !strings.Contains(reply.Content, "已完成") || strings.Contains(reply.Content, "先判断是网络慢") {
+		t.Fatalf("最终结论应来自继续后的回复: %q", reply.Content)
+	}
+	if len(reply.Todos) != 1 || reply.Todos[0].Status != "done" {
+		t.Fatalf("todos = %+v", reply.Todos)
+	}
+}
+
+// 模型是在向用户提问 / 要用户提供信息时，不能自动继续，应原样停下。
+func TestAiChatStopsWhenModelAsksUser(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"先看配置。\n[[todo: doing| 配置镜像加速]]\n[[exec: cat /etc/docker/daemon.json]]",
+		"请告诉我你的镜像加速地址？\n[[todo: doing| 配置镜像加速]]",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	run := func(cmd string, d time.Duration) (string, error) { return "{}", nil }
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "配镜像加速", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("向用户提问时不该自动继续，实际请求 %d 次", len(seen))
+	}
+	if !strings.Contains(reply.Content, "请告诉我你的镜像加速地址") {
+		t.Fatalf("提问内容丢了: %q", reply.Content)
+	}
+}
+
+// 模型一直停在计划上时，自动继续有次数上限，不会无限请求。
+func TestAiChatAutoContinueIsBounded(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"[[todo: doing| 检查环境]]\n[[exec: cat /etc/os-release]]",
+		"先继续检查一下。",
+		"还是先继续检查一下。",
+		"我先说明一下下一步。",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	run := func(cmd string, d time.Duration) (string, error) { return "Linux", nil }
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "检查环境", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(seen) != 4 {
+		t.Fatalf("继续次数应封顶，实际请求 %d 次", len(seen))
+	}
+	if !strings.Contains(reply.Content, "我先说明一下下一步") {
+		t.Fatalf("达到上限后应返回最后一次回复: %q", reply.Content)
+	}
+}
+
+func TestAiShouldAutoContinue(t *testing.T) {
+	doing := []AITodo{{Status: "doing", Text: "装镜像"}}
+	pending := []AITodo{{Status: "pending", Text: "拉镜像"}}
+	done := []AITodo{{Status: "done", Text: "装镜像"}}
+	cases := []struct {
+		name    string
+		content string
+		todos   []AITodo
+		canExec bool
+		want    bool
+	}{
+		{"计划说明且任务未完成", "镜像未拉取完成，容器也未创建。先判断是网络慢还是被墙，再决定是否配置镜像加速。", doing, true, true},
+		{"只有 pending 也算未完成", "接下来继续处理。", pending, true, true},
+		{"向用户提问", "请告诉我你的加速地址？", doing, true, false},
+		{"请用户确认", "接下来安装 Docker 需要你确认。", doing, true, false},
+		{"被拒绝后给手动步骤", "好的，请你手动执行 systemctl restart nginx。", doing, true, false},
+		{"已说明被拒绝", "这条操作被拒绝了，我先给手动步骤。", doing, true, false},
+		{"全部完成", "全部完成，没有问题。", done, true, false},
+		{"没有 Todo", "看完了，结果正常。", nil, true, false},
+		{"不能执行时", "我先看下情况，接下来再处理。", doing, false, false},
+	}
+	for _, c := range cases {
+		if got := aiShouldAutoContinue(c.content, c.todos, c.canExec); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

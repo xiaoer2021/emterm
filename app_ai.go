@@ -135,7 +135,8 @@ func aiSystemPrompt(permission string, canExec bool) string {
 	}
 	execHint := `9. 需要查看服务器真实状态或直接动手操作时，单独写一行标记请求执行（一次最多 4 个操作）：
    ` + execMarkerHint + `
-   拿到真实输出后再下结论，失败就说明真实报错。`
+   拿到真实输出后再下结论，失败就说明真实报错。
+10. 不要在正文里写「接下来我会…」「先判断…再决定…」这类计划或进度说明就停下来等用户回复；任务还没完成时，直接输出 [[exec: ...]] / [[write: ...]] 标记继续做（风险操作后端会自动弹授权框，直接请求即可）。只有全部完成，或确实缺少只能由用户提供的信息（密码、外部地址、账号等）时，才结束并明确提问需要用户提供什么。`
 	switch perm {
 	case permAsk:
 		return base + execHint + `
@@ -400,7 +401,51 @@ const (
 	aiMaxActionsPerRound = 4
 	// 安装软件、拉镜像等命令可能要几分钟，别再 25 秒就掐断
 	aiExecTimeout = 300 * time.Second
+	// 模型只回计划/进度就停下等用户时，自动催它继续的次数上限（避免死循环）
+	aiMaxContinueNudges = 2
 )
+
+// aiContinuePrompt 用于模型只回计划/进度就停下的场景：催它直接继续，而不是等用户回复。
+const aiContinuePrompt = "你刚才停在计划或进度说明上，但任务清单里还有未完成的步骤。请现在直接继续执行：需要查看或操作就输出 [[exec: ...]] / [[write: ...]] 标记（风险操作后端会自动弹授权框），完成后更新 Todo 并给出最终结论。不要为了确认是否继续而等待用户回复；只有确实缺少只能由用户提供的信息时，才用一句明确的问题结束。"
+
+// aiShouldAutoContinue 判断模型只回了计划/进度、没请求操作时，是否应该自动催它继续。
+func aiShouldAutoContinue(content string, todos []AITodo, canExec bool) bool {
+	if !canExec {
+		return false
+	}
+	open := false
+	for _, t := range todos {
+		if t.Status == "doing" || t.Status == "pending" {
+			open = true
+			break
+		}
+	}
+	if !open {
+		return false
+	}
+	return !aiWaitingForUser(content)
+}
+
+// aiWaitingForUser 判断正文是不是在提问 / 等用户提供信息或确认，或者已经说明被拒绝、只能手动。
+func aiWaitingForUser(content string) bool {
+	s := strings.ToLower(strings.TrimSpace(content))
+	if s == "" {
+		return false
+	}
+	if strings.ContainsAny(s, "?？") {
+		return true
+	}
+	for _, kw := range []string{
+		"请提供", "请告诉我", "请把你的", "请给我", "请确认", "请回复", "请选择", "请你手动",
+		"需要你", "需要用户", "等你确认", "等你回复", "等待用户", "你希望",
+		"手动执行", "已拒绝", "被拒绝", "没有执行", "未执行", "已停止",
+	} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
 
 // aiChatRun 是 AiChat 的主体（不可取消的包装，测试使用）。
 func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn) (AIReply, error) {
@@ -488,10 +533,45 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 		applyTodos(reply)
 		clean, actions := parseAIActions(reply)
 		if len(actions) == 0 {
-			if strings.TrimSpace(clean) == "" && len(todos) > 0 {
-				clean = "已更新任务清单。"
+			// 模型有时只回一句计划/进度就停下等用户回复，其实任务还没做完。
+			// 只要还有没完成的 Todo 且不是在提问/等用户提供信息，就自动催它继续执行。
+			for nudge := 0; nudge < aiMaxContinueNudges && aiShouldAutoContinue(clean, todos, canExec); nudge++ {
+				if ctx.Err() != nil {
+					return stopped()
+				}
+				said := strings.TrimSpace(clean)
+				if said == "" {
+					said = "（准备继续执行）"
+				}
+				msgs = append(msgs, aiMessage{Role: "assistant", Content: said})
+				msgs = append(msgs, aiMessage{Role: "user", Content: aiContinuePrompt})
+				next, nerr := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
+				if nerr != nil {
+					if ctx.Err() != nil {
+						return stopped()
+					}
+					if round > 0 && len(execs) > 0 {
+						return AIReply{
+							Content: fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", nerr.Error()),
+							Execs:   execs,
+							Todos:   a.finishAITodo(termID, todos, execs),
+						}, nil
+					}
+					return AIReply{}, nerr
+				}
+				reply = next
+				applyTodos(reply)
+				clean, actions = parseAIActions(reply)
+				if len(actions) > 0 {
+					break
+				}
 			}
-			return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
+			if len(actions) == 0 {
+				if strings.TrimSpace(clean) == "" && len(todos) > 0 {
+					clean = "已更新任务清单。"
+				}
+				return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
+			}
 		}
 
 		assistantContent := clean

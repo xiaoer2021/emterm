@@ -996,6 +996,37 @@ report.aiExecDeniedNote = await evaluate(
 );
 report.aiExecCollapsed = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec[open]').length`);
 report.aiExecToggle = await evaluate(`document.querySelectorAll('.ai-dialog .ai-exec-label input[type=checkbox]').length`);
+// 命令记录整组默认收起：标题显示条数与分类/未执行数，点开才展示逐条命令
+report.aiExecGroupClosed = await evaluate(`(() => {
+  const g = document.querySelector('.ai-dialog .ai-exec-group');
+  if (!g) return 'none';
+  const t = g.querySelector('summary.ai-exec-title')?.textContent || '';
+  const vis = (e) => (typeof e.checkVisibility === 'function' ? e.checkVisibility() : e.getBoundingClientRect().height > 0);
+  const shown = [...g.querySelectorAll('.ai-exec')].filter(vis).length;
+  return 'closed=' + (!g.open)
+    + ' rows=' + g.querySelectorAll('.ai-exec').length
+    + ' shown=' + shown
+    + ' hasCount=' + t.includes('AI 实际操作了 2 条')
+    + ' hasKind=' + t.includes('执行 1')
+    + ' hasDeny=' + t.includes('未执行 1');
+})()`);
+await evaluate(`document.querySelector('.ai-dialog .ai-exec-group > summary')?.click()`);
+await sleep(200);
+report.aiExecGroupOpened = await evaluate(`(() => {
+  const g = document.querySelector('.ai-dialog .ai-exec-group');
+  if (!g) return 'none';
+  const vis = (e) => (typeof e.checkVisibility === 'function' ? e.checkVisibility() : e.getBoundingClientRect().height > 0);
+  const shown = [...g.querySelectorAll('.ai-exec')].filter(vis).length;
+  return 'open=' + g.open + ' shown=' + shown;
+})()`);
+await evaluate(`document.querySelector('.ai-dialog .ai-exec-group > summary')?.click()`);
+await sleep(150);
+report.aiExecGroupCollapsedAgain = await evaluate(`(() => {
+  const g = document.querySelector('.ai-dialog .ai-exec-group');
+  if (!g) return 'none';
+  const vis = (e) => (typeof e.checkVisibility === 'function' ? e.checkVisibility() : e.getBoundingClientRect().height > 0);
+  return 'closed=' + (!g.open) + ' shown=' + [...g.querySelectorAll('.ai-exec')].filter(vis).length;
+})()`);
 report.aiPermDialog = await evaluate(`(() => {
   const sel = document.querySelector('.ai-dialog .ai-perm-sel');
   return sel ? sel.value + '|' + sel.options.length : 'none';
