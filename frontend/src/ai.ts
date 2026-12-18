@@ -115,6 +115,11 @@ export class AIChatState {
   }
 }
 
+/** 一段还没有任何内容的空白会话：不落盘，也不该在标签栏里重复出现。 */
+function isBlankChat(s: AIChatState): boolean {
+  return s.messages.length === 0 && s.todos.length === 0 && s.promptHistory.length === 0;
+}
+
 /** 历史会话列表里的「最后使用」：完整日期 + 时间。 */
 function formatUsedAt(ts: number): string {
   if (!ts) return '时间未记录';
@@ -168,6 +173,8 @@ export class AIStore {
     }
     // 新的在前；没记录时间的排最后
     this.sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    // 旧版本可能留下空的「新对话」记录，读进来时丢掉，标签栏只保留真正用过的会话
+    this.sessions = this.sessions.filter((s) => !isBlankChat(s));
     if (!this.sessions.length) this.sessions = [new AIChatState()];
     this.activeId = this.sessions[0].id;
   }
@@ -203,6 +210,14 @@ export class AIStore {
   }
 
   newSession(): void {
+    // 已经有一段空白会话就复用它并置顶，避免点「＋」/ 按 Ctrl+Space 堆出多个空白「新对话」
+    const blank = this.sessions.find((s) => isBlankChat(s));
+    if (blank) {
+      this.sessions = [blank, ...this.sessions.filter((s) => s !== blank)];
+      this.activeId = blank.id;
+      this.notify(false);
+      return;
+    }
     const s = new AIChatState();
     this.sessions.unshift(s);
     this.activeId = s.id;
@@ -599,7 +614,7 @@ export class AIPanel {
       h('span', {
         class: 'ai-back-icon',
         'aria-hidden': 'true',
-        html: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg>',
+        html: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5 12 15l6.5-6.5"/></svg>',
       }),
     ]) as HTMLButtonElement;
     this.log.addEventListener('scroll', () => {

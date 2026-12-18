@@ -360,16 +360,7 @@ function buildLayout(): void {
     onclick: () => openAbout(),
   }, [glyphIcon('M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 7.3v4M8 4.9v.1'), h('span', null, '关于')]);
 
-  railAIBtn = railBtn(
-    'M8 2.2 14 5.2v5.4c0 3.4-2.4 5.9-6 7.2-3.6-1.3-6-3.8-6-7.2V5.2L8 2.2zM8 5.6v5.2M5.4 8.2h5.2',
-    'AI',
-    'AI 助手 (Ctrl+Space)',
-    () => openAI(),
-  );
-  railAIBtn.classList.add('hidden');
-
   const rail = h('div', { class: 'rail' }, [
-    railAIBtn,
     railBtn(
       'M2.5 12.5a5.5 5.5 0 1 1 11 0M8 12.5l2.6-3.4',
       '工具',
@@ -631,7 +622,6 @@ function renderTabs(): void {
     );
     bar.append(el);
   }
-  updateAIAvailability();
 }
 
 function activate(termId: string): void {
@@ -815,14 +805,6 @@ const RAIL_W = 52;
 
 /** 右侧工具图标条：面板打开时隐藏，避免中间多出一条 */
 let railEl: HTMLElement | null = null;
-/** AI 按钮只在有已连接的终端标签时出现 */
-let railAIBtn: HTMLElement | null = null;
-
-function updateAIAvailability(): void {
-  const tab = activeTab();
-  const usable = !!tab && tab.alive && tab.kind === 'term' && !groupOf(state.activeId);
-  railAIBtn?.classList.toggle('hidden', !usable);
-}
 /** 工具面板左边界的拖拽把手 */
 let toolsResizerEl: HTMLElement | null = null;
 
@@ -900,7 +882,6 @@ async function shrinkForPanel(): Promise<void> {
 }
 
 function syncToolsVisibility(): void {
-  updateAIAvailability();
   const tab = activeTab();
   const grouped = !!groupOf(state.activeId);
   const on = !!tab && state.toolsOpen && !grouped && tab.kind !== 'desktop';

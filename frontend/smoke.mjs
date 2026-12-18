@@ -611,7 +611,7 @@ report.statusBtns = await evaluate(
 );
 report.tabActions = await evaluate(`document.querySelectorAll('.tab-act').length`);
 report.railBtns = await evaluate(`document.querySelectorAll('.rail-btn:not(.hidden)').length`);
-report.railAIBtnHidden = await evaluate(`!!document.querySelector('.rail-btn.hidden')`);
+report.railAIButtons = await evaluate(`[...document.querySelectorAll('.rail-btn')].filter(b => /AI/.test(b.textContent || '') || /AI/.test(b.title || '')).length`);
 report.railRect = await evaluate(
   `(() => { const b = document.querySelector('.rail-btn:not(.hidden)'); if (!b) return 'none'; const r = b.getBoundingClientRect(); const cs = getComputedStyle(b); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height), cs.display, cs.color, cs.fontSize, cs.visibility].join('|'); })()`,
 );
@@ -633,6 +633,9 @@ await sleep(400);
 report.railVisibleClosed = await evaluate(
   `getComputedStyle(document.querySelector('.rail')).width !== '0px'`,
 );
+report.railLabelsClosed = await evaluate(
+  `[...document.querySelectorAll('.rail-btn')].map(b => b.textContent.trim()).join('|')`,
+);
 {
   const box = JSON.parse(
     await evaluate(
@@ -645,7 +648,7 @@ report.railVisibleClosed = await evaluate(
   });
   fs.writeFileSync(path.join(outDir, 'rail-only.png'), Buffer.from(res.data, 'base64'));
 }
-// 再点「工具」把面板打开，验证“面板开 → 图标条收”，并留一张截图
+// 再点第一个按钮（现在是「工具」）把面板打开，验证“面板开 → 图标条收”，并留一张截图
 await evaluate(`document.querySelector('.rail-btn')?.click()`);
 await sleep(600);
 report.railHiddenAgain = await evaluate(
@@ -809,9 +812,11 @@ await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset
 await sleep(150);
 report.aiVisibleOnOtherTab = await evaluate(`[...document.querySelectorAll('.ai-pane')].filter(e => e.getClientRects().length > 0).length`);
 report.aiSessionRows = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
+report.aiBlankLabels = await evaluate(`[...document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess-name')].filter(b => b.textContent === '新对话').length`);
 await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-add')?.click()`);
 await sleep(150);
 report.aiSessionRowsAfterAdd = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
+report.aiBlankLabelsAfterAdd = await evaluate(`[...document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess-name')].filter(b => b.textContent === '新对话').length`);
 await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-sess-x')?.click()`);
 await sleep(150);
 report.aiSessionRowsAfterClose = await evaluate(`document.querySelectorAll('.ai-pane:not(.dialog-mode) .ai-sess').length`);
@@ -1596,6 +1601,29 @@ await sleep(250);
 report.lightFolderFill = await evaluate(
   `(() => { const p = document.querySelector('.ftile.dir .fo-front'); return p ? getComputedStyle(p).fill : ''; })()`,
 );
+// 浅色主题下的行内命令与授权框命令：颜色要跟着主题变深（--code-cmd），不能还是深色主题的浅蓝
+report.lightCodeColors = await evaluate(`(() => {
+  const box = document.createElement('div');
+  box.innerHTML = '<span class="ai-md-inline"><code class="ai-md-code">http://192.168.30.10:81/</code></span>'
+    + '<ol class="cmd-perm-cmds"><li class="cmd-perm-cmd"><code>systemctl --reload nginx</code></li></ol>';
+  document.body.append(box);
+  const inline = box.querySelector('.ai-md-code');
+  const perm = box.querySelector('.cmd-perm-cmd code');
+  const ic = getComputedStyle(inline).color;
+  const pc = getComputedStyle(perm).color;
+  const bg = getComputedStyle(inline).backgroundColor;
+  const rgb = (s) => (s.match(/\\d+/g) || []).slice(0, 3).map(Number);
+  const lum = (arr) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(arr[0]) + 0.7152 * f(arr[1]) + 0.0722 * f(arr[2]);
+  };
+  const l1 = lum(rgb(ic)), l2 = lum(rgb(bg));
+  const contrast = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  const token = getComputedStyle(document.documentElement).getPropertyValue('--code-cmd').trim();
+  box.remove();
+  return 'inline=' + ic + ' perm=' + pc + ' bg=' + bg + ' same=' + (ic === pc)
+    + ' contrast=' + contrast.toFixed(2) + ' readable=' + (ic === pc && contrast >= 4.5) + ' token=' + token;
+})()`);
 await shot('ui-13-transfer-light.png');
 await evaluate(`document.documentElement.dataset.theme = 'dark'`);
 await sleep(150);
