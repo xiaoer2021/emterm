@@ -24,6 +24,10 @@ export function CheckPort(arg1:string,arg2:number):Promise<main.PortCheck>;
 
 export function CheckUpdate():Promise<main.UpdateInfo>;
 
+export function ChooseImportDir():Promise<string>;
+
+export function ChooseImportFile():Promise<string>;
+
 export function ClearSecret(arg1:string,arg2:string):Promise<void>;
 
 export function CloseDesktop(arg1:string):Promise<void>;
@@ -59,6 +63,8 @@ export function GetSecret(arg1:string,arg2:string):Promise<string>;
 export function GetSettings():Promise<store.Settings>;
 
 export function HostServices(arg1:string):Promise<Array<main.ServiceStatus>>;
+
+export function ImportSessions(arg1:Array<main.ImportCandidate>):Promise<main.ImportResult>;
 
 export function Info():Promise<main.AppInfo>;
 
@@ -130,11 +136,15 @@ export function RuleDel(arg1:string,arg2:string,arg3:string,arg4:string):Promise
 
 export function RunningForwards(arg1:string):Promise<Array<sshx.ForwardInfo>>;
 
+export function SaveAIArtifact(arg1:string,arg2:boolean,arg3:string,arg4:string):Promise<string>;
+
 export function SaveSession(arg1:store.SessionInput):Promise<store.SessionView>;
 
 export function SaveSettings(arg1:store.Settings):Promise<void>;
 
 export function SaveWindowSize():Promise<void>;
+
+export function ScanImports(arg1:main.ImportScanOptions):Promise<main.ImportScanResult>;
 
 export function ScanLargeFiles(arg1:string,arg2:string,arg3:number,arg4:number):Promise<Array<main.LargeFile>>;
 

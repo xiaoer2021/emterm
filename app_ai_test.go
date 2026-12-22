@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -1139,6 +1141,307 @@ func TestAiShouldAutoContinue(t *testing.T) {
 	for _, c := range cases {
 		if got := aiShouldAutoContinue(c.content, c.todos, c.canExec); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+/* ---------------- 本机产出 [[save]] 与文件卡片 ---------------- */
+
+func TestParseAIActionsSaveMarker(t *testing.T) {
+	raw := "报告写好了：\n[[save: 巡检报告.md | 服务器巡检结果]]\n```markdown\n# 巡检\n正常\n```\n请查收。"
+	clean, actions := parseAIActions(raw)
+	if strings.Contains(clean, "[[save:") || strings.Contains(clean, "```") {
+		t.Fatalf("标记或代码块未清理: %q", clean)
+	}
+	if !strings.Contains(clean, "报告写好了") || !strings.Contains(clean, "请查收") {
+		t.Fatalf("正文丢失: %q", clean)
+	}
+	if len(actions) != 1 || actions[0].kind != "save" || actions[0].path != "巡检报告.md" ||
+		actions[0].desc != "服务器巡检结果" || actions[0].body != "# 巡检\n正常" {
+		t.Fatalf("actions = %+v", actions)
+	}
+	p := prepareAIAction(actions[0])
+	if p.kind != "edit" || !p.isLocal || p.saveName != "巡检报告.md" || p.desc != "服务器巡检结果" || p.denied != "" {
+		t.Fatalf("planned = %+v", p)
+	}
+	if p.label != "生成本机文件 巡检报告.md" {
+		t.Fatalf("label = %q", p.label)
+	}
+
+	// 全角竖线分隔同样能拆出用途描述
+	rawWrite := "[[write: /opt/a.conf | nginx 站点配置]]\n```\nserver {}\n```"
+	_, ws := parseAIActions(rawWrite)
+	if len(ws) != 1 || ws[0].kind != "write" || ws[0].path != "/opt/a.conf" || ws[0].desc != "nginx 站点配置" {
+		t.Fatalf("write actions = %+v", ws)
+	}
+	wp := prepareAIAction(ws[0])
+	if wp.kind != "edit" || !wp.isWrite || wp.desc != "nginx 站点配置" {
+		t.Fatalf("write planned = %+v", wp)
+	}
+
+	// 缺代码块的 save 标记应标记为 invalid
+	_, bad := parseAIActions("[[save: 报告.md | 报告]]\n没有代码块")
+	if len(bad) != 1 || prepareAIAction(bad[0]).kind != "invalid" {
+		t.Fatalf("bad actions = %+v", bad)
+	}
+
+	// 文件名带路径分隔符 / .. / 保留名 / 非法字符都不能保存
+	for _, name := range []string{"../evil.txt", `a\b.txt`, "a/b.txt", "CON.txt", "a:b.txt", "a*b.txt", "", "只写..两个点"} {
+		got := prepareAIAction(aiAction{kind: "save", path: name, body: "x"})
+		if got.kind != "invalid" || got.denied == "" {
+			t.Errorf("应拒绝本机文件名 %q: %+v", name, got)
+		}
+	}
+}
+
+func TestNormalizeLocalArtifactName(t *testing.T) {
+	// 合法的纯文件名会去掉首尾空白、引号和尾随点/空格
+	cases := map[string]string{
+		"report.md":           "report.md",
+		`  "报告 2026.csv"  `: "报告 2026.csv",
+		"a.txt. ":             "a.txt",
+		"中文名（终版）.xlsx":      "中文名（终版）.xlsx",
+	}
+	for in, want := range cases {
+		got, err := normalizeLocalArtifactName(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeLocalArtifactName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "   ", ".", "..", "../a.txt", `dir\a.txt`, "a/b.txt", "a:b", "a*b", "a?b", "a\nb", "CON", "nul.txt", "COM1.log", strings.Repeat("长", 121)} {
+		if got, err := normalizeLocalArtifactName(bad); err == nil {
+			t.Errorf("应拒绝 %q，却得到 %q", bad, got)
+		}
+	}
+}
+
+func TestSaveLocalArtifactAndRename(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "EmTerm")
+	aiLocalDirHook = func() (string, error) { return dir, nil }
+	defer func() { aiLocalDirHook = nil }()
+
+	art, err := saveLocalArtifact("report.md", "  月度报告  ", "hello 世界\n")
+	if err != nil {
+		t.Fatalf("saveLocalArtifact: %v", err)
+	}
+	if art.Remote || art.Name != "report.md" || art.Path != filepath.Join(dir, "report.md") || art.Desc != "月度报告" || art.Size != int64(len("hello 世界\n")) {
+		t.Fatalf("artifact = %+v", art)
+	}
+	data, err := os.ReadFile(art.Path)
+	if err != nil || string(data) != "hello 世界\n" {
+		t.Fatalf("文件内容不对: %q err=%v", string(data), err)
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".emterm-ai-") {
+			t.Fatalf("不应残留临时文件: %s", e.Name())
+		}
+	}
+
+	// 重名自动编号，不覆盖已有文件
+	art2, err := saveLocalArtifact("report.md", "第二份", "second")
+	if err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	if art2.Name != "report (1).md" || art2.Path != filepath.Join(dir, "report (1).md") {
+		t.Fatalf("重名应加序号: %+v", art2)
+	}
+	if art3, err := saveLocalArtifact("report.md", "", "third"); err != nil || art3.Name != "report (2).md" {
+		t.Fatalf("第三次保存 = %+v, err=%v", art3, err)
+	}
+	if data, _ := os.ReadFile(art.Path); string(data) != "hello 世界\n" {
+		t.Fatalf("原文件被覆盖了: %q", string(data))
+	}
+}
+
+// AI 用 [[save]] 保存本机文件：默认 auto 直接落到本机目录，并在回复里带文件卡片数据，不要求 SSH 连接。
+func TestAiChatSaveLocalArtifact(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "EmTerm")
+	aiLocalDirHook = func() (string, error) { return dir, nil }
+	defer func() { aiLocalDirHook = nil }()
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		t.Fatalf("自动接收编辑下本机保存不应弹授权: %v", cmds)
+		return true, ""
+	}
+	defer func() { aiAskExecHook = nil }()
+
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"帮你写个报告：\n[[save: 巡检报告.md | 服务器巡检结果]]\n```markdown\n# 巡检\n正常\n```",
+		"已保存到文档\\EmTerm 的 巡检报告.md，可在文件卡片点下载另存。",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", nil, "auto", "生成巡检报告", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(reply.Execs) != 1 || reply.Execs[0].Kind != "save" || reply.Execs[0].Err != "" || !strings.Contains(reply.Execs[0].Output, "已保存到本机") {
+		t.Fatalf("execs = %+v", reply.Execs)
+	}
+	if len(reply.Artifacts) != 1 {
+		t.Fatalf("artifacts = %+v", reply.Artifacts)
+	}
+	art := reply.Artifacts[0]
+	if art.Remote || art.Name != "巡检报告.md" || art.Path != filepath.Join(dir, "巡检报告.md") ||
+		art.Desc != "服务器巡检结果" || art.Size != int64(len("# 巡检\n正常")) {
+		t.Fatalf("artifact = %+v", art)
+	}
+	data, err := os.ReadFile(art.Path)
+	if err != nil || string(data) != "# 巡检\n正常" {
+		t.Fatalf("文件内容不对: %q err=%v", string(data), err)
+	}
+	if strings.Contains(reply.Content, "[[save:") {
+		t.Fatalf("标记应被清掉: %q", reply.Content)
+	}
+	// 第二轮请求要把保存结果喂回模型
+	var fed string
+	for _, m := range seen[1].Messages {
+		if strings.Contains(m.Content, "已保存到本机") {
+			fed = m.Content
+		}
+	}
+	if fed == "" {
+		t.Fatalf("保存结果没有回灌给模型: %+v", seen[1].Messages)
+	}
+}
+
+// 每次询问档位：本机保存也要先弹授权框；拒绝就不落盘、不产生文件卡片。
+func TestAiChatSaveLocalNeedsApprovalInAskMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "EmTerm")
+	aiLocalDirHook = func() (string, error) { return dir, nil }
+	defer func() { aiLocalDirHook = nil }()
+
+	var asked []string
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		asked = append(asked, cmds...)
+		return false, "你拒绝了这条操作"
+	}
+	defer func() { aiAskExecHook = nil }()
+
+	srv := aiFakeServer(t, []string{
+		"[[save: secret.txt | 测试文件]]\n```\nsecret\n```",
+		"好的，不保存了。",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", nil, "ask", "写个文件", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(asked) != 1 || asked[0] != "生成本机文件 secret.txt" {
+		t.Fatalf("授权框里的事项不对: %v", asked)
+	}
+	if len(reply.Artifacts) != 0 {
+		t.Fatalf("被拒绝后不应有文件: %+v", reply.Artifacts)
+	}
+	if len(reply.Execs) != 1 || !strings.Contains(reply.Execs[0].Denied, "拒绝") {
+		t.Fatalf("execs = %+v", reply.Execs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secret.txt")); !os.IsNotExist(err) {
+		t.Fatalf("被拒绝后文件仍然落盘了: %v", err)
+	}
+}
+
+// 每次询问档位下允许后，本机文件会保存并进入文件卡片。
+func TestAiChatSaveLocalAllowedInAskMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "EmTerm")
+	aiLocalDirHook = func() (string, error) { return dir, nil }
+	defer func() { aiLocalDirHook = nil }()
+	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
+		return true, ""
+	}
+	defer func() { aiAskExecHook = nil }()
+
+	srv := aiFakeServer(t, []string{
+		"[[save: ok.txt | 允许后保存]]\n```\nok\n```",
+		"已保存。",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", nil, "ask", "写个文件", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(reply.Artifacts) != 1 || reply.Artifacts[0].Name != "ok.txt" || reply.Artifacts[0].Desc != "允许后保存" {
+		t.Fatalf("artifacts = %+v", reply.Artifacts)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "ok.txt")); err != nil || string(data) != "ok" {
+		t.Fatalf("文件未保存: %q err=%v", string(data), err)
+	}
+}
+
+func TestAiChatRemoteWriteArtifact(t *testing.T) {
+	srv := aiFakeServer(t, []string{
+		"[[write: /opt/a.conf | nginx 站点配置]]\n```\nserver {\n  listen 80;\n}\n```",
+		"已写入 /opt/a.conf。",
+	}, nil, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "写配置", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != 1 {
+		t.Fatalf("写入命令未执行: %v", ran)
+	}
+	if len(reply.Artifacts) != 1 {
+		t.Fatalf("artifacts = %+v", reply.Artifacts)
+	}
+	art := reply.Artifacts[0]
+	if !art.Remote || art.Name != "a.conf" || art.Path != "/opt/a.conf" || art.Desc != "nginx 站点配置" || art.Size != int64(len("server {\n  listen 80;\n}")) {
+		t.Fatalf("artifact = %+v", art)
+	}
+}
+
+func TestAiSystemPromptFileMode(t *testing.T) {
+	auto := aiSystemPrompt("auto", true)
+	if strings.Contains(auto, "当前文件生成位置设置") {
+		t.Fatalf("auto 模式不应带固定位置提示: %q", auto)
+	}
+	if !strings.Contains(auto, "[[save: 文件名 | 用途描述]]") || !strings.Contains(auto, "文档\\EmTerm") {
+		t.Fatalf("auto 模式应说明本机保存与 [[write]] 的分工: %q", auto)
+	}
+
+	local := aiSystemPrompt("auto", true, "local")
+	if !strings.Contains(local, "当前文件生成位置设置：总是本机") {
+		t.Fatalf("local 模式提示缺失: %q", local)
+	}
+	remote := aiSystemPrompt("auto", true, "remote")
+	if !strings.Contains(remote, "当前文件生成位置设置：总是服务器") {
+		t.Fatalf("remote 模式提示缺失: %q", remote)
+	}
+
+	noConnAuto := aiSystemPrompt("auto", false, "auto")
+	if !strings.Contains(noConnAuto, "[[save: 文件名 | 用途描述]]") {
+		t.Fatalf("无连接且非 remote 时应允许 [[save]]: %q", noConnAuto)
+	}
+	noConnRemote := aiSystemPrompt("auto", false, "remote")
+	if strings.Contains(noConnRemote, "可以直接用 [[save:") {
+		t.Fatalf("remote 模式下无连接不应提示 [[save]]: %q", noConnRemote)
+	}
+	plan := aiSystemPrompt("plan", true, "local")
+	if !strings.Contains(plan, "计划模式") || !strings.Contains(plan, "不要输出 [[exec: ...]]、[[write: ...]] 或 [[save: ...]]") {
+		t.Fatalf("计划模式提示不对: %q", plan)
+	}
+}
+
+func TestRemoteArtifactName(t *testing.T) {
+	cases := map[string]string{
+		"/etc/nginx/conf.d/a.conf": "a.conf",
+		"~/report.md":              "report.md",
+		"/tmp/":                    "tmp",
+		"":                         "文件",
+		"/":                        "文件",
+	}
+	for in, want := range cases {
+		if got := remoteArtifactName(in); got != want {
+			t.Errorf("remoteArtifactName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

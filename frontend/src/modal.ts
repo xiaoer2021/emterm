@@ -11,14 +11,24 @@ export interface ModalOptions {
   footer?: HTMLElement[];
   width?: number;
   bodyClass?: string;
+  /** 点遮罩是否关闭，默认 true；需要用户明确选择的弹窗（如权限授权）应传 false */
+  dismissOnOverlay?: boolean;
+  /** 按 Esc 是否关闭，默认 true */
+  dismissOnEsc?: boolean;
+  /** 标题栏右上角是否显示 ✕，默认 true */
+  showCloseBtn?: boolean;
   onClose?: () => void;
 }
 
+/** 当前打开的弹窗栈：只有最顶层的弹窗响应 Esc，避免一次按键关掉多层。 */
+const modalStack: Array<{ close: () => void }> = [];
 let openCount = 0;
 
 export function openModal(o: ModalOptions): ModalHandle {
   const overlay = h('div', { class: 'overlay' });
-  const closeBtn = h('button', { class: 'btn icon', title: '关闭', onclick: () => close() }, '✕');
+  const closeBtn = o.showCloseBtn === false
+    ? null
+    : h('button', { class: 'btn icon', title: '关闭', onclick: () => close() }, '✕');
 
   const modal = h('div', { class: 'modal', style: `width:${o.width ?? 520}px` }, [
     h('div', { class: 'modal-head' }, [h('span', { class: 'modal-title' }, o.title), closeBtn]),
@@ -26,28 +36,39 @@ export function openModal(o: ModalOptions): ModalHandle {
     o.footer ? h('div', { class: 'modal-foot' }, o.footer) : null,
   ]);
 
+  let entry: { close: () => void };
+
   function onKey(e: KeyboardEvent): void {
-    if (e.key === 'Escape') {
-      e.stopPropagation();
-      close();
-    }
+    if (e.key !== 'Escape') return;
+    if (modalStack[modalStack.length - 1] !== entry) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // 顶层弹窗明确不响应 Esc 时，也不让下面的 AI 弹窗 / 面板借机关闭
+    e.stopImmediatePropagation();
+    if (o.dismissOnEsc !== false) close();
   }
 
   function close(): void {
     if (!overlay.isConnected) return;
     overlay.remove();
+    const i = modalStack.indexOf(entry);
+    if (i >= 0) modalStack.splice(i, 1);
     openCount = Math.max(0, openCount - 1);
     document.removeEventListener('keydown', onKey, true);
     o.onClose?.();
   }
+  entry = { close };
 
-  overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) close();
-  });
+  if (o.dismissOnOverlay !== false) {
+    overlay.addEventListener('mousedown', (e) => {
+      if (e.target === overlay) close();
+    });
+  }
   document.addEventListener('keydown', onKey, true);
 
   overlay.append(modal);
   document.body.append(overlay);
+  modalStack.push(entry);
   openCount++;
 
   const first = modal.querySelector<HTMLElement>('input, textarea, select, button.btn.primary');

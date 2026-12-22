@@ -146,3 +146,38 @@ func TestClearVncPass(t *testing.T) {
 		t.Fatalf("密码没删干净：%q", pw)
 	}
 }
+
+func TestAIFileModeSettings(t *testing.T) {
+	if got := DefaultSettings().AIFileMode; got != "auto" {
+		t.Fatalf("默认 AIFileMode = %q, want auto", got)
+	}
+	for _, mode := range []string{"auto", "local", "remote"} {
+		if got := mergeSettings(DefaultSettings(), Settings{AIFileMode: mode}).AIFileMode; got != mode {
+			t.Errorf("合法值 %q 被改成了 %q", mode, got)
+		}
+	}
+	for _, bad := range []string{"", "server", "LOCAL", "本机"} {
+		if got := mergeSettings(DefaultSettings(), Settings{AIFileMode: bad}).AIFileMode; got != "auto" {
+			t.Errorf("非法值 %q 应回退 auto，实际 %q", bad, got)
+		}
+	}
+
+	dir := t.TempDir()
+	t.Setenv("AppData", dir)
+	s, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := s.Settings()
+	set.AIFileMode = "local"
+	if err := s.SaveSettings(set); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Settings().AIFileMode; got != "local" {
+		t.Fatalf("AIFileMode 没有持久化: %q", got)
+	}
+}

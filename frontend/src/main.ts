@@ -38,6 +38,7 @@ import {
   tickDropUpload,
 } from './drop';
 import { forwardsDialog } from './forwards';
+import { importSessionsDialog } from './import-sessions';
 import { confirmDialog, contextMenu, modalOpen, openModal, toast, type MenuItem } from './modal';
 import { openSessionPalette } from './palette';
 import { openHighlightSettings } from './highlight-dialog';
@@ -261,6 +262,7 @@ function buildLayout(): void {
     onSaveAs: (s) => void saveSessionAs(s),
     onMove: (s, group) => void moveSession(s, group),
     onNew: () => void newSession(),
+    onImport: () => void importSessionsDialog({ onImported: () => reloadSessions() }),
   });
 
   ui.tabsEl = h('div', { class: 'tabbar-tabs' });

@@ -144,6 +144,8 @@ type Settings struct {
 	AIModels       string `json:"aiModels"`
 	AIKey          string `json:"aiKey"`
 	AIContextLines int    `json:"aiContextLines"`
+	// AI 生成文件位置：auto 智能判断 / local 总是本机 / remote 总是服务器
+	AIFileMode string `json:"aiFileMode"`
 }
 
 type WindowState struct {
@@ -173,6 +175,7 @@ func DefaultSettings() Settings {
 		AIModel:         "gpt-4o-mini",
 		AIModels:        "gpt-4o-mini,gpt-4o,deepseek-chat,qwen-plus",
 		AIContextLines:  40,
+		AIFileMode:      "auto",
 	}
 }
 
@@ -358,6 +361,11 @@ func mergeSettings(def, got Settings) Settings {
 	}
 	if got.AIContextLines <= 0 {
 		got.AIContextLines = def.AIContextLines
+	}
+	switch got.AIFileMode {
+	case "auto", "local", "remote":
+	default:
+		got.AIFileMode = def.AIFileMode
 	}
 	return got
 }

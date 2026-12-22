@@ -12,6 +12,8 @@ export interface SidebarHandlers {
   /** 另存为一个副本会话，并打开编辑框改名字等 */
   onSaveAs: (s: SessionView) => void;
   onNew: () => void;
+  /** 从 iShellPro / Xshell 等其它客户端导入会话 */
+  onImport: () => void;
   /** 把会话移到某个分组（空字符串 = 移出分组） */
   onMove: (s: SessionView, group: string) => void;
 }
@@ -37,8 +39,17 @@ export class Sidebar {
       onclick: () => handlers.onNew(),
     }, [h('span', { class: 'plus' }, '＋'), h('span', null, '新建会话')]);
 
+    const importBtn = h('button', {
+      class: 'btn import-session-btn',
+      title: '从 iShellPro / Xshell / MobaXterm 等客户端无痕导入会话',
+      onclick: () => handlers.onImport(),
+    }, [h('span', { class: 'plus' }, '⇩'), h('span', null, '导入会话')]);
+
     root.append(
-      h('div', { class: 'sidebar-head' }, [h('span', { class: 'sidebar-title' }, '会话'), newBtn]),
+      h('div', { class: 'sidebar-head' }, [
+        h('span', { class: 'sidebar-title' }, '会话'),
+        h('div', { class: 'sidebar-actions' }, [importBtn, newBtn]),
+      ]),
       this.listEl,
     );
   }

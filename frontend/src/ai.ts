@@ -1,7 +1,7 @@
-import { api, type AIExec, type AIPermission, type AITodo, type Settings } from './api';
+import { api, type AIArtifact, type AIExec, type AIFileMode, type AIPermission, type AITodo, type Settings } from './api';
 import { askRunPermission } from './cmd-run';
-import { clear, h } from './dom';
-import { openModal } from './modal';
+import { clear, fmtSize, h } from './dom';
+import { modalOpen, openModal } from './modal';
 import { renderMarkdown } from './markdown';
 
 /** 后端发来的写操作授权请求（ai:confirm）。 */
@@ -18,6 +18,8 @@ export interface AIMessage {
   text: string;
   /** AI 这一轮实际执行过的只读命令（含被拒绝的），用来展示「它到底看了什么」。 */
   execs?: AIExec[];
+  /** AI 这一轮保存/写入的文件（本机产出与远程写入），用于文件卡片展示和另存为下载。 */
+  artifacts?: AIArtifact[];
 }
 
 interface ChatSnapshot {
@@ -60,20 +62,21 @@ export class AIChatState {
     for (const fn of this.listeners) fn();
   }
 
-  add(role: AIMessage['role'], text: string, execs?: AIExec[]): void {
+  add(role: AIMessage['role'], text: string, execs?: AIExec[], artifacts?: AIArtifact[]): void {
     if (role === 'user' && this.title === '新对话') {
       this.title = text.replace(/\s+/g, ' ').trim().slice(0, 24) || '新对话';
     }
-    this.messages.push({ role, text, execs });
+    this.messages.push({ role, text, execs, artifacts });
     this.updatedAt = Date.now();
     this.notify();
   }
 
-  setLast(text: string, execs?: AIExec[]): void {
+  setLast(text: string, execs?: AIExec[], artifacts?: AIArtifact[]): void {
     if (!this.messages.length) return;
     const last = this.messages[this.messages.length - 1];
     last.text = text;
     last.execs = execs?.length ? execs : undefined;
+    last.artifacts = artifacts?.length ? artifacts : undefined;
     this.updatedAt = Date.now();
     this.notify();
   }
@@ -354,7 +357,43 @@ const EXEC_KIND_LABEL: Record<string, string> = {
   edit: '编辑',
   risk: '风险',
   write: '写入',
+  save: '保存',
 };
+
+/** 文件卡片左侧的图标：用内联 SVG，跟随主题文字颜色，不依赖字体或图片资源。 */
+const FILE_ICON_SVG =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" '
+  + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>'
+  + '<path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>';
+
+/** 渲染 AI 产出文件卡片：左侧图标 + 文件名，下方大小与用途，右侧居中的「下载」按钮。 */
+function renderArtifacts(
+  artifacts: AIArtifact[],
+  onSave: (a: AIArtifact, btn: HTMLButtonElement) => void,
+): HTMLElement {
+  const cards = artifacts.map((a) => {
+    const btn = h(
+      'button',
+      { class: 'ai-file-dl', title: '另存为…（自己选择保存位置）', onclick: () => onSave(a, btn) },
+      '下载',
+    ) as HTMLButtonElement;
+    const meta: HTMLElement[] = [h('span', { class: 'ai-file-size' }, fmtSize(a.size))];
+    if (a.desc) meta.push(h('span', { class: 'ai-file-desc', title: a.desc }, a.desc));
+    const location = a.remote ? '服务器' : '本机';
+    return h('div', { class: 'ai-file' }, [
+      h('div', { class: 'ai-file-main' }, [
+        h('span', { class: 'ai-file-ico', html: FILE_ICON_SVG, title: location }),
+        h('div', { class: 'ai-file-info' }, [
+          h('div', { class: 'ai-file-name', title: a.path || a.name }, a.name),
+          h('div', { class: 'ai-file-meta' }, meta),
+        ]),
+      ]),
+      h('div', { class: 'ai-file-side' }, [btn]),
+    ]);
+  });
+  return h('div', { class: 'ai-files' }, cards);
+}
 
 function renderExecs(execs: AIExec[]): HTMLElement {
   const kindCounts: Record<string, number> = {};
@@ -1067,7 +1106,7 @@ export class AIPanel {
       } else {
         // 旧历史里可能残留后端没清干净的 [[exec: …]] 标记，渲染前再兜一次底
         const clean = msg.text
-          .replace(/\[\[(?:exec|write|todo):[^\n]*?\]\]/g, '')
+          .replace(/\[\[(?:exec|write|save|todo):[^\n]*?\]\]/g, '')
           .replace(/\n{3,}/g, '\n\n')
           .trim();
         const ranCmds = (msg.execs ?? [])
@@ -1093,6 +1132,9 @@ export class AIPanel {
       }
       const bubble = h('div', { class: `ai-bubble ${msg.role}` }, [content]);
       const children: HTMLElement[] = [bubble];
+      if (msg.role === 'ai' && msg.artifacts?.length && !msg.text.startsWith('调用失败：')) {
+        children.push(renderArtifacts(msg.artifacts, (a, btn) => void this.saveArtifact(a, btn)));
+      }
       if (msg.role === 'ai' && msg.execs?.length && !msg.text.startsWith('调用失败：')) {
         children.push(renderExecs(msg.execs));
       }
@@ -1147,6 +1189,20 @@ export class AIPanel {
     }
   }
 
+  /** 文件卡片上的「下载」：弹系统另存为，让用户自己选位置；取消不提示，失败提示原因。 */
+  private async saveArtifact(a: AIArtifact, btn: HTMLButtonElement): Promise<void> {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const dest = await api.saveArtifact(this.opts.termId, a.remote, a.path, a.name);
+      if (dest) this.opts.toast(`已另存为：${dest}`, 'ok');
+    } catch (e) {
+      this.opts.toast(`下载失败：${String(e)}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   private async submit(preset?: string): Promise<void> {
     const state = this.opts.store.active;
     if (state.busy) return;
@@ -1185,7 +1241,7 @@ export class AIPanel {
 
     try {
       const reply = await api.aiChat(this.opts.termId, prompt, context, this.permission, history);
-      state.setLast(reply.content, reply.execs);
+      state.setLast(reply.content, reply.execs, reply.artifacts);
       if (Array.isArray(reply.todos) && reply.todos.length) {
         this.setTodos(reply.todos);
         this.opts.onTodos?.(reply.todos);
@@ -1272,6 +1328,12 @@ function configFields(current: Settings): {
     max: '500',
     value: String(current.aiContextLines || 40),
   }) as HTMLInputElement;
+  const fileMode = h('select', { class: 'ai-field-input', title: 'AI 生成文件的默认保存位置' }, [
+    h('option', { value: 'auto' }, '智能判断（推荐）：交付物默认放本机，脚本写服务器'),
+    h('option', { value: 'local' }, '总是本机（文档\\EmTerm）'),
+    h('option', { value: 'remote' }, '总是服务器'),
+  ]) as HTMLSelectElement;
+  fileMode.value = current.aiFileMode === 'local' || current.aiFileMode === 'remote' ? current.aiFileMode : 'auto';
   const status = h('span', { class: 'ai-cfg-status' });
 
   const row = (label: string, input: HTMLElement, extra?: HTMLElement): HTMLElement =>
@@ -1296,7 +1358,9 @@ function configFields(current: Settings): {
         onclick: () => { key.type = key.type === 'password' ? 'text' : 'password'; },
       }, '👁'),
     ])),
+    row('AI 生成文件位置', fileMode),
     h('div', { class: 'ai-config-hint' }, 'Key 存在本机加密配置里；地址支持省略 /v1/chat/completions。'),
+    h('div', { class: 'ai-config-hint' }, '本机文件默认保存到「文档\\EmTerm」，每个产出都会在对话里显示文件卡片，点「下载」可另存到别处；需要服务器生效的脚本仍按 AI 判断写到服务器。'),
     status,
   ]);
 
@@ -1315,6 +1379,7 @@ function configFields(current: Settings): {
         aiModels: list.join(','),
         aiKey: key.value.trim(),
         aiContextLines: Number.isFinite(n) ? Math.max(0, Math.min(500, n)) : 40,
+        aiFileMode: (fileMode.value === 'local' || fileMode.value === 'remote' ? fileMode.value : 'auto') as AIFileMode,
       };
     },
   };
@@ -1410,16 +1475,17 @@ export function openAIDialog(opts: AIPanelOptions): void {
     dialog = null;
   };
   const onKey = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    }
+    if (e.key !== 'Escape') return;
+    // 有模态框（如权限授权框、配置弹窗）盖在上面时，Esc 只交给模态框处理，不要顺手关掉 AI 弹窗
+    if (modalOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close();
   };
   panel = new AIPanel({ ...opts, dialogMode: true, onClose: close, initialTodos: opts.initialTodos ?? [] });
   overlay.append(h('div', { class: 'palette ai-dialog' }, [panel.el]));
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) close();
+    if (e.target === overlay && !modalOpen()) close();
   });
   document.addEventListener('keydown', onKey, true);
   document.body.append(overlay);

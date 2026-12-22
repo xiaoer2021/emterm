@@ -21,8 +21,9 @@ import (
 // AI 助手只依赖 OpenAI 兼容的 /v1/chat/completions，方便接官方接口、本地
 // Ollama / vLLM 或任意中转。配置放在 DPAPI 加密的 config.bin 里（见 store.Settings）。
 //
-// 除了给命令，AI 还可以用 [[exec: 命令]] 请求执行命令、用 [[write: 路径]] 写文件，
-// 并用 [[todo: 状态| 步骤]] 把任务拆成 Todo。后端按四档权限决定直接执行还是先弹授权框：
+// 除了给命令，AI 还可以用 [[exec: 命令]] 请求执行命令、用 [[write: 路径 | 用途]] 写服务器文件、
+// 用 [[save: 文件名 | 用途]] 生成本机文件（保存在「文档\EmTerm」），并用 [[todo: 状态| 步骤]] 把任务拆成 Todo。
+// 后端按四档权限决定直接执行还是先弹授权框：
 // ask 每次询问 / auto 自动接收编辑（默认）/ plan 计划模式 / full 完全访问。
 
 type aiMessage struct {
@@ -72,15 +73,26 @@ type AIExec struct {
 	Err    string `json:"err"`
 	// Denied 非空表示没有执行（被拒绝、计划模式、没有连接、超出轮数等）。
 	Denied string `json:"denied"`
-	// Kind 是操作类型：read / edit / risk / write。
+	// Kind 是操作类型：read / edit / risk / write / save。
 	Kind string `json:"kind,omitempty"`
 }
 
-// AIReply 是最终回答 + 实际执行过的操作 + 归纳的 Todo。
+// AIArtifact 是 AI 生成或写入的一个文件，展示在回复底部的文件卡片里。
+// Remote=false 表示已经保存到用户本机（文档\EmTerm），Remote=true 表示文件在服务器上。
+type AIArtifact struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Desc   string `json:"desc"`
+	Size   int64  `json:"size"`
+	Remote bool   `json:"remote"`
+}
+
+// AIReply 是最终回答 + 实际执行过的操作 + 归纳的 Todo + 生成的文件卡片。
 type AIReply struct {
-	Content string   `json:"content"`
-	Execs   []AIExec `json:"execs"`
-	Todos   []AITodo `json:"todos"`
+	Content   string       `json:"content"`
+	Execs     []AIExec     `json:"execs"`
+	Todos     []AITodo     `json:"todos"`
+	Artifacts []AIArtifact `json:"artifacts,omitempty"`
 }
 
 const execMarkerHint = `[[exec: 命令]]`
@@ -108,45 +120,67 @@ func normalizePermission(raw string) string {
 	}
 }
 
-// aiSystemPrompt 根据权限模式和能否执行，拼出不同的规则。
-func aiSystemPrompt(permission string, canExec bool) string {
+// aiSystemPrompt 根据权限模式、能否执行和文件生成位置，拼出不同的规则。
+func aiSystemPrompt(permission string, canExec bool, fileModes ...string) string {
 	perm := normalizePermission(permission)
+	fileMode := "auto"
+	if len(fileModes) > 0 {
+		fileMode = normalizeAIFileMode(fileModes[0])
+	}
+	fileNotice := ""
+	switch fileMode {
+	case "local":
+		fileNotice = `
+当前文件生成位置设置：总是本机。给用户的文件（脚本、报告、文档、配置示例等）一律用 [[save: 文件名 | 用途描述]] 保存到本机；只有用户明确要求写到服务器上，或者文件必须在服务器上才能生效/运行时，才用 [[write: /绝对路径 | 用途描述]]。`
+	case "remote":
+		fileNotice = `
+当前文件生成位置设置：总是服务器。生成文件一律用 [[write: /绝对路径 | 用途描述]] 写到服务器（选择用户目录或 /tmp 等合适位置，并告诉用户路径），由用户在文件卡片上点下载另存到本机；不要使用 [[save: ...]]。`
+	}
 	base := `你是 EmTerm 的 Linux 运维助手，正在帮用户通过 SSH 终端排查和处理问题。
 规则：
 1. 用中文回答，默认按 Markdown 格式输出。
-2. 需要让用户手动执行的命令、配置片段、脚本和代码要放进带语言标记的三反引号代码块（例如 ` + "```bash" + `）；已经用 [[exec: 命令]] 或 [[write: 路径]] 请求后端执行的内容，不要再重复写成代码块，以免用户重复点击运行。
+2. 需要让用户手动执行的命令、配置片段、脚本和代码要放进带语言标记的三反引号代码块（例如 ` + "```bash" + `）；已经用 [[exec: 命令]]、[[write: 路径]] 或 [[save: 文件名]] 请求后端执行的内容，不要再重复写成代码块，以免用户重复点击运行。
 3. 给出命令时顺带说明它做什么、有什么风险；删除文件、覆盖配置、重启服务等操作要先提醒影响。
 4. 优先根据下面提供的终端上下文判断发行版、登录用户、当前目录和已有报错；信息不足时给通用做法并说明假设。
 5. 不要编造命令输出，不要输出 API Key、密码等敏感信息。
 6. 每次回答都要归纳 Todo：用单独一行一个标记列出当前任务的全部步骤（最多 8 条）：
    [[todo: pending| 步骤内容]]
    状态只能是 pending / doing / done / failed。状态变化时重新输出更新后的完整列表；正文里不要再重复 Todo 列表。
-7. 需要写入或覆盖远程文件时，绝对不要使用 heredoc、cat <<EOF、echo/printf > 文件 等方式，必须单独写一行：
-   [[write: /绝对路径]]
-   紧跟着一个代码块，代码块里只放文件正文（不要放 EOF 之类的标记）。后端会直接把正文写入文件。
+7. 写文件绝对不要使用 heredoc、cat <<EOF、echo/printf > 文件 等方式，必须单独写一行标记，紧跟着一个代码块（代码块里只放文件正文，不要放 EOF 之类的标记），按文件用途区分放到哪里：
+   - 需要放到服务器上运行、加载或生效的文件（配置、systemd unit、部署脚本、网站文件等）：
+     [[write: /绝对路径 | 用途描述]]
+     后端会直接把正文写到远程服务器。需要在服务器执行的脚本写完后，继续用 [[exec: chmod +x ...]] / [[exec: 执行]] 运行。
+   - 交付给用户保存的产出物（报告、文档、CSV/Excel、压缩包、图片、Windows 脚本、代码示例、不需要在服务器上运行的脚本等）：
+     [[save: 文件名 | 用途描述]]
+     后端会直接保存到用户本机「文档\EmTerm」目录；文件名只写文件名，不能带路径分隔符。如果用户指定了本机保存目录，也只能写文件名，并告诉用户默认存在「文档\EmTerm」。
+   - 两边都需要（例如服务器要运行、用户也要留一份）就两个标记都输出。用途描述用一句简短中文说明文件是做什么的，会显示在文件卡片上。
 8. 只有真正拿到命令输出或写入结果后才能说成功；没执行就明确说明没有执行，绝不谎称成功，也不要说「请手动检查文件是否存在」这种含糊的话。`
 	if perm == permPlan {
-		return base + `
-当前模式：计划模式。只输出方案和 Todo（全部为 pending），不要输出 [[exec: ...]] 或 [[write: ...]]，不要假设任何执行结果，也不要在设备上执行或修改任何东西。`
+		return base + fileNotice + `
+当前模式：计划模式。只输出方案和 Todo（全部为 pending），不要输出 [[exec: ...]]、[[write: ...]] 或 [[save: ...]]，不要假设任何执行结果，也不要在设备上执行或修改任何东西。`
 	}
 	if !canExec {
-		return base + `
-当前没有可用的 SSH 连接，无法执行操作。不要输出 [[exec: ...]] 或 [[write: ...]]；只给出需要用户手动执行的步骤和 Todo。`
+		saveHint := ""
+		if fileMode != "remote" {
+			saveHint = `需要交付给用户的文件可以直接用 [[save: 文件名 | 用途描述]] 保存到本机（不需要连接服务器）。`
+		}
+		return base + fileNotice + `
+当前没有可用的 SSH 连接，无法在服务器上执行操作。不要输出 [[exec: ...]] 或 [[write: ...]]；只给出需要用户手动执行的步骤和 Todo。` + saveHint
 	}
 	execHint := `9. 需要查看服务器真实状态或直接动手操作时，单独写一行标记请求执行（一次最多 4 个操作）：
    ` + execMarkerHint + `
    拿到真实输出后再下结论，失败就说明真实报错。
-10. 不要在正文里写「接下来我会…」「先判断…再决定…」这类计划或进度说明就停下来等用户回复；任务还没完成时，直接输出 [[exec: ...]] / [[write: ...]] 标记继续做（风险操作后端会自动弹授权框，直接请求即可）。只有全部完成，或确实缺少只能由用户提供的信息（密码、外部地址、账号等）时，才结束并明确提问需要用户提供什么。`
+10. 不要在正文里写「接下来我会…」「先判断…再决定…」这类计划或进度说明就停下来等用户回复；任务还没完成时，直接输出 [[exec: ...]] / [[write: ...]] / [[save: ...]] 标记继续做（风险操作后端会自动弹授权框，直接请求即可）。只有全部完成，或确实缺少只能由用户提供的信息（密码、外部地址、账号等）时，才结束并明确提问需要用户提供什么。`
 	switch perm {
 	case permAsk:
-		return base + execHint + `
-当前模式：每次询问。任何 [[exec: ...]] 和 [[write: ...]] 都会弹授权框，用户点允许后才执行；直接请求即可，不用写「请你手动执行」。`
+		return base + fileNotice + execHint + `
+当前模式：每次询问。任何 [[exec: ...]]、[[write: ...]] 和 [[save: ...]] 都会弹授权框，用户点允许后才执行；直接请求即可，不用写「请你手动执行」。`
 	case permFull:
-		return base + execHint + `
+		return base + fileNotice + execHint + `
 当前模式：完全访问。查看、编辑、删除、安装软件、启停服务都会直接执行，不需要等待授权；但仍要先判断影响，执行后如实汇报。`
 	default:
-		return base + execHint + `
-当前模式：自动接收编辑。查看类命令和编辑类操作（新建/写入/复制文件、mkdir/touch/tee、输出重定向等）会直接执行；
+		return base + fileNotice + execHint + `
+当前模式：自动接收编辑。查看类命令和编辑类操作（新建/写入/复制文件、生成本机文件、mkdir/touch/tee、输出重定向等）会直接执行；
 删除、清空、卸载/安装软件、启停服务、改权限/属主/防火墙/用户/磁盘等风险操作会弹授权框，用户同意后才执行；直接请求即可，不用写「请你手动执行」。
 如果操作被拒绝或没有执行，再给出手动步骤。`
 	}
@@ -406,10 +440,10 @@ const (
 )
 
 // aiContinuePrompt 用于模型只回计划/进度就停下的场景：催它直接继续，而不是等用户回复。
-const aiContinuePrompt = "你刚才停在计划或进度说明上，但任务清单里还有未完成的步骤。请现在直接继续执行：需要查看或操作就输出 [[exec: ...]] / [[write: ...]] 标记（风险操作后端会自动弹授权框），完成后更新 Todo 并给出最终结论。不要为了确认是否继续而等待用户回复；只有确实缺少只能由用户提供的信息时，才用一句明确的问题结束。不要只回复「继续执行」这类占位文字而没有实际操作或结论。"
+const aiContinuePrompt = "你刚才停在计划或进度说明上，但任务清单里还有未完成的步骤。请现在直接继续执行：需要查看或操作就输出 [[exec: ...]] / [[write: ...]] / [[save: ...]] 标记（风险操作后端会自动弹授权框），完成后更新 Todo 并给出最终结论。不要为了确认是否继续而等待用户回复；只有确实缺少只能由用户提供的信息时，才用一句明确的问题结束。不要只回复「继续执行」这类占位文字而没有实际操作或结论。"
 
 // aiContinueStrongPrompt 在模型连续几轮没给出操作（或只回占位文字）时用，要求它要么直接操作要么说明卡点。
-const aiContinueStrongPrompt = "你上一条回复只是占位文字，或者没有给出任何操作，任务还没有完成。请不要只回复「继续执行」「好的」「准备继续」这类空话：需要查看或操作就立即输出 [[exec: ...]] / [[write: ...]] 标记（风险操作后端会自动弹授权框）；如果确实无法继续，请明确说明具体缺少什么信息、卡在哪一步，并停止自动继续。"
+const aiContinueStrongPrompt = "你上一条回复只是占位文字，或者没有给出任何操作，任务还没有完成。请不要只回复「继续执行」「好的」「准备继续」这类空话：需要查看或操作就立即输出 [[exec: ...]] / [[write: ...]] / [[save: ...]] 标记（风险操作后端会自动弹授权框）；如果确实无法继续，请明确说明具体缺少什么信息、卡在哪一步，并停止自动继续。"
 
 // aiHasOpenTodo 任务清单里是否还有未完成的步骤。
 func aiHasOpenTodo(todos []AITodo) bool {
@@ -468,14 +502,21 @@ func aiWaitingForUser(content string) bool {
 }
 
 // aiChatRun 是 AiChat 的主体（不可取消的包装，测试使用）。
-func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn) (AIReply, error) {
-	return a.aiChatRunCtx(context.Background(), termID, endpoint, model, key, run, permission, prompt, contextText, history)
+func (a *App) aiChatRun(termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn, fileModes ...string) (AIReply, error) {
+	return a.aiChatRunCtx(context.Background(), termID, endpoint, model, key, run, permission, prompt, contextText, history, fileModes...)
 }
 
 // aiChatRunCtx 与 aiChatRun 相同，但支持通过 ctx 停止当前处理。
-func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn) (AIReply, error) {
+func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key string, run aiExecFunc, permission, prompt, contextText string, history []AIHistoryTurn, fileModes ...string) (AIReply, error) {
 	perm := normalizePermission(permission)
 	canExec := run != nil && perm != permPlan
+	fileMode := ""
+	if len(fileModes) > 0 {
+		fileMode = fileModes[0]
+	} else if a.store != nil {
+		fileMode = a.store.Settings().AIFileMode
+	}
+	fileMode = normalizeAIFileMode(fileMode)
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return AIReply{}, fmt.Errorf("请先输入要让 AI 处理的事项")
@@ -488,7 +529,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 		userText = "（没有拿到终端上下文）\n\n" + userText
 	}
 
-	msgs := []aiMessage{{Role: "system", Content: aiSystemPrompt(perm, canExec)}}
+	msgs := []aiMessage{{Role: "system", Content: aiSystemPrompt(perm, canExec, fileMode)}}
 	// 同一段会话的最近几轮，太长就裁掉最旧的、单条太长也截断，别把请求撑爆
 	const maxHistoryTurns, maxHistoryChars = 12, 6000
 	if len(history) > maxHistoryTurns {
@@ -510,11 +551,12 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 	}
 	msgs = append(msgs, aiMessage{Role: "user", Content: userText})
 	var execs []AIExec
+	var artifacts []AIArtifact
 	var todos []AITodo
 	lastTodoSig := ""
 
 	stopped := func() (AIReply, error) {
-		return AIReply{Content: "已停止当前处理。", Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
+		return AIReply{Content: "已停止当前处理。", Execs: execs, Todos: a.finishAITodo(termID, todos, execs), Artifacts: artifacts}, nil
 	}
 
 	applyTodos := func(reply string) {
@@ -543,9 +585,10 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 			if round > 0 && len(execs) > 0 {
 				// 已经有真实执行结果时，别把整段工作丢掉：保留已有结果并说明后续失败
 				return AIReply{
-					Content: fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", err.Error()),
-					Execs:   execs,
-					Todos:   a.finishAITodo(termID, todos, execs),
+					Content:   fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", err.Error()),
+					Execs:     execs,
+					Todos:     a.finishAITodo(termID, todos, execs),
+					Artifacts: artifacts,
 				}, nil
 			}
 			return AIReply{}, err
@@ -576,9 +619,10 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 					}
 					if round > 0 && len(execs) > 0 {
 						return AIReply{
-							Content: fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", nerr.Error()),
-							Execs:   execs,
-							Todos:   a.finishAITodo(termID, todos, execs),
+							Content:   fmt.Sprintf("前面的操作已经执行，但继续请求模型失败：%s\n\n已执行的操作见下方记录。", nerr.Error()),
+							Execs:     execs,
+							Todos:     a.finishAITodo(termID, todos, execs),
+							Artifacts: artifacts,
 						}, nil
 					}
 					return AIReply{}, nerr
@@ -603,7 +647,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 						clean = "AI 没有返回可执行的步骤或结论，请再试一次。"
 					}
 				}
-				return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
+				return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs), Artifacts: artifacts}, nil
 			}
 		}
 
@@ -662,7 +706,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 				p.denied = "计划模式不会执行操作，只输出方案"
 				continue
 			}
-			if run == nil {
+			if run == nil && !p.isLocal {
 				p.denied = "当前会话没有活动连接，无法执行操作"
 				continue
 			}
@@ -708,6 +752,23 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 				results = append(results, fmt.Sprintf("$ %s\n[未执行] %s", p.label, reason))
 				continue
 			}
+			if p.isLocal {
+				a.emitAIExec(p.label)
+				art, serr := saveLocalArtifact(p.saveName, p.desc, p.writeBody)
+				e := AIExec{Cmd: p.label, Kind: "save"}
+				if serr != nil {
+					e.Err = serr.Error()
+					execs = append(execs, e)
+					results = append(results, fmt.Sprintf("$ %s\n[保存失败] %s", p.label, serr.Error()))
+				} else {
+					artifacts = append(artifacts, art)
+					msg := fmt.Sprintf("已保存到本机 %s（%d 字节）", art.Path, art.Size)
+					e.Output = msg
+					execs = append(execs, e)
+					results = append(results, fmt.Sprintf("$ %s\n%s", p.label, msg))
+				}
+				continue
+			}
 			if run == nil {
 				reason := "当前会话没有活动连接，无法执行操作"
 				execs = append(execs, AIExec{Cmd: p.label, Denied: reason, Kind: p.kind})
@@ -730,6 +791,13 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 					msg := fmt.Sprintf("%s %s（%d 字节）", verb, p.writePath, len(p.writeBody))
 					e.Output = strings.TrimSpace(msg + "\n" + out)
 					results = append(results, fmt.Sprintf("$ %s\n%s", p.label, msg))
+					artifacts = append(artifacts, AIArtifact{
+						Name:   remoteArtifactName(p.writePath),
+						Path:   normalizeWritePath(p.writePath),
+						Desc:   p.desc,
+						Size:   int64(len(p.writeBody)),
+						Remote: true,
+					})
 				}
 				execs = append(execs, e)
 				continue
@@ -776,7 +844,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 			clean = "AI 没有返回有效内容，请再试一次。"
 		}
 	}
-	return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
+	return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs), Artifacts: artifacts}, nil
 }
 
 // finishAITodo 在一次 AI 处理结束时落实 Todo 状态：AI 已经不在处理了，
@@ -877,7 +945,8 @@ func (a *App) AiTest() (string, error) {
 var (
 	execPattern        = regexp.MustCompile(`(?s)\[\[exec:\s*(.+?)\]\]`)
 	writeMarkerPattern = regexp.MustCompile(`(?s)\[\[write:\s*(.+?)\]\]`)
-	aiActionPattern    = regexp.MustCompile(`(?s)\[\[(exec|write):\s*(.+?)\]\]`)
+	saveMarkerPattern  = regexp.MustCompile(`(?s)\[\[save:\s*(.+?)\]\]`)
+	aiActionPattern    = regexp.MustCompile(`(?s)\[\[(exec|write|save):\s*(.+?)\]\]`)
 	todoMarkerPattern  = regexp.MustCompile(`(?i)\[\[todo:\s*([a-zA-Z_\x{4e00}-\x{9fa5}-]+)\s*\|\s*(.+?)\]\]`)
 )
 
@@ -895,16 +964,17 @@ func stripExecMarkers(s string) string {
 	return cleanMarkerResidue(s)
 }
 
-// cleanMarkerResidue 清掉正文里残留的 exec/write/todo 标记（含写坏的标记）。
+// cleanMarkerResidue 清掉正文里残留的 exec/write/save/todo 标记（含写坏的标记）。
 func cleanMarkerResidue(s string) string {
 	s = execPattern.ReplaceAllString(s, "")
 	s = writeMarkerPattern.ReplaceAllString(s, "")
+	s = saveMarkerPattern.ReplaceAllString(s, "")
 	s = todoMarkerPattern.ReplaceAllString(s, "")
 	lines := strings.Split(s, "\n")
 	kept := make([]string, 0, len(lines))
 	for _, ln := range lines {
 		hadMarker := false
-		for _, mk := range []string{"[[exec:", "[[write:", "[[todo:"} {
+		for _, mk := range []string{"[[exec:", "[[write:", "[[save:", "[[todo:"} {
 			if i := strings.Index(ln, mk); i >= 0 {
 				ln = strings.TrimRight(ln[:i], " \t")
 				hadMarker = true
@@ -925,9 +995,10 @@ func cleanMarkerResidue(s string) string {
 
 // aiAction 是模型在回复里请求的一项操作。
 type aiAction struct {
-	kind    string // exec / write
+	kind    string // exec / write / save
 	cmd     string
 	path    string
+	desc    string
 	body    string
 	invalid string
 }
@@ -938,13 +1009,23 @@ type aiPlanned struct {
 	label      string
 	execCmd    string
 	isWrite    bool
+	isLocal    bool
 	writePath  string
 	writeBody  string
+	saveName   string
+	desc       string
 	appendMode bool
 	denied     string
 }
 
 func actionLabel(act aiAction) string {
+	if act.kind == "save" {
+		name := strings.TrimSpace(act.path)
+		if name == "" {
+			name = "（未指定文件名）"
+		}
+		return "生成本机文件 " + name
+	}
 	if act.kind == "write" {
 		p := strings.TrimSpace(act.path)
 		if p == "" {
@@ -956,6 +1037,19 @@ func actionLabel(act aiAction) string {
 		return cmd
 	}
 	return "未知操作"
+}
+
+// splitActionArg 把「目标 | 用途描述」拆开；没有竖线时只有目标，描述为空。
+func splitActionArg(raw string) (target, desc string) {
+	s := strings.TrimSpace(raw)
+	if i := strings.IndexAny(s, "|｜"); i >= 0 {
+		sepLen := 1
+		if strings.HasPrefix(s[i:], "｜") {
+			sepLen = len("｜")
+		}
+		return strings.TrimSpace(s[:i]), strings.TrimSpace(s[i+sepLen:])
+	}
+	return s, ""
 }
 
 // parseFenceAt 从 raw[j:] 解析一个 Markdown 代码围栏（``` 或 ~~~），返回内容与结束位置。
@@ -1028,17 +1122,18 @@ func parseAIActions(raw string) (string, []aiAction) {
 			}
 			continue
 		}
-		// write：跳过标记后面的空白/换行，紧跟一个代码块
+		// write / save：跳过标记后面的空白/换行，紧跟一个代码块
+		target, desc := splitActionArg(arg)
 		j := pos
 		for j < len(raw) && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\n') {
 			j++
 		}
 		body, blockEnd, ok := parseFenceAt(raw, j)
 		if ok {
-			actions = append(actions, aiAction{kind: "write", path: arg, body: body})
+			actions = append(actions, aiAction{kind: kind, path: target, desc: desc, body: body})
 			pos = blockEnd
 		} else {
-			actions = append(actions, aiAction{kind: "write", path: arg, invalid: "写入标记后面缺少完整的代码块"})
+			actions = append(actions, aiAction{kind: kind, path: target, desc: desc, invalid: "写入标记后面缺少完整的代码块"})
 		}
 	}
 	return cleanMarkerResidue(out.String()), actions
@@ -1222,13 +1317,33 @@ func parseHeredocWrite(cmd string) (path, body string, appendMode, ok bool) {
 }
 
 func prepareAIAction(act aiAction) aiPlanned {
+	if act.kind == "save" {
+		rawName := strings.TrimSpace(act.path)
+		name, nerr := normalizeLocalArtifactName(rawName)
+		label := "生成本机文件 " + name
+		if name == "" {
+			label = "生成本机文件（未指定文件名）"
+		}
+		p := aiPlanned{kind: "edit", label: label, isLocal: true, saveName: name, writeBody: act.body, desc: strings.TrimSpace(act.desc)}
+		if act.invalid != "" {
+			p.kind = "invalid"
+			p.denied = act.invalid
+			return p
+		}
+		if nerr != nil {
+			p.kind = "invalid"
+			p.denied = nerr.Error()
+			return p
+		}
+		return p
+	}
 	if act.kind == "write" {
 		path := strings.TrimSpace(act.path)
 		label := "写入文件 " + path
 		if path == "" {
 			label = "写入文件（未指定路径）"
 		}
-		p := aiPlanned{kind: "edit", label: label, isWrite: true, writePath: path, writeBody: act.body}
+		p := aiPlanned{kind: "edit", label: label, isWrite: true, writePath: path, writeBody: act.body, desc: strings.TrimSpace(act.desc)}
 		if act.invalid != "" {
 			p.kind = "invalid"
 			p.denied = act.invalid

@@ -497,32 +497,64 @@ export function askRunPermission(req: RunRequest & { commands: string[] }): Prom
     h('div', { class: 'cmd-perm-note' },
       '现在还没有执行任何命令，不会改动服务器。点「允许运行」后命令才会逐条写进当前终端并回车执行，输出照常显示在终端里；'
       + '运行中可以点终端右下角的「停止」中断后续命令。'
-      + '超过 30 秒没有选择会自动拒绝，不会执行任何命令。'),
+      + '必须点「允许运行」或「取消」选择；点弹窗外或按 Esc 不会关闭本窗口。'
+      + '切到别的窗口时倒计时会暂停，回来后重新从 30 秒开始；一直不选择会在倒计时结束后自动拒绝。'),
   ]);
 
   return new Promise((resolve) => {
     let done = false;
     let timer = 0;
+    let left = 30;
+    let paused = false;
     const finish = (v: boolean): void => {
       if (done) return;
       done = true;
       if (timer) window.clearInterval(timer);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
       handle.close();
       resolve(v);
     };
-    let left = 30;
     const cancel = h('button', { class: 'btn', onclick: () => finish(false) }, '取消（30s）');
     const tick = (): void => {
-      cancel.textContent = `取消（${left}s）`;
+      cancel.textContent = paused ? '取消（已暂停）' : `取消（${left}s）`;
     };
-    timer = window.setInterval(() => {
-      left -= 1;
-      if (left <= 0) {
-        finish(false);
+    const start = (): void => {
+      if (timer) window.clearInterval(timer);
+      left = 30;
+      paused = false;
+      tick();
+      timer = window.setInterval(() => {
+        if (paused) return;
+        left -= 1;
+        if (left <= 0) {
+          finish(false);
+          return;
+        }
+        tick();
+      }, 1000);
+    };
+    const pause = (): void => {
+      if (done || paused) return;
+      paused = true;
+      tick();
+    };
+    const resume = (): void => {
+      if (done) return;
+      if (document.hidden) {
+        pause();
         return;
       }
-      tick();
-    }, 1000);
+      // 回来时重置为完整 30 秒，不会刚切回来就因剩余秒数太少被自动拒绝
+      start();
+    };
+    const onBlur = (): void => pause();
+    const onFocus = (): void => resume();
+    const onVisibility = (): void => {
+      if (document.hidden) pause();
+      else resume();
+    };
     const ok = h('button', {
       class: `btn ${danger ? 'danger' : 'primary'}`,
       onclick: () => finish(true),
@@ -532,11 +564,28 @@ export function askRunPermission(req: RunRequest & { commands: string[] }): Prom
       body,
       footer: [cancel, ok],
       width: 560,
+      // 授权必须由用户明确点按钮决定：点遮罩、按 Esc、点 ✕ 都不能当成拒绝
+      dismissOnOverlay: false,
+      dismissOnEsc: false,
+      showCloseBtn: false,
       onClose: () => finish(false),
     });
     // Ctrl+Space 面板的遮罩是 z-index 420，权限框必须压在它上面才看得见
     const overlay = handle.el.parentElement;
-    if (overlay) overlay.style.zIndex = '460';
+    if (overlay) {
+      overlay.style.zIndex = '460';
+      // 点到弹窗外时抖一下，提示必须点按钮选择
+      overlay.addEventListener('mousedown', (e) => {
+        if (e.target !== overlay) return;
+        handle.el.classList.remove('modal-shake');
+        void handle.el.offsetWidth;
+        handle.el.classList.add('modal-shake');
+      });
+    }
+    start();
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
   });
 }
 

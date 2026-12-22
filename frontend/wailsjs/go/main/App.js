@@ -42,6 +42,14 @@ export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
 
+export function ChooseImportDir() {
+  return window['go']['main']['App']['ChooseImportDir']();
+}
+
+export function ChooseImportFile() {
+  return window['go']['main']['App']['ChooseImportFile']();
+}
+
 export function ClearSecret(arg1, arg2) {
   return window['go']['main']['App']['ClearSecret'](arg1, arg2);
 }
@@ -112,6 +120,10 @@ export function GetSettings() {
 
 export function HostServices(arg1) {
   return window['go']['main']['App']['HostServices'](arg1);
+}
+
+export function ImportSessions(arg1) {
+  return window['go']['main']['App']['ImportSessions'](arg1);
 }
 
 export function Info() {
@@ -254,6 +266,10 @@ export function RunningForwards(arg1) {
   return window['go']['main']['App']['RunningForwards'](arg1);
 }
 
+export function SaveAIArtifact(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SaveAIArtifact'](arg1, arg2, arg3, arg4);
+}
+
 export function SaveSession(arg1) {
   return window['go']['main']['App']['SaveSession'](arg1);
 }
@@ -264,6 +280,10 @@ export function SaveSettings(arg1) {
 
 export function SaveWindowSize() {
   return window['go']['main']['App']['SaveWindowSize']();
+}
+
+export function ScanImports(arg1) {
+  return window['go']['main']['App']['ScanImports'](arg1);
 }
 
 export function ScanLargeFiles(arg1, arg2, arg3, arg4) {

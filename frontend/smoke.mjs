@@ -201,7 +201,7 @@ const MOCK = `
     padding: 10, confirmClose: false, connectTimeout: 15, keepAlive: 45, disableHighlight: false,
     disableEnglishInput: true, disableLineNumbers: false, disableRestoreTabs: true,
     aiEndpoint: 'https://api.example.com/v1', aiModel: 'gpt-4o-mini', aiModels: 'gpt-4o-mini,deepseek-chat',
-    aiKey: '', aiContextLines: 40 };
+    aiKey: '', aiContextLines: 40, aiFileMode: 'auto' };
   const handlers = {};
   const emit = (name, payload) => (handlers[name] || []).forEach((cb) => cb(payload));
   let n = 0;
@@ -251,12 +251,70 @@ const MOCK = `
     WindowHint: async () => ({ w: 0, h: 0 }), SetWindowSize: async () => {}, SaveWindowSize: async () => {},
     WindowBounds: async () => ({ x: 0, y: 0, w: 1200, h: 800 }), SetWindowBounds: async () => {},
     SaveSession: async (s) => ({ ...s, id: s.id || 'new-' + (++n), hasPassword: !!s.password, hasKeyPass: !!s.keyPass }),
+    ScanImports: async (opts) => {
+      (window.__importScanCalls = window.__importScanCalls || []).push(opts);
+      const manual = (opts && opts.paths) || [];
+      const ishellDb = 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\cc.ishell.pro\\\\ishellpro.db';
+      const xsh = 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\NetSarang\\\\Xshell\\\\Sessions\\\\prod.xsh';
+      const xsh2 = 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\NetSarang\\\\Xshell\\\\Sessions\\\\db.xsh';
+      const candidates = [
+        { key: 'ishellpro-0-' + ishellDb, source: 'ishellpro', sourceLabel: 'iShellPro', sourcePath: ishellDb,
+          name: '生产 Web', host: '10.0.0.11', port: 22, user: 'root', auth: 'password', keyPath: '', status: 'exists',
+          note: 'EmTerm 里已有相同会话（同一用户/主机/端口），跳过' },
+        { key: 'ishellpro-1-' + ishellDb, source: 'ishellpro', sourceLabel: 'iShellPro', sourcePath: ishellDb,
+          name: '玲琅预发布', host: '47.100.1.10', port: 22, user: 'root', auth: 'password', keyPath: '', status: 'new', note: '' },
+        { key: 'ishellpro-2-' + ishellDb, source: 'ishellpro', sourceLabel: 'iShellPro', sourcePath: ishellDb,
+          name: 'Windows 跳板', host: '10.0.0.30', port: 3389, user: 'admin', auth: 'password', keyPath: '', status: 'unsupported',
+          note: '不是 SSH 协议（RDP），未导入' },
+        { key: 'xshell-0-' + xsh, source: 'xshell', sourceLabel: 'Xshell', sourcePath: xsh,
+          name: 'prod', host: '47.100.1.10', port: 22, user: 'root', auth: 'password', keyPath: '', status: 'duplicate',
+          note: '与本次扫描到的另一条会话重复（同一用户/主机/端口），跳过' },
+        { key: 'xshell-1-' + xsh2, source: 'xshell', sourceLabel: 'Xshell', sourcePath: xsh2,
+          name: '数据库', host: '10.0.0.22', port: 2222, user: 'dba', auth: 'key', keyPath: 'C:\\\\Users\\\\me\\\\.ssh\\\\id_ed25519',
+          status: 'new', note: '' },
+      ];
+      const warnings = manual.length ? ['已手动追加：' + manual[0]] : [];
+      for (const p of manual) {
+        const has = candidates.some((c) => c.sourcePath === p);
+        if (!has) {
+          candidates.push({ key: 'manual-0-' + p, source: 'openssh', sourceLabel: 'OpenSSH', sourcePath: p,
+            name: '跳板机', host: '47.100.1.30', port: 22, user: 'ops', auth: 'password', keyPath: '', status: 'new', note: '' });
+        }
+      }
+      return { candidates, scanned: ['iShellPro：' + ishellDb, 'Xshell：' + xsh], warnings };
+    },
+    ChooseImportFile: async () => 'C:\\\\Users\\\\me\\\\.ssh\\\\config',
+    ChooseImportDir: async () => 'C:\\\\Users\\\\me\\\\AppData\\\\Roaming\\\\NetSarang\\\\Xshell\\\\Sessions',
+    ImportSessions: async (items) => {
+      (window.__importCalls = window.__importCalls || []).push(items);
+      let imported = 0;
+      let skipped = 0;
+      const errs = [];
+      for (const it of items) {
+        if (!String(it.host || '').trim()) {
+          errs.push('主机地址不能为空');
+          continue;
+        }
+        const dup = SESSIONS.some((s) => s.kind !== 'desktop' && s.host.toLowerCase() === String(it.host).toLowerCase()
+          && s.port === it.port && (s.user || 'root').toLowerCase() === (it.user || 'root').toLowerCase());
+        if (dup) {
+          skipped++;
+          continue;
+        }
+        SESSIONS.push({ id: 'imp-' + (++n), kind: 'ssh', name: it.name, group: '', host: it.host, port: it.port,
+          user: it.user || 'root', auth: it.auth || 'password', keyPath: it.keyPath || '', color: '#5fd7d7',
+          hasPassword: false, hasKeyPass: false, forwards: [], createdAt: 0, updatedAt: 0 });
+        imported++;
+      }
+      return { imported, skipped, errors: errs };
+    },
     DuplicateSession: async (id) => {
       const src = SESSIONS.find((s) => s.id === id) || SESSIONS[0];
       return { ...src, id: 'dup-' + (++n), name: (src?.name || '会话') + ' 副本' };
     },
     DeleteSession: async () => {}, GetSecret: async () => 'demo-pass', ClearSecret: async () => {},
-    GetSettings: async () => SETTINGS, SaveSettings: async () => {},
+    GetSettings: async () => SETTINGS,
+    SaveSettings: async (s) => { (window.__savedSettings = window.__savedSettings || []).push(s); },
     // AI 回复：一个多命令 shell 块（应拆成逐条可运行）+ 一个 yaml 块（整段填入）
     // + 一个带 shebang/函数的脚本块（不能拆行），外加两条只读执行记录
     AiChat: async (termId, prompt, context, permission, history) => {
@@ -321,8 +379,18 @@ const MOCK = `
           output: 'notAfter=Mar  1 00:00:00 2026 GMT', err: '', denied: '' },
         { cmd: 'systemctl restart nginx', output: '', err: '', denied: 'systemctl 只允许查看状态（重启/停止/启用等请手动执行）' },
       ],
+      artifacts: [
+        { name: '巡检报告.md', path: 'C:\\\\Users\\\\demo\\\\Documents\\\\EmTerm\\\\巡检报告.md',
+          desc: '服务器巡检结果', size: 2048, remote: false },
+        { name: 'nginx.conf', path: '/etc/nginx/nginx.conf',
+          desc: 'nginx 主配置', size: 3120, remote: true },
+      ],
       todos,
       });
+    },
+    SaveAIArtifact: async (termId, remote, path, name) => {
+      (window.__saveArtifactCalls = window.__saveArtifactCalls || []).push({ termId, remote, path, name });
+      return 'C:\\\\Users\\\\demo\\\\Desktop\\\\' + name;
     },
     AiTest: async () => '连接正常',
     AiModels: async () => ['gpt-4o-mini', 'deepseek-chat'],
@@ -805,9 +873,20 @@ await evaluate(`document.querySelector('.ai-pane:not(.dialog-mode) .ai-cfg-toggl
 await sleep(250);
 report.aiConfigModalFields = await evaluate(`document.querySelectorAll('.modal .ai-field-input').length`);
 report.aiDetectBtn = await evaluate(`[...document.querySelectorAll('.modal .btn')].some(b => b.textContent === '自动识别')`);
+report.aiConfigFileMode = await evaluate(`(() => {
+  const f = [...document.querySelectorAll('.modal .ai-field')].find(x => (x.querySelector('.ai-field-label')?.textContent || '').includes('生成文件位置'));
+  const s = f?.querySelector('select');
+  if (!s) return 'none';
+  const opts = [...s.options].map(o => o.value).join(',');
+  s.value = 'remote';
+  s.dispatchEvent(new Event('change', { bubbles: true }));
+  return 'init=auto opts=' + opts + ' picked=' + s.value;
+})()`);
 await shot('ui-11b-ai-config.png');
-await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '取消')?.click()`);
-await sleep(150);
+await evaluate(`[...document.querySelectorAll('.modal-foot .btn')].find(b => b.textContent === '保存')?.click()`);
+await sleep(250);
+report.aiConfigFileModeSaved = await evaluate(`(window.__savedSettings || []).slice(-1)[0]?.aiFileMode || ''`);
+report.aiConfigModalClosed = await evaluate(`document.querySelectorAll('.modal').length`);
 await evaluate(`[...document.querySelectorAll('.tools-tab')].find(b => b.dataset.tab === 'all')?.click()`);
 await sleep(150);
 report.aiVisibleOnOtherTab = await evaluate(`[...document.querySelectorAll('.ai-pane')].filter(e => e.getClientRects().length > 0).length`);
@@ -954,6 +1033,58 @@ await evaluate(`(() => {
   return true;
 })()`);
 await sleep(700);
+// AI 产出文件卡片：左侧图标+文件名+大小/用途，右侧居中的「下载」按钮；点下载弹另存为
+report.aiFileCards = await evaluate(`(() => {
+  const cards = [...document.querySelectorAll('.ai-dialog .ai-file')];
+  return 'n=' + cards.length + ' names=' + cards.map(c => c.querySelector('.ai-file-name')?.textContent || '').join('|');
+})()`);
+report.aiFileCardLayout = await evaluate(`(() => {
+  const cards = [...document.querySelectorAll('.ai-dialog .ai-file')];
+  const out = cards.map(c => {
+    const main = c.querySelector('.ai-file-main'), side = c.querySelector('.ai-file-side');
+    const ico = c.querySelector('.ai-file-ico'), name = c.querySelector('.ai-file-name'), meta = c.querySelector('.ai-file-meta');
+    const btn = c.querySelector('.ai-file-dl');
+    if (!main || !side || !ico || !name || !meta || !btn) return 'missing';
+    const cr = c.getBoundingClientRect(), mr = main.getBoundingClientRect(), sr = side.getBoundingClientRect(), br = btn.getBoundingClientRect();
+    const nr = name.getBoundingClientRect(), metar = meta.getBoundingClientRect(), ir = ico.getBoundingClientRect();
+    const dx = Math.round(Math.abs((br.left + br.width / 2) - (sr.left + sr.width / 2)));
+    const dy = Math.round(Math.abs((br.top + br.height / 2) - (sr.top + sr.height / 2)));
+    return 'icoLeft=' + (ir.left <= nr.left + 1)
+      + ' metaBelow=' + (metar.top >= nr.bottom - 1)
+      + ' dx=' + dx + ' dy=' + dy
+      + ' sideRight=' + (br.left >= mr.right - 1)
+      + ' inCard=' + (br.right <= cr.right + 1 && br.bottom <= cr.bottom + 1 && br.left >= cr.left && br.top >= cr.top);
+  });
+  const m = cards[0]?.querySelector('.ai-file-meta');
+  return out.join(' || ') + ' meta=' + (m?.textContent || '') + ' svg=' + !!cards[0]?.querySelector('.ai-file-ico svg');
+})()`);
+await evaluate(`document.querySelector('.ai-dialog .ai-file .ai-file-dl')?.click()`);
+await sleep(250);
+report.aiFileDownloadLocal = await evaluate(`(() => {
+  const c = (window.__saveArtifactCalls || []).slice(-1)[0];
+  if (!c) return 'none';
+  const toast = [...document.querySelectorAll('.toast.ok .toast-msg')].slice(-1)[0]?.textContent || '';
+  return 'remote=' + c.remote + ' name=' + c.name + ' path=' + c.path + ' term=' + (c.termId ? 1 : 0) + ' toast=' + toast;
+})()`);
+await evaluate(`document.querySelectorAll('.ai-dialog .ai-file .ai-file-dl')[1]?.click()`);
+await sleep(250);
+report.aiFileDownloadRemote = await evaluate(`(() => {
+  const c = (window.__saveArtifactCalls || []).slice(-1)[0];
+  if (!c) return 'none';
+  return 'remote=' + c.remote + ' name=' + c.name + ' path=' + c.path + ' calls=' + window.__saveArtifactCalls.length;
+})()`);
+report.aiFilePersisted = await evaluate(`(() => {
+  let hit = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k.startsWith('emterm.ai.v2.')) continue;
+    try {
+      const c = JSON.parse(localStorage.getItem(k) || '{}');
+      for (const m of (c.messages || [])) if (Array.isArray(m.artifacts) && m.artifacts.length) hit++;
+    } catch { /* ignore */ }
+  }
+  return 'hit=' + hit;
+})()`);
 report.aiCmdRows = await evaluate(`document.querySelectorAll('.ai-dialog .ai-code-line').length`);
 report.aiCmdSendBtns = await evaluate(
   `[...document.querySelectorAll('.ai-dialog .ai-code-line-actions .btn')].filter(b => b.textContent === '运行命令').length`,
@@ -1184,6 +1315,38 @@ report.aiPermFoot = await evaluate(`[...document.querySelectorAll('.overlay .mod
 report.aiPermCountdown = await evaluate(`(() => { const b = [...document.querySelectorAll('.overlay .modal-foot .btn')].find(x => x.textContent.startsWith('取消')); return b ? /取消（\\d+s）/.test(b.textContent) : false; })()`);
 report.aiPermNote = await evaluate(`document.querySelector('.overlay .cmd-perm-note')?.textContent || ''`);
 await shot('ui-11e-ai-permission.png');
+
+// 授权框必须由用户明确点按钮决定：点遮罩、按 Esc、点 ✕ 都不能当成拒绝
+report.aiPermOverlayLock = await evaluate(`(() => {
+  const overlay = document.querySelector('.overlay');
+  const modal = overlay?.querySelector('.modal');
+  const before = document.querySelectorAll('.overlay .cmd-perm').length;
+  overlay?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  return 'before=' + before
+    + ' after=' + document.querySelectorAll('.overlay .cmd-perm').length
+    + ' shake=' + !!modal?.classList.contains('modal-shake')
+    + ' closeBtn=' + !!overlay?.querySelector('.modal-head .btn.icon')
+    + ' note=' + (document.querySelector('.overlay .cmd-perm-note')?.textContent || '').includes('不会关闭');
+})()`);
+await sleep(400);
+report.aiPermEscLock = await evaluate(`(() => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  return 'perm=' + document.querySelectorAll('.overlay .cmd-perm').length
+    + ' dialog=' + document.querySelectorAll('.ai-dialog-overlay').length;
+})()`);
+report.aiPermDialogLock = await evaluate(`(() => {
+  const dlg = document.querySelector('.ai-dialog-overlay');
+  dlg?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  return 'dialog=' + document.querySelectorAll('.ai-dialog-overlay').length;
+})()`);
+// 切到别的窗口时倒计时暂停（按钮显示「已暂停」），回来后自动重置为 30 秒
+await sleep(1100);
+await evaluate(`window.dispatchEvent(new Event('blur'))`);
+report.aiPermPaused = await evaluate(`([...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.textContent || '')`);
+await sleep(1300);
+report.aiPermPausedStill = await evaluate(`([...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.textContent || '')`);
+await evaluate(`window.dispatchEvent(new Event('focus'))`);
+report.aiPermReset = await evaluate(`([...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.textContent || '')`);
 
 // 取消：一条都不执行，AI 弹窗留在原地
 await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.click()`);
@@ -1973,6 +2136,115 @@ report.todoAfterReload = await evaluate(`(() => {
     + ' spinning=' + doing.filter(r => getComputedStyle(r.querySelector('.todo-icon')).animationName !== 'none').length
     + ' states=' + [...f.querySelectorAll('.todo-row.doing .todo-state')].map(x => x.textContent).join('/')
     + ' summary=' + (f.querySelector('.todo-summary')?.textContent || '');
+})()`);
+
+// ---------- 导入会话（iShellPro / Xshell 等其它客户端） ----------
+// 前面的用例可能留着「选择要监控的会话」面板（palette-overlay），先关掉再测导入弹窗
+await evaluate(`(() => {
+  for (let i = 0; i < 4; i++) {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  }
+  for (let i = 0; i < 4; i++) {
+    const b = [...document.querySelectorAll('.overlay .modal-head .btn.icon')].pop();
+    if (!b) break;
+    b.click();
+  }
+  return document.querySelectorAll('.overlay, .palette-overlay').length;
+})()`);
+await sleep(200);
+await evaluate(`document.querySelector('.import-session-btn')?.click()`);
+await sleep(500);
+report.importDialog = await evaluate(`(() => {
+  const m = document.querySelector('.modal');
+  if (!m) return 'none';
+  const rows = [...m.querySelectorAll('.import-row')];
+  return {
+    title: m.querySelector('.modal-title')?.textContent || '',
+    status: m.querySelector('.import-status')?.textContent || '',
+    groups: [...m.querySelectorAll('.import-group')].map(g => g.querySelector('.import-src')?.textContent + '|' + g.querySelectorAll('.import-row').length),
+    rows: rows.length,
+    checked: rows.filter(r => r.querySelector('.import-chk')?.checked).length,
+    disabled: rows.filter(r => r.querySelector('.import-chk')?.disabled).length,
+    badges: [...m.querySelectorAll('.import-badge')].map(b => b.textContent),
+    btn: m.querySelector('.modal-foot .btn.primary')?.textContent || '',
+    btnDisabled: m.querySelector('.modal-foot .btn.primary')?.disabled,
+    tip: (m.querySelector('.import-tip')?.textContent || '').includes('不会修改源客户端'),
+    scanCall: JSON.stringify((window.__importScanCalls || [])[0] || null),
+  };
+})()`);
+report.importBtnPos = await evaluate(`(() => {
+  const b = document.querySelector('.import-session-btn'), n = document.querySelector('.new-session-btn');
+  if (!b || !n) return 'none';
+  const rb = b.getBoundingClientRect(), rn = n.getBoundingClientRect();
+  return 'text=' + b.textContent + ' sameHead=' + (b.parentElement === n.parentElement)
+    + ' beforeNew=' + (rb.right <= rn.left + 1)
+    + ' inView=' + (rb.left >= 0 && rb.right <= innerWidth && rb.top >= 0);
+})()`);
+report.importOverflow = await evaluate(`(() => {
+  const l = document.querySelector('.import-list'), m = document.querySelector('.modal');
+  if (!l || !m) return 'none';
+  const r = m.getBoundingClientRect();
+  return 'modalTop=' + Math.round(r.top) + ' modalBottom=' + Math.round(r.bottom) + ' vh=' + innerHeight
+    + ' listScrolls=' + (l.scrollHeight > l.clientHeight) + ' docOverflowX=' + (document.documentElement.scrollWidth - innerWidth);
+})()`);
+await shot('ui-27a-import-dialog.png');
+
+// 手动输入路径再扫描：路径合并进扫描，结果带警告
+await evaluate(`(() => {
+  const inp = document.querySelector('.import-toolbar .input');
+  inp.value = 'C:\\\\Users\\\\me\\\\.ssh\\\\config';
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+  [...document.querySelectorAll('.import-toolbar .btn')].find(b => b.textContent === '扫描')?.click();
+  return true;
+})()`);
+await sleep(450);
+report.importAfterManual = await evaluate(`(() => {
+  const calls = window.__importScanCalls || [];
+  const last = calls[calls.length - 1] || {};
+  const rows = [...document.querySelectorAll('.import-row')];
+  return {
+    callCount: calls.length,
+    auto: last.auto,
+    paths: last.paths,
+    rows: rows.length,
+    checked: rows.filter(r => r.querySelector('.import-chk')?.checked).length,
+    warnShown: !document.querySelector('.import-warnings')?.classList.contains('hidden'),
+    warnText: document.querySelector('.import-warn-line')?.textContent || '',
+    status: document.querySelector('.import-status')?.textContent || '',
+  };
+})()`);
+
+// 「选择文件…」返回了同一个路径：不应重复追加
+await evaluate(`[...document.querySelectorAll('.import-toolbar .btn')].find(b => b.textContent.includes('选择文件'))?.click()`);
+await sleep(450);
+report.importFilePick = await evaluate(`(() => {
+  const calls = window.__importScanCalls || [];
+  const last = calls[calls.length - 1] || {};
+  return { callCount: calls.length, paths: last.paths, rows: document.querySelectorAll('.import-row').length };
+})()`);
+await shot('ui-27b-import-manual.png');
+
+// 取消勾选第一条可导入项后导入：只导入剩下的，进「未分组」
+await evaluate(`document.querySelector('.import-row.selected .import-chk')?.click()`);
+await sleep(120);
+report.importBtnAfterUncheck = await evaluate(`document.querySelector('.modal-foot .btn.primary')?.textContent || ''`);
+await evaluate(`document.querySelector('.modal-foot .btn.primary')?.click()`);
+await sleep(800);
+report.importResult = await evaluate(`(() => {
+  const calls = window.__importCalls || [];
+  const last = calls[calls.length - 1] || [];
+  return {
+    calls: calls.length,
+    picked: last.map(x => x.name + '@' + x.host + ':' + x.port),
+    modalGone: document.querySelectorAll('.modal').length === 0,
+    toast: document.querySelector('.toast')?.textContent || '',
+    groups: [...document.querySelectorAll('.session-group')].map(e => e.textContent),
+    imported: [...document.querySelectorAll('.session-item')]
+      .filter(e => /10\\.0\\.0\\.22:2222|47\\.100\\.1\\.30:22|47\\.100\\.1\\.10:22/.test(e.querySelector('.session-sub')?.textContent || ''))
+      .map(e => e.querySelector('.session-name')?.textContent + '|' + e.querySelector('.session-sub')?.textContent),
+    color: [...document.querySelectorAll('.session-item')].find(e => (e.querySelector('.session-sub')?.textContent || '') === 'dba@10.0.0.22:2222')?.style.getPropertyValue('--session-color') || '',
+    count: document.querySelectorAll('.session-item').length,
+  };
 })()`);
 
 console.log(JSON.stringify({ report, errors }, null, 2));

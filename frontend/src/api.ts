@@ -49,6 +49,43 @@ export interface SessionInput {
   forwards: ForwardRule[];
 }
 
+/** 从其它 SSH 客户端扫描出来的一条待导入会话 */
+export interface ImportCandidate {
+  key: string;
+  /** ishellpro / xshell / mobaxterm / openssh / securecrt */
+  source: string;
+  sourceLabel: string;
+  sourcePath: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  auth: 'password' | 'key';
+  keyPath: string;
+  /** new 可导入 / exists 已有相同会话 / duplicate 本次扫描内重复 / unsupported 非 SSH 或字段不完整 */
+  status: 'new' | 'exists' | 'duplicate' | 'unsupported' | string;
+  note: string;
+}
+
+export interface ImportScanOptions {
+  /** 自动扫描本机已安装客户端（iShellPro / Xshell / MobaXterm / OpenSSH / SecureCRT） */
+  auto: boolean;
+  /** 额外手动指定的文件或文件夹 */
+  paths: string[];
+}
+
+export interface ImportScanResult {
+  candidates: ImportCandidate[];
+  scanned: string[];
+  warnings: string[];
+}
+
+export interface ImportResult {
+  imported: number;
+  skipped: number;
+  errors: string[];
+}
+
 export interface Settings {
   fontFamily: string;
   fontSize: number;
@@ -75,7 +112,11 @@ export interface Settings {
   aiModels: string;
   aiKey: string;
   aiContextLines: number;
+  /** AI 生成文件位置：auto 智能判断 / local 总是本机 / remote 总是服务器 */
+  aiFileMode: AIFileMode;
 }
+
+export type AIFileMode = 'auto' | 'local' | 'remote';
 
 /** AI 请求执行过的一条命令及结果；denied 非空表示没有执行。 */
 export interface AIExec {
@@ -110,11 +151,21 @@ export interface AIHistoryTurn {
   content: string;
 }
 
-/** AI 的最终回答 + 它实际执行/查看过的操作 + 归纳的 Todo。 */
+/** AI 生成或写入的一个文件；remote=true 表示在服务器上，false 表示已保存到本机（文档\EmTerm）。 */
+export interface AIArtifact {
+  name: string;
+  path: string;
+  desc: string;
+  size: number;
+  remote: boolean;
+}
+
+/** AI 的最终回答 + 它实际执行/查看过的操作 + 归纳的 Todo + 生成的文件卡片。 */
 export interface AIReply {
   content: string;
   execs: AIExec[];
   todos?: AITodo[];
+  artifacts?: AIArtifact[];
 }
 
 export interface FileEntry {
@@ -616,6 +667,13 @@ export const api = {
   clearSecret: (id: string, field: 'password' | 'keyPass' | 'vncPass') =>
     app().ClearSecret(id, field) as Promise<void>,
 
+  /** 只读扫描其它客户端的会话（自动扫描 / 手动指定路径） */
+  scanImports: (opts: ImportScanOptions) => app().ScanImports(opts) as Promise<ImportScanResult>,
+  chooseImportFile: () => app().ChooseImportFile() as Promise<string>,
+  chooseImportDir: () => app().ChooseImportDir() as Promise<string>,
+  /** 把选中的候选会话保存到 EmTerm（默认未分组，后端会再做一次校验与去重） */
+  importSessions: (items: ImportCandidate[]) => app().ImportSessions(items) as Promise<ImportResult>,
+
   getSettings: () => app().GetSettings() as Promise<Settings>,
   saveSettings: (s: Settings) => app().SaveSettings(s) as Promise<void>,
 
@@ -718,6 +776,9 @@ export const api = {
   aiConfirm: (id: string, allow: boolean) => app().AiConfirm(id, allow) as Promise<void>,
   aiTest: () => app().AiTest() as Promise<string>,
   aiModels: (endpoint: string, key: string) => app().AiModels(endpoint, key) as Promise<string[]>,
+  /** 文件卡片点下载：弹系统「另存为」，本机文件复制 / 服务器文件 SFTP 下载；返回目标路径，取消返回空串 */
+  saveArtifact: (termId: string, remote: boolean, path: string, name: string) =>
+    app().SaveAIArtifact(termId, remote, path, name) as Promise<string>,
 };
 
 declare global {

@@ -1,5 +1,25 @@
 export namespace main {
 	
+	export class AIArtifact {
+	    name: string;
+	    path: string;
+	    desc: string;
+	    size: number;
+	    remote: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AIArtifact(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.desc = source["desc"];
+	        this.size = source["size"];
+	        this.remote = source["remote"];
+	    }
+	}
 	export class AIExec {
 	    cmd: string;
 	    output: string;
@@ -52,6 +72,7 @@ export namespace main {
 	    content: string;
 	    execs: AIExec[];
 	    todos: AITodo[];
+	    artifacts?: AIArtifact[];
 	
 	    static createFrom(source: any = {}) {
 	        return new AIReply(source);
@@ -62,6 +83,7 @@ export namespace main {
 	        this.content = source["content"];
 	        this.execs = this.convertValues(source["execs"], AIExec);
 	        this.todos = this.convertValues(source["todos"], AITodo);
+	        this.artifacts = this.convertValues(source["artifacts"], AIArtifact);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -275,6 +297,104 @@ export namespace main {
 	        this.rules = this.convertValues(source["rules"], IptRule);
 	        this.nft = source["nft"];
 	        this.message = source["message"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImportCandidate {
+	    key: string;
+	    source: string;
+	    sourceLabel: string;
+	    sourcePath: string;
+	    name: string;
+	    host: string;
+	    port: number;
+	    user: string;
+	    auth: string;
+	    keyPath: string;
+	    status: string;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.source = source["source"];
+	        this.sourceLabel = source["sourceLabel"];
+	        this.sourcePath = source["sourcePath"];
+	        this.name = source["name"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.user = source["user"];
+	        this.auth = source["auth"];
+	        this.keyPath = source["keyPath"];
+	        this.status = source["status"];
+	        this.note = source["note"];
+	    }
+	}
+	export class ImportResult {
+	    imported: number;
+	    skipped: number;
+	    errors: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.imported = source["imported"];
+	        this.skipped = source["skipped"];
+	        this.errors = source["errors"];
+	    }
+	}
+	export class ImportScanOptions {
+	    auto: boolean;
+	    paths: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportScanOptions(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.auto = source["auto"];
+	        this.paths = source["paths"];
+	    }
+	}
+	export class ImportScanResult {
+	    candidates: ImportCandidate[];
+	    scanned: string[];
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportScanResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.candidates = this.convertValues(source["candidates"], ImportCandidate);
+	        this.scanned = source["scanned"];
+	        this.warnings = source["warnings"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -1231,6 +1351,7 @@ export namespace store {
 	    aiModels: string;
 	    aiKey: string;
 	    aiContextLines: number;
+	    aiFileMode: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -1264,6 +1385,7 @@ export namespace store {
 	        this.aiModels = source["aiModels"];
 	        this.aiKey = source["aiKey"];
 	        this.aiContextLines = source["aiContextLines"];
+	        this.aiFileMode = source["aiFileMode"];
 	    }
 	}
 
