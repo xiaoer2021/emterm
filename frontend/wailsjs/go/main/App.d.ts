@@ -106,6 +106,8 @@ export function NginxInfo(arg1:string):Promise<main.NginxInfo>;
 
 export function NginxSaveConfig(arg1:string,arg2:string,arg3:string):Promise<main.NginxSaveResult>;
 
+export function OpenAIArtifact(arg1:string):Promise<void>;
+
 export function OpenConfigDir():Promise<void>;
 
 export function OpenDesktop(arg1:string):Promise<main.DesktopInfo>;

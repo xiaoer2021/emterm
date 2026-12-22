@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1197,9 +1198,9 @@ func TestParseAIActionsSaveMarker(t *testing.T) {
 func TestNormalizeLocalArtifactName(t *testing.T) {
 	// 合法的纯文件名会去掉首尾空白、引号和尾随点/空格
 	cases := map[string]string{
-		"report.md":           "report.md",
+		"report.md":         "report.md",
 		`  "报告 2026.csv"  `: "报告 2026.csv",
-		"a.txt. ":             "a.txt",
+		"a.txt. ":           "a.txt",
 		"中文名（终版）.xlsx":      "中文名（终版）.xlsx",
 	}
 	for in, want := range cases {
@@ -1251,6 +1252,42 @@ func TestSaveLocalArtifactAndRename(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(art.Path); string(data) != "hello 世界\n" {
 		t.Fatalf("原文件被覆盖了: %q", string(data))
+	}
+}
+
+// 本机文件卡片点「打开」：校验路径后交给系统默认程序，文件不存在或传了文件夹要明确报错。
+func TestOpenAIArtifactLocal(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "巡检报告.md")
+	if err := os.WriteFile(file, []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var opened []string
+	openLocalFileHook = func(p string) error {
+		opened = append(opened, p)
+		return nil
+	}
+	defer func() { openLocalFileHook = nil }()
+
+	app := &App{}
+	if err := app.OpenAIArtifact(file); err != nil {
+		t.Fatalf("OpenAIArtifact: %v", err)
+	}
+	if len(opened) != 1 || opened[0] != file {
+		t.Fatalf("应该用默认程序打开本机文件，opened=%v", opened)
+	}
+	if err := app.OpenAIArtifact("   "); err == nil {
+		t.Fatal("空路径应该报错")
+	}
+	if err := app.OpenAIArtifact(filepath.Join(dir, "missing.md")); err == nil {
+		t.Fatal("不存在的文件应该报错")
+	}
+	if err := app.OpenAIArtifact(dir); err == nil {
+		t.Fatal("文件夹不能当文件打开")
+	}
+	openLocalFileHook = func(string) error { return fmt.Errorf("系统没有可用的默认程序来打开该文件") }
+	if err := app.OpenAIArtifact(file); err == nil || !strings.Contains(err.Error(), "默认程序") {
+		t.Fatalf("默认程序打开失败应返回原因: %v", err)
 	}
 }
 

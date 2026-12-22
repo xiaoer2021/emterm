@@ -776,7 +776,9 @@ export const api = {
   aiConfirm: (id: string, allow: boolean) => app().AiConfirm(id, allow) as Promise<void>,
   aiTest: () => app().AiTest() as Promise<string>,
   aiModels: (endpoint: string, key: string) => app().AiModels(endpoint, key) as Promise<string[]>,
-  /** 文件卡片点下载：弹系统「另存为」，本机文件复制 / 服务器文件 SFTP 下载；返回目标路径，取消返回空串 */
+  /** 本机文件卡片点打开：用系统默认程序打开文件 */
+  openArtifact: (path: string) => app().OpenAIArtifact(path) as Promise<void>,
+  /** 文件卡片点下载：弹系统「另存为」，本机文件复制 / 服务器文件 SFTP 下载；返回目标路径，取消返回空串；保存后自动打开所在文件夹 */
   saveArtifact: (termId: string, remote: boolean, path: string, name: string) =>
     app().SaveAIArtifact(termId, remote, path, name) as Promise<string>,
 };

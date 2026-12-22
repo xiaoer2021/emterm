@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows/registry"
@@ -197,7 +200,78 @@ func remoteArtifactName(p string) string {
 	return s
 }
 
-/* ---------------- 文件卡片上的「下载」= 系统另存为 ---------------- */
+/* ---------------- 文件卡片上的「打开」与「下载」 ---------------- */
+
+var (
+	aiShell32           = syscall.NewLazyDLL("shell32.dll")
+	aiShellExecuteW     = aiShell32.NewProc("ShellExecuteW")
+	openLocalFileHook   func(string) error
+	revealLocalFileHook func(string) error
+)
+
+// openLocalFile 用 Windows 默认关联程序打开本机文件（相当于在资源管理器里双击）。
+func openLocalFile(path string) error {
+	if openLocalFileHook != nil {
+		return openLocalFileHook(path)
+	}
+	verb, err := syscall.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	file, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	ret, _, _ := aiShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verb)),
+		uintptr(unsafe.Pointer(file)),
+		0,
+		0,
+		uintptr(1), // SW_SHOWNORMAL
+	)
+	if ret <= 32 {
+		return fmt.Errorf("系统没有可用的默认程序来打开该文件（错误码 %d）：%s", ret, path)
+	}
+	return nil
+}
+
+// revealLocalFile 打开资源管理器并选中指定文件；打不开时退回只打开所在文件夹。
+func revealLocalFile(path string) {
+	if revealLocalFileHook != nil {
+		_ = revealLocalFileHook(path)
+		return
+	}
+	abs, err := filepath.Abs(path)
+	if err == nil {
+		path = abs
+	}
+	path = filepath.Clean(path)
+	if err := exec.Command("explorer.exe", "/select,"+path).Start(); err == nil {
+		return
+	}
+	_ = exec.Command("explorer.exe", filepath.Dir(path)).Start()
+}
+
+// OpenAIArtifact 直接打开本机文件（系统默认程序）；本机产出的文件本来就在这台电脑上，
+// 不需要再「下载」一份。文件不存在时给出明确错误。
+func (a *App) OpenAIArtifact(path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return errors.New("文件路径为空，无法打开")
+	}
+	p = filepath.Clean(p)
+	fi, err := os.Stat(p)
+	if err != nil {
+		return sshx.ExplainLocal(err, p)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("目标是文件夹，无法作为文件打开：%s", p)
+	}
+	return openLocalFile(p)
+}
+
+/* ---------------- 服务器文件卡片上的「下载」= 系统另存为 ---------------- */
 
 // SaveAIArtifact 弹出系统「另存为」对话框，由用户选择把文件卡片上的文件存到本机哪里：
 // 本机文件（文档\EmTerm 里）复制过去；服务器文件通过 SFTP 下载过去。取消时返回空字符串。
@@ -247,11 +321,13 @@ func (a *App) SaveAIArtifact(termID string, remote bool, path, name string) (str
 		if err := a.downloadArtifactRemote(termID, remotePath, dest); err != nil {
 			return "", err
 		}
+		revealLocalFile(dest)
 		return dest, nil
 	}
 	if err := copyLocalArtifact(remotePath, dest); err != nil {
 		return "", err
 	}
+	revealLocalFile(dest)
 	return dest, nil
 }
 

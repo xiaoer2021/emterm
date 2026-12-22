@@ -388,6 +388,9 @@ const MOCK = `
       todos,
       });
     },
+    OpenAIArtifact: async (path) => {
+      (window.__openArtifactCalls = window.__openArtifactCalls || []).push(path);
+    },
     SaveAIArtifact: async (termId, remote, path, name) => {
       (window.__saveArtifactCalls = window.__saveArtifactCalls || []).push({ termId, remote, path, name });
       return 'C:\\\\Users\\\\demo\\\\Desktop\\\\' + name;
@@ -1033,17 +1036,18 @@ await evaluate(`(() => {
   return true;
 })()`);
 await sleep(700);
-// AI 产出文件卡片：左侧图标+文件名+大小/用途，右侧居中的「下载」按钮；点下载弹另存为
+// AI 产出文件卡片：左侧图标+文件名+大小/用途，右侧居中的按钮：本机文件「打开」、服务器文件「下载」
 report.aiFileCards = await evaluate(`(() => {
   const cards = [...document.querySelectorAll('.ai-dialog .ai-file')];
-  return 'n=' + cards.length + ' names=' + cards.map(c => c.querySelector('.ai-file-name')?.textContent || '').join('|');
+  return 'n=' + cards.length + ' names=' + cards.map(c => c.querySelector('.ai-file-name')?.textContent || '').join('|')
+    + ' btns=' + cards.map(c => (c.querySelector('.ai-file-btn')?.textContent || '') + ':' + (c.querySelector('.ai-file-btn')?.className || '')).join('|');
 })()`);
 report.aiFileCardLayout = await evaluate(`(() => {
   const cards = [...document.querySelectorAll('.ai-dialog .ai-file')];
   const out = cards.map(c => {
     const main = c.querySelector('.ai-file-main'), side = c.querySelector('.ai-file-side');
     const ico = c.querySelector('.ai-file-ico'), name = c.querySelector('.ai-file-name'), meta = c.querySelector('.ai-file-meta');
-    const btn = c.querySelector('.ai-file-dl');
+    const btn = c.querySelector('.ai-file-btn');
     if (!main || !side || !ico || !name || !meta || !btn) return 'missing';
     const cr = c.getBoundingClientRect(), mr = main.getBoundingClientRect(), sr = side.getBoundingClientRect(), br = btn.getBoundingClientRect();
     const nr = name.getBoundingClientRect(), metar = meta.getBoundingClientRect(), ir = ico.getBoundingClientRect();
@@ -1058,20 +1062,23 @@ report.aiFileCardLayout = await evaluate(`(() => {
   const m = cards[0]?.querySelector('.ai-file-meta');
   return out.join(' || ') + ' meta=' + (m?.textContent || '') + ' svg=' + !!cards[0]?.querySelector('.ai-file-ico svg');
 })()`);
-await evaluate(`document.querySelector('.ai-dialog .ai-file .ai-file-dl')?.click()`);
+// 本机文件点「打开」：直接调用 OpenAIArtifact，不再走另存为 / 下载
+await evaluate(`document.querySelector('.ai-dialog .ai-file .ai-file-open')?.click()`);
 await sleep(250);
-report.aiFileDownloadLocal = await evaluate(`(() => {
-  const c = (window.__saveArtifactCalls || []).slice(-1)[0];
-  if (!c) return 'none';
-  const toast = [...document.querySelectorAll('.toast.ok .toast-msg')].slice(-1)[0]?.textContent || '';
-  return 'remote=' + c.remote + ' name=' + c.name + ' path=' + c.path + ' term=' + (c.termId ? 1 : 0) + ' toast=' + toast;
+report.aiFileOpenLocal = await evaluate(`(() => {
+  const p = (window.__openArtifactCalls || []).slice(-1)[0] || '';
+  const saved = (window.__saveArtifactCalls || []).length;
+  return 'opened=' + p + ' saveCalls=' + saved;
 })()`);
-await evaluate(`document.querySelectorAll('.ai-dialog .ai-file .ai-file-dl')[1]?.click()`);
+// 服务器文件点「下载」：走另存为，保存后自动打开所在文件夹（由后端完成）
+await evaluate(`document.querySelector('.ai-dialog .ai-file .ai-file-dl')?.click()`);
 await sleep(250);
 report.aiFileDownloadRemote = await evaluate(`(() => {
   const c = (window.__saveArtifactCalls || []).slice(-1)[0];
   if (!c) return 'none';
-  return 'remote=' + c.remote + ' name=' + c.name + ' path=' + c.path + ' calls=' + window.__saveArtifactCalls.length;
+  const toast = [...document.querySelectorAll('.toast.ok .toast-msg')].slice(-1)[0]?.textContent || '';
+  return 'remote=' + c.remote + ' name=' + c.name + ' path=' + c.path + ' calls=' + window.__saveArtifactCalls.length
+    + ' opened=' + (window.__openArtifactCalls || []).length + ' toast=' + toast;
 })()`);
 report.aiFilePersisted = await evaluate(`(() => {
   let hit = 0;

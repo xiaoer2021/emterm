@@ -367,16 +367,28 @@ const FILE_ICON_SVG =
   + '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>'
   + '<path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>';
 
-/** 渲染 AI 产出文件卡片：左侧图标 + 文件名，下方大小与用途，右侧居中的「下载」按钮。 */
+/** 渲染 AI 产出文件卡片：左侧图标 + 文件名，下方大小与用途，右侧居中的按钮。
+ * 本机文件本来就在这台电脑上，按钮是「打开」（默认程序直接打开）；服务器文件是「下载」（另存为）。 */
 function renderArtifacts(
   artifacts: AIArtifact[],
+  onOpen: (a: AIArtifact, btn: HTMLButtonElement) => void,
   onSave: (a: AIArtifact, btn: HTMLButtonElement) => void,
 ): HTMLElement {
   const cards = artifacts.map((a) => {
     const btn = h(
       'button',
-      { class: 'ai-file-dl', title: '另存为…（自己选择保存位置）', onclick: () => onSave(a, btn) },
-      '下载',
+      a.remote
+        ? {
+            class: 'ai-file-btn ai-file-dl',
+            title: '下载到本机（另存为，完成后打开所在文件夹）',
+            onclick: () => onSave(a, btn),
+          }
+        : {
+            class: 'ai-file-btn ai-file-open',
+            title: `用默认程序打开：${a.path || a.name}`,
+            onclick: () => onOpen(a, btn),
+          },
+      a.remote ? '下载' : '打开',
     ) as HTMLButtonElement;
     const meta: HTMLElement[] = [h('span', { class: 'ai-file-size' }, fmtSize(a.size))];
     if (a.desc) meta.push(h('span', { class: 'ai-file-desc', title: a.desc }, a.desc));
@@ -1133,7 +1145,11 @@ export class AIPanel {
       const bubble = h('div', { class: `ai-bubble ${msg.role}` }, [content]);
       const children: HTMLElement[] = [bubble];
       if (msg.role === 'ai' && msg.artifacts?.length && !msg.text.startsWith('调用失败：')) {
-        children.push(renderArtifacts(msg.artifacts, (a, btn) => void this.saveArtifact(a, btn)));
+        children.push(renderArtifacts(
+          msg.artifacts,
+          (a, btn) => void this.openArtifact(a, btn),
+          (a, btn) => void this.saveArtifact(a, btn),
+        ));
       }
       if (msg.role === 'ai' && msg.execs?.length && !msg.text.startsWith('调用失败：')) {
         children.push(renderExecs(msg.execs));
@@ -1189,7 +1205,20 @@ export class AIPanel {
     }
   }
 
-  /** 文件卡片上的「下载」：弹系统另存为，让用户自己选位置；取消不提示，失败提示原因。 */
+  /** 本机文件卡片上的「打开」：用系统默认程序直接打开文件，不再另存一份。 */
+  private async openArtifact(a: AIArtifact, btn: HTMLButtonElement): Promise<void> {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await api.openArtifact(a.path);
+    } catch (e) {
+      this.opts.toast(`打开失败：${String(e)}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  /** 文件卡片上的「下载」：弹系统另存为，让用户自己选位置；保存完成后后端自动打开所在文件夹。 */
   private async saveArtifact(a: AIArtifact, btn: HTMLButtonElement): Promise<void> {
     if (btn.disabled) return;
     btn.disabled = true;
@@ -1197,7 +1226,7 @@ export class AIPanel {
       const dest = await api.saveArtifact(this.opts.termId, a.remote, a.path, a.name);
       if (dest) this.opts.toast(`已另存为：${dest}`, 'ok');
     } catch (e) {
-      this.opts.toast(`下载失败：${String(e)}`, 'error');
+      this.opts.toast(`${a.remote ? '下载' : '另存'}失败：${String(e)}`, 'error');
     } finally {
       btn.disabled = false;
     }
@@ -1360,7 +1389,7 @@ function configFields(current: Settings): {
     ])),
     row('AI 生成文件位置', fileMode),
     h('div', { class: 'ai-config-hint' }, 'Key 存在本机加密配置里；地址支持省略 /v1/chat/completions。'),
-    h('div', { class: 'ai-config-hint' }, '本机文件默认保存到「文档\\EmTerm」，每个产出都会在对话里显示文件卡片，点「下载」可另存到别处；需要服务器生效的脚本仍按 AI 判断写到服务器。'),
+    h('div', { class: 'ai-config-hint' }, '本机文件默认保存到「文档\\EmTerm」，每个产出都会在对话里显示文件卡片，本机文件点「打开」用默认程序直接打开；服务器文件点「下载」另存到本机后会自动打开所在文件夹。'),
     status,
   ]);
 

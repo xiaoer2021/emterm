@@ -206,6 +206,10 @@ export function NginxSaveConfig(arg1, arg2, arg3) {
   return window['go']['main']['App']['NginxSaveConfig'](arg1, arg2, arg3);
 }
 
+export function OpenAIArtifact(arg1) {
+  return window['go']['main']['App']['OpenAIArtifact'](arg1);
+}
+
 export function OpenConfigDir() {
   return window['go']['main']['App']['OpenConfigDir']();
 }
