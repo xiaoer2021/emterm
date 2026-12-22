@@ -1026,6 +1026,9 @@ func TestAiChatAutoContinueIsBounded(t *testing.T) {
 		"先继续检查一下。",
 		"还是先继续检查一下。",
 		"我先说明一下下一步。",
+		"我再说明一下最后一步。",
+		"再补充一下最后一步。",
+		"最后确认一下下一步。",
 	}, &seen, nil)
 	st := aiTestStore(t, srv.URL+"/v1")
 
@@ -1035,11 +1038,80 @@ func TestAiChatAutoContinueIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
-	if len(seen) != 4 {
+	if len(seen) != 7 {
 		t.Fatalf("继续次数应封顶，实际请求 %d 次", len(seen))
 	}
-	if !strings.Contains(reply.Content, "我先说明一下下一步") {
+	if !strings.Contains(reply.Content, "最后确认一下下一步") {
 		t.Fatalf("达到上限后应返回最后一次回复: %q", reply.Content)
+	}
+}
+
+// 模型请求操作时没带文字，后端不能把「（继续执行）」写回上下文；
+// 模型照抄占位文字时也不能把它当最终回答返回，而应继续催它给出真实操作。
+func TestAiChatContinuePlaceholderIsNotFedBack(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"[[todo: doing| 检查环境]]\n[[exec: cat /etc/os-release]]",
+		"（继续执行）",
+		"[[exec: uname -r]]",
+		"已确认系统信息。\n[[todo: done| 检查环境]]",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "ok", nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "检查环境", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != 2 || !strings.Contains(ran[1], "uname -r") {
+		t.Fatalf("自动继续后应执行后续命令: %v", ran)
+	}
+	if !strings.Contains(reply.Content, "已确认系统信息") || strings.Contains(reply.Content, "继续执行") {
+		t.Fatalf("最终回答不应是占位文字: %q", reply.Content)
+	}
+	if len(seen) < 2 {
+		t.Fatalf("请求次数不足: %d", len(seen))
+	}
+	for _, m := range seen[1].Messages {
+		if m.Role == "assistant" && strings.Contains(m.Content, "继续执行") {
+			t.Fatalf("不应把占位文字写回模型上下文: %+v", seen[1].Messages)
+		}
+	}
+}
+
+// 模型连续只回占位文字、不产出操作时，自动继续有上限，并且给用户明确原因而不是只显示「（继续执行）」。
+func TestAiChatTrivialPlaceholderPausesWithReason(t *testing.T) {
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, []string{
+		"[[todo: pending| 检查环境]]\n[[exec: cat /etc/os-release]]",
+		"（继续执行）",
+		"（继续执行）",
+		"（继续执行）",
+		"（继续执行）",
+		"（继续执行）",
+		"（继续执行）",
+	}, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	run := func(cmd string, d time.Duration) (string, error) { return "Linux", nil }
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "检查环境", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(seen) != 7 {
+		t.Fatalf("自动继续应封顶，实际请求 %d 次", len(seen))
+	}
+	if strings.Contains(reply.Content, "继续执行") || !strings.Contains(reply.Content, "自动继续已暂停") {
+		t.Fatalf("应给出明确的暂停原因: %q", reply.Content)
+	}
+	if len(reply.Todos) != 1 || reply.Todos[0].Status != "pending" {
+		t.Fatalf("未完成的步骤应保持 pending: %+v", reply.Todos)
 	}
 }
 

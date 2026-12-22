@@ -402,25 +402,45 @@ const (
 	// 安装软件、拉镜像等命令可能要几分钟，别再 25 秒就掐断
 	aiExecTimeout = 300 * time.Second
 	// 模型只回计划/进度就停下等用户时，自动催它继续的次数上限（避免死循环）
-	aiMaxContinueNudges = 2
+	aiMaxContinueNudges = 5
 )
 
 // aiContinuePrompt 用于模型只回计划/进度就停下的场景：催它直接继续，而不是等用户回复。
-const aiContinuePrompt = "你刚才停在计划或进度说明上，但任务清单里还有未完成的步骤。请现在直接继续执行：需要查看或操作就输出 [[exec: ...]] / [[write: ...]] 标记（风险操作后端会自动弹授权框），完成后更新 Todo 并给出最终结论。不要为了确认是否继续而等待用户回复；只有确实缺少只能由用户提供的信息时，才用一句明确的问题结束。"
+const aiContinuePrompt = "你刚才停在计划或进度说明上，但任务清单里还有未完成的步骤。请现在直接继续执行：需要查看或操作就输出 [[exec: ...]] / [[write: ...]] 标记（风险操作后端会自动弹授权框），完成后更新 Todo 并给出最终结论。不要为了确认是否继续而等待用户回复；只有确实缺少只能由用户提供的信息时，才用一句明确的问题结束。不要只回复「继续执行」这类占位文字而没有实际操作或结论。"
+
+// aiContinueStrongPrompt 在模型连续几轮没给出操作（或只回占位文字）时用，要求它要么直接操作要么说明卡点。
+const aiContinueStrongPrompt = "你上一条回复只是占位文字，或者没有给出任何操作，任务还没有完成。请不要只回复「继续执行」「好的」「准备继续」这类空话：需要查看或操作就立即输出 [[exec: ...]] / [[write: ...]] 标记（风险操作后端会自动弹授权框）；如果确实无法继续，请明确说明具体缺少什么信息、卡在哪一步，并停止自动继续。"
+
+// aiHasOpenTodo 任务清单里是否还有未完成的步骤。
+func aiHasOpenTodo(todos []AITodo) bool {
+	for _, t := range todos {
+		if t.Status == "doing" || t.Status == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+// aiIsTrivialReply 判断回复是不是空白/占位文字（例如模型把「（继续执行）」原样吐回来）。
+func aiIsTrivialReply(content string) bool {
+	s := strings.TrimSpace(content)
+	if s == "" {
+		return true
+	}
+	s = strings.Trim(s, "（）()【】[]<>「」『』。.!！… \t\r\n")
+	switch strings.ToLower(s) {
+	case "继续执行", "准备继续执行", "继续", "继续处理", "开始执行", "下一步", "好的", "好", "ok", "okay":
+		return true
+	}
+	return false
+}
 
 // aiShouldAutoContinue 判断模型只回了计划/进度、没请求操作时，是否应该自动催它继续。
 func aiShouldAutoContinue(content string, todos []AITodo, canExec bool) bool {
 	if !canExec {
 		return false
 	}
-	open := false
-	for _, t := range todos {
-		if t.Status == "doing" || t.Status == "pending" {
-			open = true
-			break
-		}
-	}
-	if !open {
+	if !aiHasOpenTodo(todos) {
 		return false
 	}
 	return !aiWaitingForUser(content)
@@ -539,12 +559,16 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 				if ctx.Err() != nil {
 					return stopped()
 				}
-				said := strings.TrimSpace(clean)
-				if said == "" {
-					said = "（准备继续执行）"
+				trivial := aiIsTrivialReply(clean)
+				if !trivial {
+					msgs = append(msgs, aiMessage{Role: "assistant", Content: strings.TrimSpace(clean)})
 				}
-				msgs = append(msgs, aiMessage{Role: "assistant", Content: said})
-				msgs = append(msgs, aiMessage{Role: "user", Content: aiContinuePrompt})
+				// 模型只回占位文字时不要把占位文字写回上下文（否则它会继续照抄）；直接催它给真实操作。
+				nudgePrompt := aiContinuePrompt
+				if trivial || nudge > 0 {
+					nudgePrompt = aiContinueStrongPrompt
+				}
+				msgs = append(msgs, aiMessage{Role: "user", Content: nudgePrompt})
 				next, nerr := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
 				if nerr != nil {
 					if ctx.Err() != nil {
@@ -567,8 +591,17 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 				}
 			}
 			if len(actions) == 0 {
-				if strings.TrimSpace(clean) == "" && len(todos) > 0 {
-					clean = "已更新任务清单。"
+				if aiIsTrivialReply(clean) {
+					switch {
+					case canExec && aiHasOpenTodo(todos):
+						clean = "AI 连续几次只回复了占位文字，没有给出下一步操作，自动继续已暂停。任务清单里还有未完成的步骤，请再发一条消息让它继续或重试。"
+					case strings.TrimSpace(clean) == "" && len(todos) > 0:
+						clean = "已更新任务清单。"
+					case canExec:
+						clean = "AI 没有给出明确结论，请再发一条消息重试。"
+					default:
+						clean = "AI 没有返回可执行的步骤或结论，请再试一次。"
+					}
 				}
 				return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
 			}
@@ -576,7 +609,17 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 
 		assistantContent := clean
 		if strings.TrimSpace(assistantContent) == "" {
-			assistantContent = "（继续执行）"
+			labels := make([]string, 0, aiMaxActionsPerRound)
+			for _, act := range actions {
+				if len(labels) >= aiMaxActionsPerRound {
+					break
+				}
+				labels = append(labels, actionLabel(act))
+			}
+			assistantContent = "接下来执行这些操作，等待真实结果：" + strings.Join(labels, "；")
+			if r := []rune(assistantContent); len(r) > 400 {
+				assistantContent = string(r[:400]) + "…"
+			}
 		}
 		msgs = append(msgs, aiMessage{Role: "assistant", Content: assistantContent})
 
@@ -722,6 +765,16 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 	clean, _ := parseAIActions(reply)
 	if strings.TrimSpace(clean) == "" && len(todos) > 0 {
 		clean = "已更新任务清单。"
+	}
+	if aiIsTrivialReply(clean) {
+		switch {
+		case aiHasOpenTodo(todos):
+			clean = "AI 没有给出最终结论，自动继续已暂停。任务清单里还有未完成的步骤，请再发一条消息让它继续或重试。"
+		case canExec:
+			clean = "AI 没有给出明确结论，请再发一条消息重试。"
+		default:
+			clean = "AI 没有返回有效内容，请再试一次。"
+		}
 	}
 	return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs)}, nil
 }

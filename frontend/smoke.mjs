@@ -1288,6 +1288,34 @@ await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find
 await sleep(350);
 report.aiConfirmDenied = await evaluate(`(window.__aiConfirmCalls || []).join(',')`);
 
+// 只读查看命令（防火墙规则、/etc/passwd、awk 比较符）不能误报成改防火墙/改密码/写文件
+await evaluate(
+  `window.__emit('ai:confirm', { id: 'c3', termId: '${confirmTerm}', title: '查看防火墙和用户',`
+  + ` summary: '', cmds: ['firewall-cmd --list-all', 'iptables -nvL', "awk 'NR>1 && NF>=4 {print $4}' /etc/passwd", 'grep root /etc/passwd'] })`,
+);
+await sleep(350);
+report.aiConfirmReadOnlyTitle = await evaluate(`document.querySelector('.overlay .modal-title')?.textContent || ''`);
+report.aiConfirmReadOnlyRisks = await evaluate(
+  `[...document.querySelectorAll('.overlay .cmd-perm-risk')].map(e => (e.className.split(' ').pop() || '') + ':' + e.textContent).join(' | ')`,
+);
+report.aiConfirmReadOnlyNote = await evaluate(
+  `(document.querySelector('.overlay .cmd-perm-note')?.textContent || '').includes('不会改动服务器')`,
+);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.click()`);
+await sleep(250);
+
+// 真正改防火墙/改密码/改文件仍要显示对应警告
+await evaluate(
+  `window.__emit('ai:confirm', { id: 'c4', termId: '${confirmTerm}', title: '修改配置',`
+  + ` summary: '', cmds: ['firewall-cmd --add-port=8080/tcp --permanent', 'passwd root', "sed -i 's/a/b/' /etc/nginx/nginx.conf"] })`,
+);
+await sleep(350);
+report.aiConfirmRealRisks = await evaluate(
+  `[...document.querySelectorAll('.overlay .cmd-perm-risk')].map(e => (e.className.split(' ').pop() || '') + ':' + e.textContent).join(' | ')`,
+);
+await evaluate(`[...document.querySelectorAll('.overlay .modal-foot .btn')].find(b => b.textContent.startsWith('取消'))?.click()`);
+await sleep(250);
+
 // 思考中的转圈动画 + 同一段会话里的追问会带上之前的问答
 await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', ctrlKey: true, bubbles: true }))`);
 await sleep(350);
