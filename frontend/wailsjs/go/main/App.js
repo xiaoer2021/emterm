@@ -102,6 +102,10 @@ export function DuplicateSession(arg1) {
   return window['go']['main']['App']['DuplicateSession'](arg1);
 }
 
+export function ExportConfig(arg1, arg2) {
+  return window['go']['main']['App']['ExportConfig'](arg1, arg2);
+}
+
 export function FirewallAction(arg1, arg2, arg3) {
   return window['go']['main']['App']['FirewallAction'](arg1, arg2, arg3);
 }
@@ -120,6 +124,10 @@ export function GetSettings() {
 
 export function HostServices(arg1) {
   return window['go']['main']['App']['HostServices'](arg1);
+}
+
+export function ImportConfig(arg1) {
+  return window['go']['main']['App']['ImportConfig'](arg1);
 }
 
 export function ImportSessions(arg1) {

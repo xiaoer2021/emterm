@@ -2254,6 +2254,78 @@ report.importResult = await evaluate(`(() => {
   };
 })()`);
 
+// 关于弹窗：EmTerm 标题后面应有「导出配置」「导入配置」入口
+await evaluate(`(() => {
+  document.querySelectorAll('.overlay .modal-head .btn.icon').forEach(b => b.click());
+  document.querySelector('.status-btn[title="关于 EmTerm"]')?.click();
+  return true;
+})()`);
+await sleep(400);
+report.about = await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  if (!m) return 'none';
+  const head = m.querySelector('.about-head');
+  const name = head?.querySelector('.about-name')?.getBoundingClientRect();
+  const btns = [...(head?.querySelectorAll('.about-actions .btn') || [])];
+  return {
+    title: m.querySelector('.modal-title')?.textContent || '',
+    buttons: btns.map(b => b.textContent),
+    afterName: name ? btns.every(b => b.getBoundingClientRect().left >= name.right - 1) : false,
+    inView: name ? btns.every(b => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0; }) : false,
+  };
+})()`);
+
+// 点「导出配置」：弹出设密码的导出弹窗
+await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  [...(m?.querySelectorAll('.about-actions .btn') || [])].find(b => b.textContent === '导出配置')?.click();
+  return true;
+})()`);
+await sleep(350);
+report.aboutExport = await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  return {
+    title: m?.querySelector('.modal-title')?.textContent || '',
+    passwordInputs: m ? m.querySelectorAll('input[type=password]').length : 0,
+    submit: m?.querySelector('.modal-foot .btn.primary')?.textContent || '',
+    hintMentionsAll: (m?.textContent || '').includes('全部会话') && (m?.textContent || '').includes('AI 对话历史'),
+  };
+})()`);
+
+// 关闭导出弹窗，再点「导入配置」：空密码提交应提示错误
+await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  [...(m?.querySelectorAll('.modal-foot .btn') || [])].find(b => b.textContent === '取消')?.click();
+  document.querySelector('.status-btn[title="关于 EmTerm"]')?.click();
+  return true;
+})()`);
+await sleep(350);
+await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  [...(m?.querySelectorAll('.about-actions .btn') || [])].find(b => b.textContent === '导入配置')?.click();
+  return true;
+})()`);
+await sleep(350);
+report.aboutImport = await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  return {
+    title: m?.querySelector('.modal-title')?.textContent || '',
+    passwordInputs: m ? m.querySelectorAll('input[type=password]').length : 0,
+    submit: m?.querySelector('.modal-foot .btn.primary')?.textContent || '',
+  };
+})()`);
+await evaluate(`document.querySelector('.modal .modal-foot .btn.primary')?.click()`);
+await sleep(150);
+report.aboutImportEmptyPass = await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  return { error: m?.querySelector('.hint.error')?.textContent || '', stillOpen: !!m };
+})()`);
+await evaluate(`(() => {
+  const m = Array.from(document.querySelectorAll('.modal')).pop();
+  [...(m?.querySelectorAll('.modal-foot .btn') || [])].find(b => b.textContent === '取消')?.click();
+  return true;
+})()`);
+
 console.log(JSON.stringify({ report, errors }, null, 2));
 
 await send('Page.close').catch(() => {});

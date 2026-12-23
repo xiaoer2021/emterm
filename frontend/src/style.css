@@ -1206,6 +1206,20 @@ select.input {
   white-space: pre-wrap;
 }
 
+.about .about-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 3px;
+}
+.about .about-head .about-name {
+  margin-bottom: 0;
+}
+.about .about-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .about .about-name {
   font-size: 16px;
   font-weight: 600;

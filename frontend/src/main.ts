@@ -1593,8 +1593,11 @@ function openAI(): void {
 }
 
 let saveTimer = 0;
+/** 导入配置成功后旧界面即将刷新：期间禁止延迟保存，避免把旧设置写回去覆盖刚导入的配置 */
+let backupReloading = false;
 
 function saveSettingsSoon(): void {
+  if (backupReloading) return;
   if (saveTimer) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     if (state.settings) void api.saveSettings(state.settings).catch(() => undefined);
@@ -1629,10 +1632,193 @@ function bindZoom(): void {
   );
 }
 
+/** 收集当前 WebView 的全部本地数据（AI 历史、命令历史、高亮规则、布局等）。 */
+function collectLocalStorage(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+    const value = localStorage.getItem(key);
+    if (value !== null) out[key] = value;
+  }
+  return out;
+}
+
+/** 导入配置后把备份里的本地数据整体写回 localStorage。 */
+function restoreLocalStorage(data: Record<string, string> | undefined): void {
+  if (!data) return;
+  localStorage.clear();
+  for (const [key, value] of Object.entries(data)) {
+    if (typeof value === 'string') localStorage.setItem(key, value);
+  }
+}
+
+/** 「关于 → 导出配置」：设置备份密码，弹保存对话框导出全部数据到加密文件。 */
+function openExportConfigDialog(): void {
+  const pw = h('input', {
+    class: 'input',
+    type: 'password',
+    placeholder: '至少 6 个字符',
+    autocomplete: 'new-password',
+    spellcheck: 'false',
+  }) as HTMLInputElement;
+  const pw2 = h('input', {
+    class: 'input',
+    type: 'password',
+    placeholder: '再输入一次',
+    autocomplete: 'new-password',
+    spellcheck: 'false',
+  }) as HTMLInputElement;
+  const err = h('div', { class: 'hint error' });
+  const hint = h(
+    'div',
+    { class: 'hint' },
+    '导出的加密文件包含全部会话（含保存的密码、私钥口令、VNC 密码）、系统与 AI 设置、窗口尺寸、known_hosts，以及 AI 对话历史、命令历史、高亮规则、界面布局等全部本地数据。换电脑后在「导入配置」里输入同一个密码即可还原。密码只用来加密这个文件，EmTerm 不会保存它；忘记后文件无法解开。',
+  );
+  let busy = false;
+  const cancel = h('button', { class: 'btn', onclick: () => handle.close() }, '取消');
+  const submit = h('button', { class: 'btn primary' }, '导出…') as HTMLButtonElement;
+  const run = async (): Promise<void> => {
+    if (busy) return;
+    const p1 = pw.value.trim();
+    const p2 = pw2.value.trim();
+    if (p1.length < 6) {
+      err.textContent = '密码至少需要 6 个字符';
+      pw.focus();
+      return;
+    }
+    if (p1 !== p2) {
+      err.textContent = '两次输入的密码不一致';
+      pw2.focus();
+      return;
+    }
+    err.textContent = '';
+    busy = true;
+    submit.disabled = true;
+    try {
+      // 把还没落盘的设置先保存进 config.bin，导出的就是当前界面正在用的配置
+      if (state.settings) {
+        if (saveTimer) {
+          window.clearTimeout(saveTimer);
+          saveTimer = 0;
+        }
+        await api.saveSettings(state.settings).catch(() => undefined);
+      }
+      const res = await api.exportConfig(p1, collectLocalStorage());
+      if (res.canceled) {
+        busy = false;
+        submit.disabled = false;
+        return;
+      }
+      handle.close();
+      const kb = Math.max(1, Math.round(res.size / 1024));
+      toast(`已导出配置（${res.sessions} 个会话、${res.localKeys} 项本地数据，${kb} KB）：${res.path}`, 'ok', 7000);
+      if (res.warnings?.length) toast(`导出提示：${res.warnings.join('；')}`, 'info', 7000);
+    } catch (e) {
+      err.textContent = String(e);
+      busy = false;
+      submit.disabled = false;
+    }
+  };
+  submit.addEventListener('click', () => void run());
+  const body = h('div', { class: 'about-config-form' }, [
+    h('div', { class: 'field' }, [h('label', null, '设置备份密码'), pw]),
+    h('div', { class: 'field' }, [h('label', null, '确认密码'), pw2]),
+    hint,
+    err,
+  ]);
+  const handle = openModal({ title: '导出配置', body, footer: [cancel, submit], width: 520 });
+}
+
+/** 「关于 → 导入配置」：输入备份密码、选 .emcfg 文件，还原全部配置后刷新界面。 */
+function openImportConfigDialog(): void {
+  const pw = h('input', {
+    class: 'input',
+    type: 'password',
+    placeholder: '导出时设置的密码',
+    autocomplete: 'off',
+    spellcheck: 'false',
+  }) as HTMLInputElement;
+  const err = h('div', { class: 'hint error' });
+  const hint = h(
+    'div',
+    { class: 'hint' },
+    '选择 .emcfg 配置备份文件并输入导出时设置的密码即可还原。导入会用备份替换本机现有的全部会话和系统设置（含 AI 配置），并写回 AI 对话历史、命令历史、高亮规则等本地数据；完成后界面会自动刷新。',
+  );
+  let busy = false;
+  const cancel = h('button', { class: 'btn', onclick: () => handle.close() }, '取消');
+  const submit = h('button', { class: 'btn primary' }, '选择备份文件并导入') as HTMLButtonElement;
+  const run = async (): Promise<void> => {
+    if (busy) return;
+    const p = pw.value.trim();
+    if (!p) {
+      err.textContent = '请输入备份密码';
+      pw.focus();
+      return;
+    }
+    err.textContent = '';
+    busy = true;
+    submit.disabled = true;
+    try {
+      const res = await api.importConfig(p);
+      if (res.canceled) {
+        busy = false;
+        submit.disabled = false;
+        return;
+      }
+      handle.close();
+      // 先停掉旧界面的延迟保存，再清空并写回 localStorage，随后刷新让各模块重新读取
+      backupReloading = true;
+      if (saveTimer) {
+        window.clearTimeout(saveTimer);
+        saveTimer = 0;
+      }
+      restoreLocalStorage(res.localData);
+      const keys = Object.keys(res.localData ?? {}).length;
+      toast(`已导入配置：${res.sessions} 个会话、${keys} 项本地数据，界面即将刷新…`, 'ok', 4000);
+      if (res.warnings?.length) toast(`导入提示：${res.warnings.join('；')}`, 'info', 6000);
+      window.setTimeout(() => window.location.reload(), 1000);
+    } catch (e) {
+      err.textContent = String(e);
+      busy = false;
+      submit.disabled = false;
+    }
+  };
+  submit.addEventListener('click', () => void run());
+  pw.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void run();
+  });
+  const body = h('div', { class: 'about-config-form' }, [
+    h('div', { class: 'field' }, [h('label', null, '备份密码'), pw]),
+    hint,
+    err,
+  ]);
+  const handle = openModal({ title: '导入配置', body, footer: [cancel, submit], width: 520 });
+}
+
 function openAbout(): void {
   const info = state.info;
+  const exportBtn = h('button', {
+    class: 'btn sm',
+    title: '把所有会话、设置和本地数据导出成加密文件（换电脑迁移用）',
+    onclick: () => {
+      handle.close();
+      openExportConfigDialog();
+    },
+  }, '导出配置');
+  const importBtn = h('button', {
+    class: 'btn sm',
+    title: '导入之前导出的加密配置文件，还原全部数据',
+    onclick: () => {
+      handle.close();
+      openImportConfigDialog();
+    },
+  }, '导入配置');
   const body = h('div', { class: 'about' }, [
-    h('div', { class: 'about-name' }, 'EmTerm'),
+    h('div', { class: 'about-head' }, [
+      h('div', { class: 'about-name' }, 'EmTerm'),
+      h('div', { class: 'about-actions' }, [exportBtn, importBtn]),
+    ]),
     h('div', { class: 'hint' }, `版本 v${info?.version ?? ''} · Go + Wails + xterm.js`),
     h('div', { class: 'kv' }, [h('span', null, '配置文件'), h('code', null, info?.configPath ?? '')]),
     h('div', { class: 'kv' }, [h('span', null, 'known_hosts'), h('code', null, info?.knownHostsPath ?? '')]),

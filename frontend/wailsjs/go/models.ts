@@ -125,6 +125,48 @@ export namespace main {
 	        this.dataPath = source["dataPath"];
 	    }
 	}
+	export class ConfigExportResult {
+	    path: string;
+	    canceled: boolean;
+	    sessions: number;
+	    localKeys: number;
+	    size: number;
+	    warnings?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigExportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.canceled = source["canceled"];
+	        this.sessions = source["sessions"];
+	        this.localKeys = source["localKeys"];
+	        this.size = source["size"];
+	        this.warnings = source["warnings"];
+	    }
+	}
+	export class ConfigImportResult {
+	    path: string;
+	    canceled: boolean;
+	    sessions: number;
+	    localData?: Record<string, string>;
+	    warnings?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.canceled = source["canceled"];
+	        this.sessions = source["sessions"];
+	        this.localData = source["localData"];
+	        this.warnings = source["warnings"];
+	    }
+	}
 	export class ConnectResult {
 	    ok: boolean;
 	    termId: string;

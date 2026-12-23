@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -239,10 +240,10 @@ func (a *App) AiModels(endpointRaw, key string) ([]string, error) {
 	if key = strings.TrimSpace(key); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("读取模型列表失败：%w", err)
+		return nil, fmt.Errorf("读取模型列表失败：%w（%s）", err, explainAIRequestError(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -291,8 +292,46 @@ func (a *App) aiSettings() (endpoint, model, key string, err error) {
 	return endpoint, model, strings.TrimSpace(s.AIKey), nil
 }
 
+// aiHTTPClient 用于对话请求：不设整体超时（http.Client.Timeout / ResponseHeaderTimeout 都为 0），
+// 只限制建连与 TLS 握手的耗时。模型生成慢、AI 代理排队时请求会一直等下去，需要中断时由 ctx
+// （点「停止」）取消；原先 120 秒硬超时会在等响应头时直接报
+// context deadline exceeded (Client.Timeout exceeded while awaiting headers)，把慢模型误判成失败。
+// 注意：连不上地址、代理没启动、代理/模型返回 5xx 等仍会立刻报错并给出对应说明，不会傻等。
+var aiHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   20 * time.Second,
+		ExpectContinueTimeout: 5 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          10,
+		ForceAttemptHTTP2:     true,
+	},
+}
+
+// explainAIRequestError 把底层网络错误翻译成用户能看懂的排查方向：
+// 用来区分「本机连不上地址/代理」和「模型或代理那边返回了错误」。
+func explainAIRequestError(err error) string {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "connection refused") || strings.Contains(msg, "actively refused"):
+		return "连接被拒绝：AI 地址或代理端口没有在运行"
+	case strings.Contains(msg, "no such host") || strings.Contains(msg, "unknown host"):
+		return "域名解析失败：模型地址写错或 DNS/网络不通"
+	case strings.Contains(msg, "certificate") || strings.Contains(msg, "tls"):
+		return "TLS 证书或握手失败"
+	case strings.Contains(msg, "i/o timeout") || strings.Contains(msg, "timeout") || strings.Contains(msg, "deadline exceeded"):
+		return "连接超时：网络或代理不通"
+	case strings.Contains(msg, "eof") || strings.Contains(msg, "reset") || strings.Contains(msg, "closed"):
+		return "AI 服务或代理提前断开了连接"
+	default:
+		return "请检查地址、网络与代理"
+	}
+}
+
 // aiComplete 发一次 chat completions，返回模型原文；ctx 取消时立刻中断。
-func aiComplete(ctx context.Context, endpoint, model, key string, msgs []aiMessage, timeout time.Duration) (string, error) {
+// 等待模型响应不设硬超时，慢模型/代理排队不会被 EmTerm 提前掐断。
+func aiComplete(ctx context.Context, endpoint, model, key string, msgs []aiMessage) (string, error) {
 	payload, err := json.Marshal(aiChatRequest{
 		Model:       model,
 		Messages:    msgs,
@@ -312,13 +351,12 @@ func aiComplete(ctx context.Context, endpoint, model, key string, msgs []aiMessa
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(req)
+	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("请求 AI 服务失败：%w（请检查地址、网络与代理）", err)
+		return "", fmt.Errorf("请求 AI 服务失败：%w（%s）", err, explainAIRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -327,7 +365,7 @@ func aiComplete(ctx context.Context, endpoint, model, key string, msgs []aiMessa
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("读取 AI 响应失败：%w", err)
+		return "", fmt.Errorf("读取 AI 响应失败：%w（连接被 AI 服务或代理中断）", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var e aiChatResponse
@@ -343,7 +381,7 @@ func aiComplete(ctx context.Context, endpoint, model, key string, msgs []aiMessa
 
 	var out aiChatResponse
 	if err := json.Unmarshal(body, &out); err != nil {
-		return "", fmt.Errorf("解析 AI 响应失败：%w", err)
+		return "", fmt.Errorf("解析 AI 响应失败：%w（返回内容不是标准的 OpenAI 响应，可能是代理/网关的错误页）", err)
 	}
 	if out.Error != nil && out.Error.Message != "" {
 		return "", fmt.Errorf("AI 服务报错：%s", out.Error.Message)
@@ -577,7 +615,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 		if ctx.Err() != nil {
 			return stopped()
 		}
-		reply, err := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
+		reply, err := aiComplete(ctx, endpoint, model, key, msgs)
 		if err != nil {
 			if ctx.Err() != nil {
 				return stopped()
@@ -612,7 +650,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 					nudgePrompt = aiContinueStrongPrompt
 				}
 				msgs = append(msgs, aiMessage{Role: "user", Content: nudgePrompt})
-				next, nerr := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
+				next, nerr := aiComplete(ctx, endpoint, model, key, msgs)
 				if nerr != nil {
 					if ctx.Err() != nil {
 						return stopped()
@@ -822,7 +860,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 
 	// 理论上到不了这里（最后一轮一定会返回），兜底再要一次结论
 	msgs = append(msgs, aiMessage{Role: "user", Content: "不要再请求执行操作，直接根据已有真实结果给出结论，并更新 Todo。"})
-	reply, err := aiComplete(ctx, endpoint, model, key, msgs, 120*time.Second)
+	reply, err := aiComplete(ctx, endpoint, model, key, msgs)
 	if err != nil {
 		if ctx.Err() != nil {
 			return stopped()
@@ -923,15 +961,21 @@ func (a *App) emitAITodoDone(termID string) {
 }
 
 // AiTest 用一句最短的问答验证地址、模型和 Key 是否填对。
+// 测试连接不无限等：120 秒还没有响应就提示是模型/代理太慢，而不是笼统的请求失败。
 func (a *App) AiTest() (string, error) {
 	endpoint, model, key, err := a.aiSettings()
 	if err != nil {
 		return "", err
 	}
-	reply, err := aiComplete(context.Background(), endpoint, model, key, []aiMessage{
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	reply, err := aiComplete(ctx, endpoint, model, key, []aiMessage{
 		{Role: "user", Content: "只回复 OK 两个字母，不要其他内容。"},
-	}, 60*time.Second)
+	})
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("测试连接超时：120 秒内 AI 服务没有返回（模型或代理响应太慢，请检查 AI 代理状态）")
+		}
 		return "", err
 	}
 	return "连接成功，模型回复：" + reply, nil

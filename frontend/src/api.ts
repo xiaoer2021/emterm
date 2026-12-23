@@ -202,6 +202,25 @@ export interface AppInfo {
   dataPath?: string;
 }
 
+/** 导出配置备份的结果：Canceled 表示用户在保存对话框里点了取消。 */
+export interface ConfigExportResult {
+  path: string;
+  canceled: boolean;
+  sessions: number;
+  localKeys: number;
+  size: number;
+  warnings?: string[];
+}
+
+/** 导入配置备份的结果：LocalData 是需要写回 localStorage 的全部本地数据。 */
+export interface ConfigImportResult {
+  path: string;
+  canceled: boolean;
+  sessions: number;
+  localData?: Record<string, string>;
+  warnings?: string[];
+}
+
 /** 后端从各个旧数据目录里合并出来的本地数据（localStorage）。 */
 export interface LocalData {
   /** 键 → 文本内容；只含本程序的键（emterm. 前缀）：普通设置 + 已是新键名的 AI 历史 */
@@ -646,6 +665,11 @@ export const api = {
   info: () => app().Info() as Promise<AppInfo>,
   localData: () => app().LocalData() as Promise<LocalData>,
   openConfigDir: () => app().OpenConfigDir() as Promise<void>,
+  /** 弹保存对话框，把全部配置和本地数据导出口令加密的 .emcfg 文件 */
+  exportConfig: (password: string, localData: Record<string, string>) =>
+    app().ExportConfig(password, localData) as Promise<ConfigExportResult>,
+  /** 弹打开对话框，用备份密码解密 .emcfg 并还原全部配置；localStorage 由前端写回 */
+  importConfig: (password: string) => app().ImportConfig(password) as Promise<ConfigImportResult>,
   takeAutoConnect: () => app().TakeAutoConnect() as Promise<string>,
   pickFile: (title: string) => app().PickFile(title) as Promise<string>,
   windowHint: () => app().WindowHint() as Promise<{ w: number; h: number }>,

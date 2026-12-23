@@ -54,6 +54,8 @@ export function DropUpload(arg1:string,arg2:Array<string>,arg3:string):Promise<m
 
 export function DuplicateSession(arg1:string):Promise<store.SessionView>;
 
+export function ExportConfig(arg1:string,arg2:Record<string, string>):Promise<main.ConfigExportResult>;
+
 export function FirewallAction(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function FirewallInfo(arg1:string):Promise<main.FirewallInfo>;
@@ -63,6 +65,8 @@ export function GetSecret(arg1:string,arg2:string):Promise<string>;
 export function GetSettings():Promise<store.Settings>;
 
 export function HostServices(arg1:string):Promise<Array<main.ServiceStatus>>;
+
+export function ImportConfig(arg1:string):Promise<main.ConfigImportResult>;
 
 export function ImportSessions(arg1:Array<main.ImportCandidate>):Promise<main.ImportResult>;
 
