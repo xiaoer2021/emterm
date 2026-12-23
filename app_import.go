@@ -30,7 +30,9 @@ import (
 //   - MobaXterm：MobaXterm.ini 或导出的 .mxtsessions，以及注册表里的书签；
 //   - OpenSSH：~/.ssh/config；
 //   - SecureCRT：%APPDATA%\VanDyke\Config\Sessions 下的 .ini。
-// 所有来源都只读取，不修改源文件，也不解密/导入源客户端保存的密码；
+// 所有来源都只读取，不修改源文件。iShellPro、Xshell、MobaXterm、SecureCRT 本机保存的密码
+// 会自动解密带入，导入后可直接连接（设了主密码/配置口令或不是本机当前用户保存的会话解不开时，
+// 仍会照常导入但不带密码，并在候选备注里提示）。OpenSSH 本来就不存密码。
 // 导入后的会话统一放到「未分组」，同一 user@host:port 已存在或是重复项时跳过。
 
 const (
@@ -111,13 +113,15 @@ type ImportResult struct {
 }
 
 type importEntry struct {
-	Name    string
-	Host    string
-	Port    int
-	User    string
-	Proto   string
-	KeyPath string
-	Note    string
+	Name     string
+	Host     string
+	Port     int
+	User     string
+	Proto    string
+	KeyPath  string
+	Password string
+	KeyPass  string
+	Note     string
 }
 
 type rawImport struct {
@@ -229,15 +233,64 @@ func (a *App) ImportSessions(items []ImportCandidate) (ImportResult, error) {
 	}
 
 	existing := a.store.Sessions()
+	existingByKey := map[string]store.SessionView{}
 	seen := map[string]bool{}
 	usedColors := make([]string, 0, len(existing))
 	for _, s := range existing {
 		if s.Kind != store.KindDesktop {
-			seen[importDedupKey(s.Host, s.Port, s.User)] = true
+			existingByKey[importDedupKey(s.Host, s.Port, s.User)] = s
 		}
 		usedColors = append(usedColors, s.Color)
 	}
 	autoColor := !a.store.Settings().DisableAutoColor
+
+	// 源客户端保存的密码/口令不随候选列表传到前端，保存时按源路径重新只读解析一次，在后端直接取出明文。
+	// iShellPro 走 SQLite 副本，Xshell / MobaXterm / SecureCRT 各自重新解密对应字段。
+	type importSecret struct{ Password, KeyPass string }
+	secrets := map[string]importSecret{}
+	parsedSources := map[string]bool{}
+	for _, it := range items {
+		src := strings.TrimSpace(it.SourcePath)
+		source := strings.ToLower(strings.TrimSpace(it.Source))
+		if src == "" || source == "" || parsedSources[source+"|"+src] {
+			continue
+		}
+		parsedSources[source+"|"+src] = true
+
+		var entries []importEntry
+		switch source {
+		case importSourceIShellPro:
+			entries, _ = parseIShellProDB(src)
+		case importSourceXshell:
+			if data, err := readImportTextFile(src); err == nil {
+				entries = parseXshellContent(src, data)
+			}
+		case importSourceMoba:
+			entries = parseMobaSourceEntries(src)
+		case importSourceSecureCRT:
+			if data, err := readImportTextFile(src); err == nil {
+				entries = parseSecureCRTIni(src, data)
+			}
+		}
+		for _, e := range entries {
+			if e.Password == "" && e.KeyPass == "" {
+				continue
+			}
+			host := strings.TrimSpace(e.Host)
+			if host == "" {
+				continue
+			}
+			user := strings.TrimSpace(e.User)
+			if user == "" {
+				user = "root"
+			}
+			port := e.Port
+			if port <= 0 || port > 65535 {
+				port = 22
+			}
+			secrets[importSecretLookupKey(src, host, port, user)] = importSecret{Password: e.Password, KeyPass: e.KeyPass}
+		}
+	}
 
 	for _, it := range items {
 		host := strings.TrimSpace(it.Host)
@@ -260,10 +313,6 @@ func (a *App) ImportSessions(items []ImportCandidate) (ImportResult, error) {
 		}
 
 		dk := importDedupKey(host, port, user)
-		if seen[dk] {
-			res.Skipped++
-			continue
-		}
 
 		auth := store.AuthPassword
 		keyPath := ""
@@ -271,21 +320,81 @@ func (a *App) ImportSessions(items []ImportCandidate) (ImportResult, error) {
 			auth = store.AuthKey
 			keyPath = kp
 		}
+		sec := secrets[importSecretLookupKey(it.SourcePath, host, port, user)]
+		password := ""
+		keyPass := ""
+		if auth == store.AuthKey {
+			keyPass = sec.KeyPass
+		} else {
+			password = sec.Password
+		}
+
+		// EmTerm 里已有同一会话：如果它缺少凭据、而这次扫描拿到了密码/私钥，就只补全凭据，
+		// 保留原来的名称、分组和颜色；之前不带密码导入过的会话重新导入一次即可直接连接。
+		if ex, ok := existingByKey[dk]; ok {
+			fillPw := password != "" && !ex.HasPassword && ex.Auth != store.AuthKey
+			fillKey := auth == store.AuthKey && keyPath != "" && ex.KeyPath == ""
+			fillKP := keyPass != "" && !ex.HasKeyPass && (ex.Auth == store.AuthKey || fillKey)
+			if !fillPw && !fillKey && !fillKP {
+				res.Skipped++
+				continue
+			}
+			in := store.SessionInput{
+				ID:       ex.ID,
+				Kind:     ex.Kind,
+				Name:     ex.Name,
+				Group:    ex.Group,
+				Host:     ex.Host,
+				Port:     ex.Port,
+				User:     ex.User,
+				Auth:     ex.Auth,
+				Color:    ex.Color,
+				Forwards: ex.Forwards,
+				VncHost:  ex.VncHost,
+				VncPort:  ex.VncPort,
+				VncAuto:  ex.VncAuto,
+			}
+			if fillPw {
+				in.Auth = store.AuthPassword
+				in.Password = password
+			}
+			if fillKey {
+				in.Auth = store.AuthKey
+				in.KeyPath = keyPath
+			}
+			if fillKP {
+				in.KeyPass = keyPass
+			}
+			saved, err := a.store.Save(in)
+			if err != nil {
+				res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", display, err))
+				continue
+			}
+			existingByKey[dk] = saved
+			res.Imported++
+			continue
+		}
+		if seen[dk] {
+			res.Skipped++
+			continue
+		}
 
 		color := ""
 		if autoColor {
 			color = importPickColor(usedColors)
 		}
 		_, err := a.store.Save(store.SessionInput{
-			Kind:    store.KindSSH,
-			Name:    display,
-			Group:   "",
-			Host:    host,
-			Port:    port,
-			User:    user,
-			Auth:    auth,
-			KeyPath: keyPath,
-			Color:   color,
+			Kind:     store.KindSSH,
+			Name:     display,
+			Group:    "",
+			Host:     host,
+			Port:     port,
+			User:     user,
+			Auth:     auth,
+			Password: password,
+			KeyPath:  keyPath,
+			KeyPass:  keyPass,
+			Color:    color,
 		})
 		if err != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s：%v", display, err))
@@ -330,6 +439,15 @@ func importDedupKey(host string, port int, user string) string {
 		port = 22
 	}
 	return u + "@" + h + ":" + strconv.Itoa(port)
+}
+
+// importSecretLookupKey 把“源文件 + 同一会话”映射到导入时重新解密出的密码/口令。
+func importSecretLookupKey(sourcePath, host string, port int, user string) string {
+	p := strings.TrimSpace(sourcePath)
+	if p != "" {
+		p = strings.ToLower(filepath.Clean(p))
+	}
+	return p + "|" + importDedupKey(host, port, user)
 }
 
 func sanitizeImportName(name, host string) string {
@@ -389,12 +507,12 @@ func finalizeImportScan(raw []rawImport, existing []store.SessionView, scanned, 
 	if res.Warnings == nil {
 		res.Warnings = []string{}
 	}
-	existingKeys := map[string]bool{}
+	existingByKey := map[string]store.SessionView{}
 	for _, s := range existing {
 		if s.Kind == store.KindDesktop {
 			continue
 		}
-		existingKeys[importDedupKey(s.Host, s.Port, s.User)] = true
+		existingByKey[importDedupKey(s.Host, s.Port, s.User)] = s
 	}
 	seen := map[string]bool{}
 	for i, rw := range raw {
@@ -443,12 +561,33 @@ func finalizeImportScan(raw []rawImport, existing []store.SessionView, scanned, 
 			}
 		} else {
 			dk := importDedupKey(host, port, user)
-			switch {
-			case existingKeys[dk]:
-				c.Status = importStatusExists
-			case seen[dk]:
+			if ex, ok := existingByKey[dk]; ok {
+				// 已存在但还没存凭据（例如之前从同一个 iShellPro 不带密码导入过）：
+				// 这次源里有密码/私钥，就标成可导入，导入时只补全凭据不重复建会话。
+				canFill := (e.Password != "" && !ex.HasPassword && ex.Auth != store.AuthKey) ||
+					(e.KeyPass != "" && !ex.HasKeyPass) ||
+					(auth == store.AuthKey && keyPath != "" && ex.KeyPath == "")
+				if canFill {
+					c.Status = importStatusNew
+					if c.Note == "" {
+						c.Note = "EmTerm 里已有相同会话，导入时将补全登录凭据"
+					}
+					if e.Password != "" && ex.Auth != store.AuthKey {
+						ex.HasPassword = true
+					}
+					if e.KeyPass != "" {
+						ex.HasKeyPass = true
+					}
+					if auth == store.AuthKey && keyPath != "" {
+						ex.KeyPath = keyPath
+					}
+					existingByKey[dk] = ex
+				} else {
+					c.Status = importStatusExists
+				}
+			} else if seen[dk] {
 				c.Status = importStatusDuplicate
-			default:
+			} else {
 				seen[dk] = true
 			}
 			if c.Note == "" && c.Status == importStatusExists {
@@ -456,6 +595,16 @@ func finalizeImportScan(raw []rawImport, existing []store.SessionView, scanned, 
 			}
 			if c.Note == "" && c.Status == importStatusDuplicate {
 				c.Note = "与本次扫描到的另一条会话重复（同一用户/主机/端口），跳过"
+			}
+			if c.Note == "" && c.Status == importStatusNew {
+				switch {
+				case auth == store.AuthKey && e.KeyPass != "":
+					c.Note = "已带入源会话保存的私钥和口令，导入后可直接连接"
+				case auth == store.AuthKey:
+					c.Note = "已带入源会话保存的私钥，导入后可直接连接"
+				case e.Password != "":
+					c.Note = "已自动带入保存的登录密码，导入后可直接连接"
+				}
 			}
 		}
 		res.Candidates = append(res.Candidates, c)
@@ -740,7 +889,7 @@ func scanImportFile(col *importCollector, path string) error {
 	lower := strings.ToLower(text)
 
 	if strings.Contains(lower, "[bookmarks]") || strings.Contains(lower, "[bookmarks_") || strings.Contains(lower, "#109#0%") {
-		entries := parseMobaIni(data)
+		entries := parseMobaIniWithSecrets(data)
 		if len(entries) == 0 {
 			entries = parseMobaLoose(text)
 		}
@@ -844,7 +993,7 @@ func parseIShellProDB(dbPath string) ([]importEntry, error) {
 	if !cols["ip"] || !cols["name"] {
 		return nil, errors.New("hosts 表缺少必要字段")
 	}
-	want := []string{"name", "protocol", "ip", "port", "username", "auth_method"}
+	want := []string{"name", "protocol", "ip", "port", "username", "auth_method", "password", "private_key", "passphrase"}
 	sel := make([]string, 0, len(want))
 	quoted := make([]string, 0, len(want))
 	index := map[string]int{}
@@ -862,6 +1011,7 @@ func parseIShellProDB(dbPath string) ([]importEntry, error) {
 	}
 	defer rows.Close()
 
+	keys := loadIShellProMasterKeys(dbPath)
 	var out []importEntry
 	for rows.Next() {
 		vals := make([]any, len(sel))
@@ -895,8 +1045,29 @@ func parseIShellProDB(dbPath string) ([]importEntry, error) {
 			User:  get("username"),
 			Proto: proto,
 		}
-		if strings.EqualFold(strings.TrimSpace(get("auth_method")), "KEY") {
-			e.Note = "源会话使用密钥认证，密钥未导入；导入后请编辑会话指定私钥或用密码登录"
+		if strings.HasPrefix(proto, "SSH") {
+			passRaw := strings.TrimSpace(get("password"))
+			if passRaw != "" {
+				if strings.HasPrefix(passRaw, ishellProEncPrefix) {
+					if plain, derr := decryptIShellProSecret(passRaw, keys); derr == nil {
+						e.Password = plain
+					} else {
+						e.Note = appendImportNote(e.Note, "无法读取源会话保存的登录密码（可能不是本机当前用户保存的），导入后请手动填写密码或改用私钥")
+					}
+				} else {
+					e.Password = passRaw
+				}
+			}
+			if strings.EqualFold(strings.TrimSpace(get("auth_method")), "KEY") {
+				if kp := resolveImportKeyPath(strings.TrimSpace(get("private_key"))); kp != "" {
+					e.KeyPath = kp
+					e.KeyPass = decryptIShellProPassphrase(strings.TrimSpace(get("passphrase")), keys)
+				} else if e.Password != "" {
+					e.Note = appendImportNote(e.Note, "源会话使用密钥认证，私钥无法直接读取，已改用保存的登录密码")
+				} else {
+					e.Note = appendImportNote(e.Note, "源会话使用密钥认证，密钥未导入；导入后请编辑会话指定私钥或用密码登录")
+				}
+			}
 		}
 		out = append(out, e)
 	}
@@ -1012,15 +1183,21 @@ var importSkipKeys = map[string]bool{
 }
 
 // parseXshellContent 解析 Xshell 的 .xsh：本质是 INI 风格文本（常为 UTF-16LE）。
-// 会话名取文件名；密码/口令是 ENC 加密值，不导入。
+// 会话名取文件名；[SessionInfo] Version 决定密码派生方式，[AUTHENTICATION] Password 解密成功后带入。
 func parseXshellContent(path string, data []byte) []importEntry {
 	text := decodeImportText(data)
 	name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	e := importEntry{Name: name, Proto: "SSH"}
 	protoSet := false
+	section := ""
+	var version, passwordEnc, anyVersion, anyPasswordEnc string
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
-		if line == "" || strings.HasPrefix(line, "[") || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
 			continue
 		}
 		eq := strings.Index(line, "=")
@@ -1051,6 +1228,26 @@ func parseXshellContent(path string, data []byte) []importEntry {
 			if e.KeyPath == "" && v != "" {
 				e.KeyPath = v
 			}
+		case "version":
+			clean := strings.Trim(v, `"'`)
+			if clean != "" {
+				if anyVersion == "" {
+					anyVersion = clean
+				}
+				if (section == "sessioninfo" || section == "") && version == "" {
+					version = clean
+				}
+			}
+		case "password":
+			clean := strings.Trim(v, `"'`)
+			if clean != "" {
+				if anyPasswordEnc == "" {
+					anyPasswordEnc = clean
+				}
+				if (section == "authentication" || section == "") && passwordEnc == "" {
+					passwordEnc = clean
+				}
+			}
 		case "proxyenabled":
 			if strings.EqualFold(v, "1") || strings.EqualFold(v, "true") {
 				e.Note = appendImportNote(e.Note, "源会话使用了代理/跳板，代理配置未导入")
@@ -1063,10 +1260,25 @@ func parseXshellContent(path string, data []byte) []importEntry {
 	if strings.TrimSpace(e.Proto) == "" {
 		e.Proto = "SSH"
 	}
+	if version == "" {
+		version = anyVersion
+	}
+	if passwordEnc == "" {
+		passwordEnc = anyPasswordEnc
+	}
+	if passwordEnc != "" && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(e.Proto)), "SSH") {
+		if plain, derr := decryptXshellPassword(passwordEnc, version); derr != nil {
+			e.Note = appendImportNote(e.Note, "无法读取源会话保存的登录密码（可能设置了 Xshell 主密码或不是本机当前用户保存的），导入后请手动填写密码")
+		} else if plain != "" {
+			e.Password = plain
+		}
+	}
 	return []importEntry{e}
 }
 
 /* ---------------- MobaXterm ---------------- */
+
+const mobaRegistrySourcePrefix = `HKCU\Software\Mobatek\MobaXterm\`
 
 func scanMobaXtermFile(col *importCollector, path string) {
 	data, err := readImportTextFile(path)
@@ -1074,26 +1286,28 @@ func scanMobaXtermFile(col *importCollector, path string) {
 		col.warnf("读取 MobaXterm 会话失败（%s）：%v", path, err)
 		return
 	}
-	col.add(importSourceMoba, path, parseMobaIni(data)...)
+	col.add(importSourceMoba, path, parseMobaIniWithSecrets(data)...)
 }
 
-// parseMobaIni 解析 [Bookmarks] / [Bookmarks_N] 里的书签：
-// 名称=#109#0%host%port%user%...；SubRep 是源客户端的分组，按需求忽略（导入后放未分组）。
-func parseMobaIni(data []byte) []importEntry {
+// mobaIniData 是 MobaXterm.ini / 注册表值里与会话和密码相关的部分。
+type mobaIniData struct {
+	bookmarks   []importEntry
+	sessionP    string
+	masterBlobs []string
+	passwords   map[string]string
+}
+
+func parseMobaIniData(data []byte) mobaIniData {
 	text := decodeImportText(data)
-	var out []importEntry
-	inBookmarks := false
+	d := mobaIniData{passwords: map[string]string{}}
+	section := ""
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
 		if line == "" || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			sec := strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			inBookmarks = sec == "bookmarks" || strings.HasPrefix(sec, "bookmarks_")
-			continue
-		}
-		if !inBookmarks {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
 			continue
 		}
 		eq := strings.Index(line, "=")
@@ -1101,14 +1315,74 @@ func parseMobaIni(data []byte) []importEntry {
 			continue
 		}
 		name := strings.TrimSpace(line[:eq])
-		if importSkipKeys[strings.ToLower(name)] {
-			continue
-		}
-		if e, ok := parseMobaBookmark(name, line[eq+1:]); ok {
-			out = append(out, e)
+		val := strings.Trim(strings.TrimSpace(line[eq+1:]), `"`)
+		switch {
+		case section == "bookmarks" || strings.HasPrefix(section, "bookmarks_"):
+			if importSkipKeys[strings.ToLower(name)] {
+				continue
+			}
+			if e, ok := parseMobaBookmark(name, val); ok {
+				d.bookmarks = append(d.bookmarks, e)
+			}
+		case section == "misc":
+			if strings.EqualFold(name, "sessionp") && val != "" {
+				d.sessionP = val
+			}
+		case section == "sesspass":
+			if val != "" {
+				d.masterBlobs = append(d.masterBlobs, val)
+			}
+		case section == "passwords":
+			if name != "" && val != "" {
+				d.passwords[name] = val
+			}
 		}
 	}
-	return out
+	return d
+}
+
+// parseMobaIni 解析 [Bookmarks] / [Bookmarks_N] 里的书签（不处理密码）：
+// 名称=#109#0%host%port%user%...；SubRep 是源客户端的分组，按需求忽略（导入后放未分组）。
+func parseMobaIni(data []byte) []importEntry {
+	return parseMobaIniData(data).bookmarks
+}
+
+// parseMobaIniWithSecrets 解析 ini 里的书签，并按 [Passwords] + SessionP/[Sesspass] 自动带入登录密码。
+func parseMobaIniWithSecrets(data []byte) []importEntry {
+	d := parseMobaIniData(data)
+	return applyMobaSecrets(d.bookmarks, d.sessionP, d.masterBlobs, d.passwords)
+}
+
+// mobaBookmarkEntries 解析一个注册表书签值（可能是带节头的 ini 文本，也可能只有按行存的书签）。
+func mobaBookmarkEntries(v string) []importEntry {
+	entries := parseMobaIni([]byte(v))
+	if len(entries) == 0 {
+		entries = parseMobaLoose(v)
+	}
+	return entries
+}
+
+// parseMobaSourceEntries 按候选的 SourcePath 重新解析：可以是 MobaXterm.ini / .mxtsessions 文件路径，
+// 也可以是 scanMobaXtermRegistry 生成的 HKCU\Software\Mobatek\MobaXterm\<值名> 注册表路径。
+func parseMobaSourceEntries(src string) []importEntry {
+	src = strings.TrimSpace(src)
+	if src == "" {
+		return nil
+	}
+	if len(src) > len(mobaRegistrySourcePrefix) && strings.EqualFold(src[:len(mobaRegistrySourcePrefix)], mobaRegistrySourcePrefix) {
+		name := src[len(mobaRegistrySourcePrefix):]
+		d := readMobaRegistryData()
+		v, ok := d.bookmarkVals[name]
+		if !ok {
+			return nil
+		}
+		return applyMobaSecrets(mobaBookmarkEntries(v), d.sessionP, d.masterBlobs, d.passwords)
+	}
+	data, err := readImportTextFile(src)
+	if err != nil {
+		return nil
+	}
+	return parseMobaIniWithSecrets(data)
 }
 
 // parseMobaLoose 解析没有节头的书签文本（如注册表值里按行存的 name=#109#0%...）。
@@ -1155,34 +1429,153 @@ func parseMobaBookmark(name, val string) (importEntry, bool) {
 	return importEntry{Name: strings.TrimSpace(name), Host: host, Port: port, User: user, Proto: "SSH"}, true
 }
 
-// scanMobaXtermRegistry：安装版 MobaXterm 在没有 MobaXterm.ini 时把书签存在注册表里。
-func scanMobaXtermRegistry(col *importCollector) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Mobatek\MobaXterm`, registry.READ)
+// mobaPasswordIdentity 把 [Passwords] / 注册表 P 的键（如 ssh22:root@45.32.110.171）统一成小写 user@host。
+func mobaPasswordIdentity(raw string) (user, host string) {
+	s := strings.TrimSpace(raw)
+	at := strings.LastIndex(s, "@")
+	if at <= 0 || at == len(s)-1 {
+		return "", ""
+	}
+	userPart := s[:at]
+	host = strings.ToLower(strings.TrimSpace(s[at+1:]))
+	if i := strings.LastIndex(userPart, ":"); i >= 0 {
+		userPart = userPart[i+1:]
+	}
+	user = strings.ToLower(strings.TrimSpace(userPart))
+	return user, host
+}
+
+func mobaLookupStoredPassword(passwords map[string]string, user, host string) (string, bool) {
+	if len(passwords) == 0 {
+		return "", false
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	u := strings.ToLower(strings.TrimSpace(user))
+	if u == "" {
+		u = "root"
+	}
+	var hostOnly []string
+	for name, stored := range passwords {
+		stored = strings.TrimSpace(stored)
+		pu, ph := mobaPasswordIdentity(name)
+		if stored == "" || ph == "" || ph != h {
+			continue
+		}
+		if pu == u {
+			return stored, true
+		}
+		if u == "root" && (pu == "" || pu == "root") {
+			hostOnly = append(hostOnly, stored)
+		}
+	}
+	if len(hostOnly) == 1 {
+		return hostOnly[0], true
+	}
+	return "", false
+}
+
+func applyMobaSecrets(entries []importEntry, sessionP string, masterBlobs []string, passwords map[string]string) []importEntry {
+	if len(entries) == 0 || len(passwords) == 0 {
+		return entries
+	}
+	ctx := newMobaSecretContext(sessionP, masterBlobs)
+	for i := range entries {
+		e := &entries[i]
+		if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(e.Proto)), "SSH") || strings.TrimSpace(e.Host) == "" {
+			continue
+		}
+		stored, ok := mobaLookupStoredPassword(passwords, e.User, e.Host)
+		if !ok {
+			continue
+		}
+		if plain, ok := mobaDecryptStored(ctx, stored, e.User, e.Host); ok {
+			e.Password = plain
+		} else {
+			e.Note = appendImportNote(e.Note, "无法读取源会话保存的登录密码（可能设置了主密码且不是本机当前用户保存的），导入后请手动填写密码")
+		}
+	}
+	return entries
+}
+
+type mobaRegistryData struct {
+	sessionP     string
+	masterBlobs  []string
+	passwords    map[string]string
+	bookmarkVals map[string]string
+}
+
+// readMobaRegistryData 只读 HKCU\Software\Mobatek\MobaXterm：
+//   - 顶层 SessionP（DPAPI 熵）与书签值；
+//   - 子键 M：主密码哈希（DPAPI 保护）；
+//   - 子键 P：会话密码密文，值名为 ssh22:user@host / user@host。
+func readMobaRegistryData() mobaRegistryData {
+	d := mobaRegistryData{passwords: map[string]string{}, bookmarkVals: map[string]string{}}
+	root, err := registry.OpenKey(registry.CURRENT_USER, `Software\Mobatek\MobaXterm`, registry.READ)
 	if err != nil {
+		return d
+	}
+	defer root.Close()
+	if names, err := root.ReadValueNames(0); err == nil {
+		for _, name := range names {
+			v, _, gerr := root.GetStringValue(name)
+			if gerr != nil {
+				continue
+			}
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if strings.EqualFold(name, "SessionP") {
+				d.sessionP = v
+				continue
+			}
+			if strings.Contains(v, "#109#0%") || strings.Contains(strings.ToLower(v), "[bookmarks") {
+				d.bookmarkVals[name] = v
+			}
+		}
+	}
+	if m, err := registry.OpenKey(registry.CURRENT_USER, `Software\Mobatek\MobaXterm\M`, registry.READ); err == nil {
+		if names, err := m.ReadValueNames(0); err == nil {
+			sort.Strings(names)
+			for _, name := range names {
+				if v, _, gerr := m.GetStringValue(name); gerr == nil && strings.TrimSpace(v) != "" {
+					d.masterBlobs = append(d.masterBlobs, strings.TrimSpace(v))
+				}
+			}
+		}
+		_ = m.Close()
+	}
+	if p, err := registry.OpenKey(registry.CURRENT_USER, `Software\Mobatek\MobaXterm\P`, registry.READ); err == nil {
+		if names, err := p.ReadValueNames(0); err == nil {
+			for _, name := range names {
+				if v, _, gerr := p.GetStringValue(name); gerr == nil && strings.TrimSpace(v) != "" {
+					d.passwords[name] = strings.TrimSpace(v)
+				}
+			}
+		}
+		_ = p.Close()
+	}
+	return d
+}
+
+// scanMobaXtermRegistry：安装版 MobaXterm 在没有 MobaXterm.ini 时把书签和密码存在注册表里。
+func scanMobaXtermRegistry(col *importCollector) {
+	d := readMobaRegistryData()
+	if len(d.bookmarkVals) == 0 {
 		return
 	}
-	defer k.Close()
-	names, err := k.ReadValueNames(0)
-	if err != nil || len(names) == 0 {
-		return
+	names := make([]string, 0, len(d.bookmarkVals))
+	for n := range d.bookmarkVals {
+		names = append(names, n)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		v, _, gerr := k.GetStringValue(name)
-		if gerr != nil || strings.TrimSpace(v) == "" {
-			continue
-		}
-		if !strings.Contains(v, "#109#0%") && !strings.Contains(strings.ToLower(v), "[bookmarks") {
-			continue
-		}
-		data := []byte(v)
-		entries := parseMobaIni(data)
+		entries := mobaBookmarkEntries(d.bookmarkVals[name])
 		if len(entries) == 0 {
-			entries = parseMobaLoose(v)
+			continue
 		}
-		if len(entries) > 0 {
-			col.add(importSourceMoba, "HKCU\\Software\\Mobatek\\MobaXterm\\"+name, entries...)
-		}
+		entries = applyMobaSecrets(entries, d.sessionP, d.masterBlobs, d.passwords)
+		col.add(importSourceMoba, mobaRegistrySourcePrefix+name, entries...)
 	}
 }
 
@@ -1335,7 +1728,7 @@ func parseSecureCRTPort(raw string) int {
 
 func parseSecureCRTIni(path string, data []byte) []importEntry {
 	text := decodeImportText(data)
-	var proto, host, user, portRaw, keyRaw string
+	var proto, host, user, portRaw, keyRaw, passwordV1, passwordV2 string
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
@@ -1366,6 +1759,14 @@ func parseSecureCRTIni(path string, data []byte) []importEntry {
 			if keyRaw == "" && val != "" {
 				keyRaw = val
 			}
+		case "password":
+			if passwordV1 == "" {
+				passwordV1 = val
+			}
+		case "password v2":
+			if passwordV2 == "" {
+				passwordV2 = val
+			}
 		}
 	}
 	if strings.TrimSpace(host) == "" {
@@ -1381,6 +1782,14 @@ func parseSecureCRTIni(path string, data []byte) []importEntry {
 	}
 	if p := strings.ToUpper(strings.TrimSpace(proto)); p != "" && !strings.HasPrefix(p, "SSH") {
 		e.Proto = p
+	}
+	if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(e.Proto)), "SSH") &&
+		(strings.TrimSpace(passwordV1) != "" || strings.TrimSpace(passwordV2) != "") {
+		if plain, derr := decryptSecureCRTPassword(passwordV1, passwordV2); derr != nil {
+			e.Note = appendImportNote(e.Note, "无法读取源会话保存的登录密码（可能设置了 SecureCRT 配置口令，或该版本使用了新的加密格式），导入后请手动填写密码")
+		} else if plain != "" {
+			e.Password = plain
+		}
 	}
 	return []importEntry{e}
 }

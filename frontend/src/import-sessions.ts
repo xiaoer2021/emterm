@@ -20,7 +20,8 @@ function errText(e: unknown): string {
 
 /**
  * 导入会话弹窗：自动扫描 iShellPro / Xshell / MobaXterm / OpenSSH / SecureCRT，
- * 也可以手动指定文件或文件夹。只读源客户端，不导入加密密码；同一会话自动跳过。
+ * 也可以手动指定文件或文件夹。只读源客户端；iShellPro / Xshell / MobaXterm / SecureCRT
+ * 本机保存的密码自动解密带入（设了主密码/配置口令等解不开时退回不带密码并在备注提示），同一会话自动跳过。
  */
 export function importSessionsDialog(opts: ImportSessionsDialogOptions = {}): Promise<void> {
   return new Promise((resolve) => {
@@ -81,7 +82,7 @@ export function importSessionsDialog(opts: ImportSessionsDialogOptions = {}): Pr
     const body = h('div', { class: 'import-dialog' }, [
       h('div', { class: 'import-tip' }, [
         h('strong', null, '从其它 SSH 客户端导入会话'),
-        h('span', null, '只读扫描，不会修改源客户端的数据；源客户端加密保存的密码/密钥不会导入，首次连接需要重新输入（或在编辑会话里改用密钥）。导入的会话默认放到「未分组」，同一用户、主机、端口已存在或重复的会自动跳过。'),
+        h('span', null, '只读扫描，不会修改源客户端的数据；iShellPro、Xshell、MobaXterm、SecureCRT 本机保存的登录密码（及 iShellPro 的私钥口令）会自动解码带入，导入后可直接连接；源客户端设了主密码/配置口令、换了电脑或当前 Windows 用户不是保存密码的用户时，会照常导入但不带密码并在备注里提示。导入的会话默认放到「未分组」，同一用户、主机、端口已存在或重复的会自动跳过。'),
       ]),
       h('div', { class: 'import-toolbar' }, [pathInput, scanBtn, fileBtn, dirBtn]),
       statusEl,

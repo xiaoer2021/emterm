@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.4.22-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.23-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -126,7 +126,7 @@
 - **任务没做完不会停在计划上等回复**：模型只回「先判断…再决定…」这类计划或进度说明、而 Todo 里还有未完成步骤时，后端会自动催它继续执行（最多续 2 次），不需要你手动催；确实缺少只能由用户提供的信息（密码、外部地址等）或是在向你提问时才会停下
 - **悬浮 Todo 列表**：悬浮在 AI 输入框上方，默认收起只显示当前进度（完成数、进行中、待处理、失败），点击展开查看全部步骤，进行中 / 成功 / 失败一目了然。Todo 跟随 AI 会话保存，断开重连、重启软件后还在；AI 处理结束后不再残留转圈的「进行中」（按真实执行结果落实为成功 / 失败 / 未完成）
 - **会话与页签**：会话右键「复制会话」为同一会话再开一个终端标签；「另存为…」生成副本会话并立即打开编辑框改名字/用户；顶部终端页签可左右拖拽排序；对话上翻后底部中间出现小巧的深色圆形向下箭头，一键回到最新；「+ 新建对话」旁的「历史会话」会把 AI 会话区切换成内嵌列表，显示每段对话的最后使用日期+时间，点一条直接打开，不再弹窗；输入框右侧的发送按钮空内容置灰、有内容高亮，AI 处理中变成停止按钮，可随时停止当前会话
-- **从其它 SSH 客户端导入会话**：侧边栏「新建会话」旁的「导入会话」打开后自动扫描本机 iShellPro（`ishellpro.db`）、Xshell（`.xsh`）、MobaXterm（`MobaXterm.ini` / `.mxtsessions`）、OpenSSH（`~/.ssh/config`）和 SecureCRT（`Sessions/*.ini`），也可以手动填路径或选文件 / 文件夹。全程只读源客户端（iShellPro 数据库先复制到临时目录再读，不改源文件），不导入源客户端加密保存的密码 / 密钥；按「用户@主机:端口」自动跳过 EmTerm 已有或本次重复的会话，非 SSH 会话标「不支持」，导入的统一放到「未分组」
+- **从其它 SSH 客户端导入会话**：侧边栏「新建会话」旁的「导入会话」打开后自动扫描本机 iShellPro（`ishellpro.db`）、Xshell（`.xsh`）、MobaXterm（`MobaXterm.ini` / `.mxtsessions` / 注册表）、OpenSSH（`~/.ssh/config`）和 SecureCRT（`Sessions/*.ini`），也可以手动填路径或选文件 / 文件夹。全程只读源客户端（iShellPro 数据库先复制到临时目录再读，不改源文件）；iShellPro、Xshell、MobaXterm、SecureCRT 本机保存的登录密码会自动解密带入，导入后可直接连接（iShellPro 的私钥口令也会带入）；源客户端设了主密码 / 配置口令、换了电脑或当前 Windows 用户不匹配时解不开，仍会照常导入但不带密码并在备注提示。按「用户@主机:端口」自动跳过 EmTerm 已有或本次重复的会话，已有会话缺凭据而源里有密码时会自动补全，非 SSH 会话标「不支持」，导入的统一放到「未分组」
 - **同一段会话记得上文**：追问「具体的登录和失败日志呢」会把这段会话最近几轮问答一起带给模型
 - **思考中有动的反馈**：等待模型或正在执行命令时显示转圈动画和「AI 正在思考…（执行 df -hT）」
 - **脚本不会被误当成命令逐行跑**：带 shebang、函数定义、`if/for/while`、`set -e` 的代码块识别成整段脚本，只给「复制全部 / 填入终端」，不会拆出一堆「运行命令」按钮（拆开执行必然报错）
