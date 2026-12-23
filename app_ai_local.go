@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -66,11 +67,143 @@ func defaultAILocalOutputDir() (string, error) {
 // aiLocalDirHook 只给测试用：替换本机默认输出目录。
 var aiLocalDirHook func() (string, error)
 
+// aiLocalNowHook 只给测试用：替换文件名时间戳使用的当前时间。
+var aiLocalNowHook func() time.Time
+
+func aiLocalNow() time.Time {
+	if aiLocalNowHook != nil {
+		return aiLocalNowHook()
+	}
+	return time.Now()
+}
+
 func aiLocalOutputDir() (string, error) {
 	if aiLocalDirHook != nil {
 		return aiLocalDirHook()
 	}
 	return defaultAILocalOutputDir()
+}
+
+// aiTargetHost 取本次导出文件对应的目标主机：优先当前终端会话的 Host，
+// 没有常驻连接（例如只在本机生成文件或测试）时从终端上下文的「连接地址：user@host:port」兜底解析。
+func (a *App) aiTargetHost(termID, contextText string) string {
+	if e := a.entry(strings.TrimSpace(termID)); e != nil && e.SessionID != "" && a.store != nil {
+		if s, err := a.store.Session(e.SessionID); err == nil {
+			if h := strings.TrimSpace(s.Host); h != "" {
+				return h
+			}
+		}
+	}
+	return parseHostFromContext(contextText)
+}
+
+// parseHostFromContext 从「连接地址：user@host:port」这类上下文行里取主机名/IP。
+func parseHostFromContext(contextText string) string {
+	for _, line := range strings.Split(contextText, "\n") {
+		line = strings.TrimSpace(line)
+		var v string
+		switch {
+		case strings.HasPrefix(line, "连接地址："):
+			v = strings.TrimSpace(strings.TrimPrefix(line, "连接地址："))
+		case strings.HasPrefix(line, "连接地址:"):
+			v = strings.TrimSpace(strings.TrimPrefix(line, "连接地址:"))
+		default:
+			continue
+		}
+		if v == "" {
+			continue
+		}
+		if i := strings.LastIndex(v, "@"); i >= 0 {
+			v = v[i+1:]
+		}
+		v = strings.TrimSpace(v)
+		if strings.HasPrefix(v, "[") {
+			if j := strings.Index(v, "]"); j > 1 {
+				return strings.TrimSpace(v[1:j])
+			}
+		}
+		if i := strings.LastIndex(v, ":"); i > 0 && strings.Count(v, ":") == 1 {
+			v = v[:i]
+		}
+		if h := strings.TrimSpace(v); h != "" {
+			return h
+		}
+	}
+	return ""
+}
+
+// sanitizeArtifactHost 把主机名/IP 净化成可以放进 Windows 文件名的片段：
+// IPv6 的冒号、空格和其他非法字符统一替换成「-」。
+func sanitizeArtifactHost(host string) string {
+	h := strings.TrimSpace(host)
+	h = strings.Trim(h, "[]")
+	if h == "" {
+		return ""
+	}
+	var b strings.Builder
+	lastDash := false
+	for _, r := range h {
+		bad := r < 0x20 || r == 0x7f || r == ' ' || strings.ContainsRune(`<>:"/\|?*`, r) || r == '_'
+		if bad {
+			if !lastDash {
+				b.WriteRune('-')
+				lastDash = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastDash = false
+	}
+	out := strings.Trim(b.String(), ".- ")
+	if r := []rune(out); len(r) > 48 {
+		out = strings.TrimRight(string(r[:48]), ".- ")
+	}
+	if out == "" {
+		return ""
+	}
+	return out
+}
+
+// splitArtifactExt 拆出扩展名，只把「.字母数字」这种像扩展名的尾巴当扩展名，
+// 避免把「报告 v1.2」里的 .2 误当成扩展名。
+func splitArtifactExt(name string) (stem, ext string) {
+	ext = filepath.Ext(name)
+	if ext == "" || len(ext) > 12 {
+		return name, ""
+	}
+	body := strings.TrimPrefix(ext, ".")
+	if body == "" {
+		return name, ""
+	}
+	hasLetter := false
+	for _, r := range body {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+			continue
+		}
+		if !unicode.IsDigit(r) {
+			return name, ""
+		}
+	}
+	if !hasLetter {
+		return name, ""
+	}
+	return strings.TrimSuffix(name, ext), ext
+}
+
+// buildLocalArtifactName 组装本机文件名：标题_主机IP_YYYYMMDD-HHMMSS.扩展名。
+// 主机未知时省略主机段；标题已由 normalizeLocalArtifactName 校验过。
+func buildLocalArtifactName(clean, host string, now time.Time) string {
+	stem, ext := splitArtifactExt(clean)
+	if r := []rune(stem); len(r) > 90 {
+		stem = string(r[:90])
+	}
+	parts := []string{strings.TrimRight(stem, ". ")}
+	if h := sanitizeArtifactHost(host); h != "" {
+		parts = append(parts, h)
+	}
+	parts = append(parts, now.Format("20060102-150405"))
+	return strings.Join(parts, "_") + ext
 }
 
 var winReservedNames = map[string]bool{
@@ -128,8 +261,7 @@ func uniqueLocalArtifactPath(dir, name string) string {
 	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
 		return target
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
+	stem, ext := splitArtifactExt(name)
 	for i := 1; i < 10000; i++ {
 		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
 		if _, err := os.Stat(cand); errors.Is(err, os.ErrNotExist) {
@@ -140,8 +272,9 @@ func uniqueLocalArtifactPath(dir, name string) string {
 }
 
 // saveLocalArtifact 把 AI 生成的文件正文直接保存到本机「文档\EmTerm」。
-// 重名时自动加序号不覆盖，先写临时文件再改名，失败不会留下半截文件。
-func saveLocalArtifact(name, desc, body string) (AIArtifact, error) {
+// 文件名按「标题_主机IP_日期-时间戳.扩展名」生成，避免多次生成的同名文件互相混淆；
+// 同一秒重名时自动加序号不覆盖，先写临时文件再改名，失败不会留下半截文件。
+func saveLocalArtifact(name, desc, body, host string) (AIArtifact, error) {
 	clean, err := normalizeLocalArtifactName(name)
 	if err != nil {
 		return AIArtifact{}, err
@@ -153,7 +286,7 @@ func saveLocalArtifact(name, desc, body string) (AIArtifact, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return AIArtifact{}, fmt.Errorf("创建本机目录失败：%s（%v）", dir, err)
 	}
-	target := uniqueLocalArtifactPath(dir, clean)
+	target := uniqueLocalArtifactPath(dir, buildLocalArtifactName(clean, host, aiLocalNow()))
 	tmp, err := os.CreateTemp(dir, ".emterm-ai-*.tmp")
 	if err != nil {
 		return AIArtifact{}, fmt.Errorf("创建临时文件失败：%v", err)

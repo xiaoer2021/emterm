@@ -72,7 +72,7 @@ type AIExec struct {
 	Cmd    string `json:"cmd"`
 	Output string `json:"output"`
 	Err    string `json:"err"`
-	// Denied 非空表示没有执行（被拒绝、计划模式、没有连接、超出轮数等）。
+	// Denied 非空表示没有执行（被拒绝、计划模式、没有连接、单条回复操作过多等）。
 	Denied string `json:"denied"`
 	// Kind 是操作类型：read / edit / risk / write / save。
 	Kind string `json:"kind,omitempty"`
@@ -153,7 +153,7 @@ func aiSystemPrompt(permission string, canExec bool, fileModes ...string) string
      后端会直接把正文写到远程服务器。需要在服务器执行的脚本写完后，继续用 [[exec: chmod +x ...]] / [[exec: 执行]] 运行。
    - 交付给用户保存的产出物（报告、文档、CSV/Excel、压缩包、图片、Windows 脚本、代码示例、不需要在服务器上运行的脚本等）：
      [[save: 文件名 | 用途描述]]
-     后端会直接保存到用户本机「文档\EmTerm」目录；文件名只写文件名，不能带路径分隔符。如果用户指定了本机保存目录，也只能写文件名，并告诉用户默认存在「文档\EmTerm」。
+     后端会直接保存到用户本机「文档\EmTerm」目录，并自动在文件名后追加「主机IP_日期-时间戳」（例如 安全报告_192.168.30.83_20261223-115959.html）；文件名只写标题即可，不要自己写路径、主机 IP 或日期时间戳，不能带路径分隔符。如果用户指定了本机保存目录，也只能写文件名，并告诉用户默认存在「文档\EmTerm」。
    - 两边都需要（例如服务器要运行、用户也要留一份）就两个标记都输出。用途描述用一句简短中文说明文件是做什么的，会显示在文件卡片上。
 8. 只有真正拿到命令输出或写入结果后才能说成功；没执行就明确说明没有执行，绝不谎称成功，也不要说「请手动检查文件是否存在」这种含糊的话。`
 	if perm == permPlan {
@@ -168,7 +168,7 @@ func aiSystemPrompt(permission string, canExec bool, fileModes ...string) string
 		return base + fileNotice + `
 当前没有可用的 SSH 连接，无法在服务器上执行操作。不要输出 [[exec: ...]] 或 [[write: ...]]；只给出需要用户手动执行的步骤和 Todo。` + saveHint
 	}
-	execHint := `9. 需要查看服务器真实状态或直接动手操作时，单独写一行标记请求执行（一次最多 4 个操作）：
+	execHint := `9. 需要查看服务器真实状态或直接动手操作时，单独写一行标记请求执行（一次最多 ` + fmt.Sprint(aiMaxActionsPerRound) + ` 个操作）：
    ` + execMarkerHint + `
    拿到真实输出后再下结论，失败就说明真实报错。
 10. 不要在正文里写「接下来我会…」「先判断…再决定…」这类计划或进度说明就停下来等用户回复；任务还没完成时，直接输出 [[exec: ...]] / [[write: ...]] / [[save: ...]] 标记继续做（风险操作后端会自动弹授权框，直接请求即可）。只有全部完成，或确实缺少只能由用户提供的信息（密码、外部地址、账号等）时，才结束并明确提问需要用户提供什么。`
@@ -404,7 +404,8 @@ type aiExecFunc func(cmd string, timeout time.Duration) (string, error)
 
 // AiChat 和模型对话；permission 是四档权限之一（ask / auto / plan / full）。
 // 模型可以用 [[exec: 命令]] 请求执行命令、用 [[write: 路径]] 写文件，
-// 后端在 termID 对应的 SSH 会话里执行并把真实结果喂回去，最多 8 轮。
+// 后端在 termID 对应的 SSH 会话里执行并把真实结果喂回去；总轮数不设上限，
+// 一直做到模型给出最终结论，或用户点「停止」、窗口关闭为止。
 // history 是同一段会话里之前的问答（最近的若干轮），让追问能接上上文。
 func (a *App) AiChat(termID, prompt, context, permission string, history []AIHistoryTurn) (AIReply, error) {
 	endpoint, model, key, err := a.aiSettings()
@@ -469,11 +470,12 @@ func (a *App) AiStop(termID string) error {
 }
 
 const (
-	aiMaxRounds          = 8
-	aiMaxActionsPerRound = 4
+	// 单条模型回复最多执行几个操作（防止一条回复塞入海量操作；总轮数不设上限，
+	// 模型可以一轮一轮继续做，直到给出最终结论或用户停止）。
+	aiMaxActionsPerRound = 8
 	// 安装软件、拉镜像等命令可能要几分钟，别再 25 秒就掐断
 	aiExecTimeout = 300 * time.Second
-	// 模型只回计划/进度就停下等用户时，自动催它继续的次数上限（避免死循环）
+	// 模型只回计划/进度就停下等用户时，自动催它继续的次数上限（避免无意义死循环）
 	aiMaxContinueNudges = 5
 )
 
@@ -592,6 +594,8 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 	var artifacts []AIArtifact
 	var todos []AITodo
 	lastTodoSig := ""
+	// 本机保存文件命名用的目标主机（标题_主机IP_时间戳），在整次处理中保持一致
+	targetHost := a.aiTargetHost(termID, contextText)
 
 	stopped := func() (AIReply, error) {
 		return AIReply{Content: "已停止当前处理。", Execs: execs, Todos: a.finishAITodo(termID, todos, execs), Artifacts: artifacts}, nil
@@ -611,7 +615,9 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 		a.emitAITodo(termID, todos)
 	}
 
-	for round := 0; round < aiMaxRounds; round++ {
+	// 总轮数不设上限：模型每轮拿到真实结果后可以继续请求操作，直到给出最终结论，
+	// 或用户点「停止」、窗口关闭取消 ctx 为止。
+	for round := 0; ; round++ {
 		if ctx.Err() != nil {
 			return stopped()
 		}
@@ -705,21 +711,6 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 		}
 		msgs = append(msgs, aiMessage{Role: "assistant", Content: assistantContent})
 
-		// 最后一轮不再执行任何操作，逼它给结论
-		if round == aiMaxRounds-1 {
-			var notes []string
-			for _, act := range actions {
-				label := actionLabel(act)
-				reason := "操作轮数已用完，未执行"
-				execs = append(execs, AIExec{Cmd: label, Denied: reason})
-				notes = append(notes, fmt.Sprintf("$ %s\n[未执行] %s", label, reason))
-			}
-			msgs = append(msgs, aiMessage{Role: "user",
-				Content: "操作轮数已用完，上面的操作都没有执行：\n\n" + strings.Join(notes, "\n\n") +
-					"\n\n不要再请求执行操作，直接根据上面的真实输出给出明确结论，并更新 Todo。"})
-			continue
-		}
-
 		plans := make([]aiPlanned, 0, len(actions))
 		for i, act := range actions {
 			if i >= aiMaxActionsPerRound {
@@ -792,7 +783,7 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 			}
 			if p.isLocal {
 				a.emitAIExec(p.label)
-				art, serr := saveLocalArtifact(p.saveName, p.desc, p.writeBody)
+				art, serr := saveLocalArtifact(p.saveName, p.desc, p.writeBody, targetHost)
 				e := AIExec{Cmd: p.label, Kind: "save"}
 				if serr != nil {
 					e.Err = serr.Error()
@@ -857,32 +848,6 @@ func (a *App) aiChatRunCtx(ctx context.Context, termID, endpoint, model, key str
 				"\n\n请严格根据真实结果继续：还缺信息或需要操作时继续输出标记（一次最多 " +
 				fmt.Sprint(aiMaxActionsPerRound) + " 个）；完成后更新 Todo 并给出明确结论。没有执行的操作绝不能声称成功。"})
 	}
-
-	// 理论上到不了这里（最后一轮一定会返回），兜底再要一次结论
-	msgs = append(msgs, aiMessage{Role: "user", Content: "不要再请求执行操作，直接根据已有真实结果给出结论，并更新 Todo。"})
-	reply, err := aiComplete(ctx, endpoint, model, key, msgs)
-	if err != nil {
-		if ctx.Err() != nil {
-			return stopped()
-		}
-		return AIReply{}, err
-	}
-	applyTodos(reply)
-	clean, _ := parseAIActions(reply)
-	if strings.TrimSpace(clean) == "" && len(todos) > 0 {
-		clean = "已更新任务清单。"
-	}
-	if aiIsTrivialReply(clean) {
-		switch {
-		case aiHasOpenTodo(todos):
-			clean = "AI 没有给出最终结论，自动继续已暂停。任务清单里还有未完成的步骤，请再发一条消息让它继续或重试。"
-		case canExec:
-			clean = "AI 没有给出明确结论，请再发一条消息重试。"
-		default:
-			clean = "AI 没有返回有效内容，请再试一次。"
-		}
-	}
-	return AIReply{Content: clean, Execs: execs, Todos: a.finishAITodo(termID, todos, execs), Artifacts: artifacts}, nil
 }
 
 // finishAITodo 在一次 AI 处理结束时落实 Todo 状态：AI 已经不在处理了，

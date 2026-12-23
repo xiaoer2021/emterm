@@ -176,6 +176,56 @@ func TestAiChatExecutesReadOnlyAndFeedsBack(t *testing.T) {
 	}
 }
 
+// 总轮数不设上限：模型连续请求超过原来的 8 轮操作也全部执行，不会被中途以「轮数已用尽」掐断。
+func TestAiChatHasNoTotalRoundLimit(t *testing.T) {
+	const rounds = 12
+	replies := make([]string, 0, rounds+1)
+	for i := 0; i < rounds; i++ {
+		replies = append(replies, fmt.Sprintf("[[exec: echo step-%d]]", i))
+	}
+	replies = append(replies, "全部采集完成，结论如下。")
+	var seen []aiChatRequest
+	srv := aiFakeServer(t, replies, &seen, nil)
+	st := aiTestStore(t, srv.URL+"/v1")
+
+	var ran []string
+	run := func(cmd string, d time.Duration) (string, error) {
+		ran = append(ran, cmd)
+		return "ok-" + cmd, nil
+	}
+	app := &App{store: st}
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", run, "auto", "做完整采集", "", nil)
+	if err != nil {
+		t.Fatalf("aiChatRun: %v", err)
+	}
+	if len(ran) != rounds {
+		t.Fatalf("应执行全部 %d 轮操作，实际 %d: %v", rounds, len(ran), ran)
+	}
+	if len(reply.Execs) != rounds {
+		t.Fatalf("execs = %+v", reply.Execs)
+	}
+	for _, e := range reply.Execs {
+		if e.Denied != "" {
+			t.Fatalf("不应有操作因轮数被拒绝: %+v", e)
+		}
+	}
+	for i, cmd := range ran {
+		want := fmt.Sprintf("echo step-%d", i)
+		if cmd != want {
+			t.Fatalf("第 %d 轮命令 = %q, want %q", i, cmd, want)
+		}
+	}
+	if !strings.Contains(reply.Content, "全部采集完成") {
+		t.Fatalf("最终结论丢失: %q", reply.Content)
+	}
+	if strings.Contains(reply.Content, "轮数") || strings.Contains(reply.Content, "已用尽") {
+		t.Fatalf("不应再出现轮数限制文案: %q", reply.Content)
+	}
+	if len(seen) != rounds+1 {
+		t.Fatalf("请求次数 = %d, want %d", len(seen), rounds+1)
+	}
+}
+
 // 写操作必须经过授权：没有界面可确认时一律不执行。
 func TestAiChatWriteNeedsApproval(t *testing.T) {
 	srv := aiFakeServer(t, []string{
@@ -1220,12 +1270,16 @@ func TestSaveLocalArtifactAndRename(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "EmTerm")
 	aiLocalDirHook = func() (string, error) { return dir, nil }
 	defer func() { aiLocalDirHook = nil }()
+	fixed := time.Date(2026, 12, 23, 11, 59, 59, 0, time.Local)
+	aiLocalNowHook = func() time.Time { return fixed }
+	defer func() { aiLocalNowHook = nil }()
 
-	art, err := saveLocalArtifact("report.md", "  月度报告  ", "hello 世界\n")
+	art, err := saveLocalArtifact("report.md", "  月度报告  ", "hello 世界\n", "192.168.30.83")
 	if err != nil {
 		t.Fatalf("saveLocalArtifact: %v", err)
 	}
-	if art.Remote || art.Name != "report.md" || art.Path != filepath.Join(dir, "report.md") || art.Desc != "月度报告" || art.Size != int64(len("hello 世界\n")) {
+	wantName := "report_192.168.30.83_20261223-115959.md"
+	if art.Remote || art.Name != wantName || art.Path != filepath.Join(dir, wantName) || art.Desc != "月度报告" || art.Size != int64(len("hello 世界\n")) {
 		t.Fatalf("artifact = %+v", art)
 	}
 	data, err := os.ReadFile(art.Path)
@@ -1239,19 +1293,87 @@ func TestSaveLocalArtifactAndRename(t *testing.T) {
 		}
 	}
 
-	// 重名自动编号，不覆盖已有文件
-	art2, err := saveLocalArtifact("report.md", "第二份", "second")
+	// 同一秒重名自动编号，不覆盖已有文件
+	art2, err := saveLocalArtifact("report.md", "第二份", "second", "192.168.30.83")
 	if err != nil {
 		t.Fatalf("second save: %v", err)
 	}
-	if art2.Name != "report (1).md" || art2.Path != filepath.Join(dir, "report (1).md") {
+	want2 := "report_192.168.30.83_20261223-115959 (1).md"
+	if art2.Name != want2 || art2.Path != filepath.Join(dir, want2) {
 		t.Fatalf("重名应加序号: %+v", art2)
 	}
-	if art3, err := saveLocalArtifact("report.md", "", "third"); err != nil || art3.Name != "report (2).md" {
+	if art3, err := saveLocalArtifact("report.md", "", "third", "192.168.30.83"); err != nil || art3.Name != "report_192.168.30.83_20261223-115959 (2).md" {
 		t.Fatalf("第三次保存 = %+v, err=%v", art3, err)
 	}
 	if data, _ := os.ReadFile(art.Path); string(data) != "hello 世界\n" {
 		t.Fatalf("原文件被覆盖了: %q", string(data))
+	}
+
+	// 主机未知时省略主机段；IPv6 等带非法字符的主机要净化后放进文件名
+	art4, err := saveLocalArtifact("报告.html", "", "<h1>hi</h1>", "")
+	if err != nil {
+		t.Fatalf("无主机保存: %v", err)
+	}
+	if art4.Name != "报告_20261223-115959.html" {
+		t.Fatalf("无主机命名 = %q", art4.Name)
+	}
+	art5, err := saveLocalArtifact("报告.html", "", "<h1>hi</h1>", "fe80::1")
+	if err != nil {
+		t.Fatalf("IPv6 主机保存: %v", err)
+	}
+	if art5.Name != "报告_fe80-1_20261223-115959.html" {
+		t.Fatalf("IPv6 主机命名 = %q", art5.Name)
+	}
+}
+
+func TestAiTargetHostAndLocalName(t *testing.T) {
+	if got := parseHostFromContext("会话名称：生产入口\n连接地址：root@192.168.30.83:22022\n远程当前目录：/root"); got != "192.168.30.83" {
+		t.Fatalf("parseHostFromContext = %q", got)
+	}
+	if got := parseHostFromContext("连接地址: deploy@[2001:db8::1]:22"); got != "2001:db8::1" {
+		t.Fatalf("IPv6 上下文解析 = %q", got)
+	}
+	if got := parseHostFromContext("连接地址：prod.example.com"); got != "prod.example.com" {
+		t.Fatalf("无端口上下文解析 = %q", got)
+	}
+	if got := parseHostFromContext("远程当前目录：/root"); got != "" {
+		t.Fatalf("无连接地址应为空: %q", got)
+	}
+	if got := sanitizeArtifactHost(" [fe80::1] "); got != "fe80-1" {
+		t.Fatalf("sanitizeArtifactHost = %q", got)
+	}
+
+	fixed := time.Date(2026, 12, 23, 11, 59, 59, 0, time.Local)
+	if got := buildLocalArtifactName("安全报告.html", "192.168.30.83", fixed); got != "安全报告_192.168.30.83_20261223-115959.html" {
+		t.Fatalf("buildLocalArtifactName = %q", got)
+	}
+	// 标题里的版本号点号不是扩展名；重名编号要加在时间戳后而不是点号后
+	if got := buildLocalArtifactName("安全报告 v1.2", "10.0.0.5", fixed); got != "安全报告 v1.2_10.0.0.5_20261223-115959" {
+		t.Fatalf("带点号无扩展名标题 = %q", got)
+	}
+	dir := t.TempDir()
+	base := "安全报告 v1.2_10.0.0.5_20261223-115959"
+	if err := os.WriteFile(filepath.Join(dir, base), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := uniqueLocalArtifactPath(dir, base); got != filepath.Join(dir, base+" (1)") {
+		t.Fatalf("带点号无扩展名重名编号 = %q", got)
+	}
+
+	// 当前终端关联的会话 Host 优先于上下文解析
+	st := aiTestStore(t, "http://127.0.0.1:1/v1")
+	v, err := st.Save(store.SessionInput{Name: "prod", Host: "10.0.0.5", Port: 22, User: "root"})
+	if err != nil {
+		t.Fatalf("save session: %v", err)
+	}
+	app := &App{store: st, terms: map[string]*termEntry{
+		"term-1": {ID: "term-1", SessionID: v.ID},
+	}}
+	if got := app.aiTargetHost("term-1", "连接地址：root@192.168.30.83:22"); got != "10.0.0.5" {
+		t.Fatalf("应优先使用会话 Host: %q", got)
+	}
+	if got := app.aiTargetHost("term-missing", "连接地址：root@192.168.30.83:22"); got != "192.168.30.83" {
+		t.Fatalf("无会话记录时应从上下文解析: %q", got)
 	}
 }
 
@@ -1296,6 +1418,8 @@ func TestAiChatSaveLocalArtifact(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "EmTerm")
 	aiLocalDirHook = func() (string, error) { return dir, nil }
 	defer func() { aiLocalDirHook = nil }()
+	aiLocalNowHook = func() time.Time { return time.Date(2026, 12, 23, 11, 59, 59, 0, time.Local) }
+	defer func() { aiLocalNowHook = nil }()
 	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
 		t.Fatalf("自动接收编辑下本机保存不应弹授权: %v", cmds)
 		return true, ""
@@ -1305,11 +1429,11 @@ func TestAiChatSaveLocalArtifact(t *testing.T) {
 	var seen []aiChatRequest
 	srv := aiFakeServer(t, []string{
 		"帮你写个报告：\n[[save: 巡检报告.md | 服务器巡检结果]]\n```markdown\n# 巡检\n正常\n```",
-		"已保存到文档\\EmTerm 的 巡检报告.md，可在文件卡片点下载另存。",
+		"已保存到文档\\EmTerm 的 巡检报告_192.168.30.83_20261223-115959.md，可在文件卡片打开。",
 	}, &seen, nil)
 	st := aiTestStore(t, srv.URL+"/v1")
 	app := &App{store: st}
-	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", nil, "auto", "生成巡检报告", "", nil)
+	reply, err := app.aiChatRun("term-1", chatEndpoint(srv.URL+"/v1"), "test-model", "secret", nil, "auto", "生成巡检报告", "连接地址：root@192.168.30.83:22\n远程当前目录：/root", nil)
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
@@ -1320,7 +1444,8 @@ func TestAiChatSaveLocalArtifact(t *testing.T) {
 		t.Fatalf("artifacts = %+v", reply.Artifacts)
 	}
 	art := reply.Artifacts[0]
-	if art.Remote || art.Name != "巡检报告.md" || art.Path != filepath.Join(dir, "巡检报告.md") ||
+	wantName := "巡检报告_192.168.30.83_20261223-115959.md"
+	if art.Remote || art.Name != wantName || art.Path != filepath.Join(dir, wantName) ||
 		art.Desc != "服务器巡检结果" || art.Size != int64(len("# 巡检\n正常")) {
 		t.Fatalf("artifact = %+v", art)
 	}
@@ -1348,6 +1473,8 @@ func TestAiChatSaveLocalNeedsApprovalInAskMode(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "EmTerm")
 	aiLocalDirHook = func() (string, error) { return dir, nil }
 	defer func() { aiLocalDirHook = nil }()
+	aiLocalNowHook = func() time.Time { return time.Date(2026, 12, 23, 11, 59, 59, 0, time.Local) }
+	defer func() { aiLocalNowHook = nil }()
 
 	var asked []string
 	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
@@ -1375,8 +1502,10 @@ func TestAiChatSaveLocalNeedsApprovalInAskMode(t *testing.T) {
 	if len(reply.Execs) != 1 || !strings.Contains(reply.Execs[0].Denied, "拒绝") {
 		t.Fatalf("execs = %+v", reply.Execs)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "secret.txt")); !os.IsNotExist(err) {
-		t.Fatalf("被拒绝后文件仍然落盘了: %v", err)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			t.Fatalf("被拒绝后文件仍然落盘了: %s", e.Name())
+		}
 	}
 }
 
@@ -1385,6 +1514,8 @@ func TestAiChatSaveLocalAllowedInAskMode(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "EmTerm")
 	aiLocalDirHook = func() (string, error) { return dir, nil }
 	defer func() { aiLocalDirHook = nil }()
+	aiLocalNowHook = func() time.Time { return time.Date(2026, 12, 23, 11, 59, 59, 0, time.Local) }
+	defer func() { aiLocalNowHook = nil }()
 	aiAskExecHook = func(a *App, termID, title, summary string, cmds []string) (bool, string) {
 		return true, ""
 	}
@@ -1400,10 +1531,11 @@ func TestAiChatSaveLocalAllowedInAskMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("aiChatRun: %v", err)
 	}
-	if len(reply.Artifacts) != 1 || reply.Artifacts[0].Name != "ok.txt" || reply.Artifacts[0].Desc != "允许后保存" {
+	wantName := "ok_20261223-115959.txt"
+	if len(reply.Artifacts) != 1 || reply.Artifacts[0].Name != wantName || reply.Artifacts[0].Desc != "允许后保存" {
 		t.Fatalf("artifacts = %+v", reply.Artifacts)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "ok.txt")); err != nil || string(data) != "ok" {
+	if data, err := os.ReadFile(filepath.Join(dir, wantName)); err != nil || string(data) != "ok" {
 		t.Fatalf("文件未保存: %q err=%v", string(data), err)
 	}
 }
