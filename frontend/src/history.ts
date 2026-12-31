@@ -82,9 +82,10 @@ export function suggestAll(prefix: string, limit = 60): string[] {
   for (const cmd of load()) consider(cmd);
   for (const cmd of BUILTIN) consider(cmd);
 
-  // 只输入了命令名时，把它自己排第一位：回车就是执行你输入的这条
+  // 历史命令和内置命令优先；只有完全没有匹配时，才把用户输入原文作为兜底项，
+  // 这样输入了不存在的命令（如 catl）时补全面板仍在，回车/确认键只会补全或关闭面板，不会直接执行。
   const bare = /^[A-Za-z0-9_.:/-]+$/.test(prefix);
-  if (bare && !seen.has(prefix)) {
+  if (hits.length === 0 && bare) {
     seen.add(prefix);
     hits.push(prefix);
   }

@@ -8,7 +8,7 @@
 
 不用装 .NET、不用装 Electron，双击就跑；连上就自带监控面板，不用在服务器上装 agent。
 
-[![version](https://img.shields.io/badge/version-0.4.25-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
+[![version](https://img.shields.io/badge/version-0.4.26-5b9dff)](https://github.com/xiaoer2021/emterm/releases)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-5b9dff)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-7fd88f)](./LICENSE)
 [![size](https://img.shields.io/badge/size-15%20MB-7fd88f)](#安装)
@@ -29,7 +29,7 @@
 - **进程看得懂也能安全收拾**：`java -jar dsh-8080.jar` 直接显示成业务名，能看它的日志，能先 SIGTERM 让它自己收尾
 - **Nginx 配置能改**：内置编辑器带高亮、指令补全和模板，保存时自动 `nginx -t`，通过才 reload，不通过自动还原
 - **日志会告诉你哪里坏了**：按次数列出具体报错，每条给「是什么 / 怎么处理 / 原始日志」
-- **命令补全带中文注释**：900+ 条运维命令，输入两个字符就在光标下方弹出，`Tab` 补全、回车执行
+- **命令补全带中文注释**：900+ 条运维命令，输入两个字符就在光标下方弹出，`Tab` 或回车只补全、不直接执行（要执行再按一次回车）
 - **文件拖进终端就上传**：拖到终端画面上松手，直接传到那台机器的**当前目录**（跟着 `cd` 走）
 - **端口转发像跳板机**：本地 / 远程 / SOCKS5，内置 MySQL、Redis、PG 等预设，点一下就能用，不动服务器防火墙
 - **AI 运维助手**：`Ctrl+Space` 复刻搜索框提问，自动带终端上下文；四档权限（每次询问 / 自动接收编辑（默认）/ 计划模式 / 完全访问），查看和编辑直接执行、真正有风险的操作才弹授权框（`2>&1`、`2>/dev/null` 等描述符重定向不再误拦截）；操作结果可展开原始输出，输入框上方新增可收起的**悬浮 Todo 列表**（默认收起显示进度，展开看全部步骤与成功/失败）；写文件走 base64 直写不再把 EOF 写进文件；侧边栏多会话、内嵌历史会话列表（显示最后使用时间）、模型自动识别；输入框右侧发送/停止按钮，处理中可一键停止。**对话请求不再设 120 秒硬超时**：慢模型或 AI 代理排队时会一直等下去（可随时点停止），连不上地址 / 代理没启动 / 代理或模型返回 5xx 会立刻报错并写明原因，方便区分是网络/代理问题还是服务端问题

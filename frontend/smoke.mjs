@@ -836,7 +836,7 @@ await sleep(400);
 report.focusAfterTab = await evaluate(`document.activeElement?.className || ''`);
 report.ghostAfterTab = await evaluate(`(() => { const m = document.querySelector('.completion-menu'); return m ? m.style.display : null; })()`);
 
-// 回车：用选中的候选执行，而不是执行手动输入的前缀
+// 回车：只用选中的候选补全当前输入行，不直接执行
 await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 await sleep(200);

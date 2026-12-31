@@ -1906,7 +1906,7 @@ function bindShortcuts(): void {
         return;
       }
 
-      // 补全面板：方向键选择、Esc 关闭、Tab 采用
+      // 补全面板：方向键选择、Esc 关闭、Tab / 回车都只补全，绝不直接执行
       const tab = activeTab();
       const tv = tab?.view ?? null;
       const target = e.target as HTMLElement | null;
@@ -1916,7 +1916,7 @@ function bindShortcuts(): void {
         if (e.key === 'ArrowUp') return run(() => tv.moveSuggestion(-1));
         if (e.key === 'Escape') return run(() => tv.closeSuggestions());
         if (e.key === 'Tab') return run(() => tv.acceptSuggestion());
-        if (e.key === 'Enter') return run(() => tv.acceptSuggestionAndRun());
+        if (e.key === 'Enter') return run(() => tv.acceptSuggestion());
       }
 
       // 终端里的 Tab 自己处理，绝不让浏览器拿去做焦点切换

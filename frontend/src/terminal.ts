@@ -291,7 +291,7 @@ export class TermView {
 
     for (let i = 0; i < this.matches.length; i++) {
       const cmd = this.matches[i];
-      const desc = cmd === this.line ? '直接执行你输入的命令' : describe(cmd);
+      const desc = cmd === this.line ? '按回车只补全，再按一次回车才执行' : describe(cmd);
       const row = h('div', { class: `completion-row${i === this.selIdx ? ' sel' : ''}` }, [
         h('span', { class: 'cx-cmd' }, [
           h('span', { class: 'cx-pfx' }, cmd.slice(0, prefixLen)),
@@ -348,6 +348,7 @@ export class TermView {
     rows[this.selIdx]?.scrollIntoView({ block: 'nearest' });
   }
 
+  /** 采用当前选中的候选：只把剩余内容补进输入行，绝不直接回车执行。 */
   acceptSuggestion(): void {
     const cmd = this.matches[this.selIdx];
     if (!cmd) return;
@@ -357,18 +358,6 @@ export class TermView {
       void apiWrite(this.termId, rest);
     }
     this.closeSuggestions();
-  }
-
-  /** 回车：用选中的命令替换当前行并直接执行 */
-  acceptSuggestionAndRun(): void {
-    const cmd = this.matches[this.selIdx];
-    if (!cmd) return;
-    // 这条是真正执行掉的命令，先记进历史（否则从面板里选中的命令永远不进历史）
-    addHistory(cmd);
-    this.line = '';
-    this.closeSuggestions();
-    // \x15 = Ctrl+U，先清掉已经输入的前缀，再回车执行
-    void apiWrite(this.termId, `\x15${cmd}\r`);
   }
 
   /** 终端里的 Tab：面板开着就采用，否则照常发给 shell。 */
